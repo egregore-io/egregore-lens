@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { lightsEdge } from "@/ui/design/motion/edge";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button, IconButton, Input } from "@/ui/design/primitives";
 import "./needCard.css";
@@ -97,6 +98,12 @@ export function NeedCard({
     if (undoable && !last.undoable) undo.current?.focus({ preventScroll: true });
     else if (!answered && last.answered) card.current?.focus({ preventScroll: true });
   }, [answered, undoable]);
+
+  const wasAnswered = useRef(answered);
+  useLayoutEffect(() => {
+    if (answered && !wasAnswered.current) lightsEdge(card.current);
+    wasAnswered.current = answered;
+  }, [answered]);
 
   const during = async (work: () => Promise<unknown>) => {
     if (running.current) return;

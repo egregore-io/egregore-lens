@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MovingList } from "./MovingList";
 import { StackMotion } from "./StackMotion";
 
 type Move = { name: string; from: Keyframe; to: Keyframe; timing: KeyframeAnimationOptions; onfinish?: () => void; cancel: () => void };
@@ -28,18 +29,18 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "animate");
 });
 
-function List({ rows, wave, still }: { rows: string[]; wave?: boolean; still?: boolean }) {
+function List({ rows, wave, still, fades }: { rows: string[]; wave?: boolean; still?: boolean; fades?: boolean }) {
   const within = useRef<HTMLUListElement>(null);
-  return <><ul ref={within}>{rows.map((row) => <li key={row}>{row}</li>)}</ul><StackMotion within={within} stamp={rows.join()} wave={wave} still={still} /></>;
+  return <><ul ref={within}>{rows.map((row) => <li key={row}>{row}</li>)}</ul><StackMotion within={within} stamp={rows.join()} wave={wave} still={still} fades={fades} /></>;
 }
 const move = (name: string) => moves.find((one) => one.name === name);
 
-it("rows glide from where they stood, one after the other", () => {
+it("rows glide from where they stood, one after the other, and none runs into the next", () => {
   const { rerender } = render(<List rows={["a", "b", "c"]} wave />);
   rerender(<List rows={["c", "a", "b"]} wave />);
   expect(move("c")!.from.translate).toBe("0px 80px");
   expect(move("a")!.from.translate).toBe("0px -40px");
-  expect(["c", "a", "b"].map((name) => move(name)!.timing.delay)).toEqual([0, 28, 56]);
+  expect(["c", "a", "b"].map((name) => move(name)!.timing.delay)).toEqual([0, 56, 28]);
 });
 
 it("one that comes is uncovered while the others make room", () => {
@@ -110,4 +111,45 @@ it("when a group folds, all that stands below closes the gap together", () => {
   const { rerender } = render(<List rows={["a", "b", "c", "d"]} wave />);
   rerender(<List rows={["a", "c", "d"]} wave />);
   expect(["c", "d"].map((name) => move(name)!.timing.delay)).toEqual([0, 0]);
+});
+
+it("one that was answered fades, and the others wait until it is nearly gone", () => {
+  const { rerender } = render(<List rows={["a", "b"]} fades />);
+  rerender(<List rows={["b"]} fades />);
+  expect(move("a")!.from.opacity).toBe(1);
+  expect(move("b")!.timing.delay).toBe(90);
+  act(() => move("b")!.onfinish!());
+  expect(screen.queryByText("a")).toBeNull();
+});
+
+const News = ({ rows, end = "first" }: { rows: string[]; end?: "first" | "last" }) => <MovingList as="ul" news={end} keys={rows}>{rows.map((row) => <li key={row}>{row}</li>)}</MovingList>;
+
+it("only what is really new comes into a list of events, not the first ones and not older ones", async () => {
+  const { rerender } = render(<News rows={[]} />);
+  const show = (rows: string[]) => act(async () => rerender(<News rows={rows} />));
+  await show(["b", "a"]);
+  await show(["b", "a", "older"]);
+  expect(moves).toEqual([]);
+  await show(["new", "b", "a", "older"]);
+  expect(move("new")!.from.translate).toBe("0 10px");
+  expect(move("b")!.from.translate).toBe("0px -40px");
+});
+
+it("the last one shrinks into the word that counts it, also when the list is gone with it", async () => {
+  const Notes = ({ rows }: { rows: string[] }) => <div><MovingList as="ul" news="any" keys={rows} into={() => document.querySelector("b")}>{rows.map((row) => <li key={row}>{row}</li>)}</MovingList><b>Resolved</b></div>;
+  const { rerender } = render(<Notes rows={["a"]} />);
+  await act(async () => rerender(<Notes rows={[]} />));
+  expect(move("a")!.to.opacity).toBe(0);
+  act(() => move("a")!.onfinish!());
+  expect(screen.queryByText("a")).toBeNull();
+});
+
+it("of two that change places one passes over the other, on a ground that is gone afterwards", () => {
+  const { rerender } = render(<List rows={["a", "b"]} />);
+  rerender(<List rows={["b", "a"]} />);
+  const [up, down] = [screen.getByText("b"), screen.getByText("a")];
+  expect([up.style.zIndex, down.style.zIndex]).toEqual(["1", ""]);
+  expect([up.childElementCount, down.childElementCount]).toEqual([1, 0]);
+  act(() => { for (const one of moves) one.onfinish?.(); });
+  expect([up.childElementCount, up.style.zIndex]).toEqual([0, ""]);
 });

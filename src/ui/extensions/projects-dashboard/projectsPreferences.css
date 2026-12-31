@@ -105,11 +105,12 @@
         height: 0.9375rem;
         border-radius: 50%;
         background: var(--lens-text-muted);
+        transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
       }
     }
     & [aria-checked=true] i {
       background: var(--lens-text-primary);
-      &::after { margin-inline-start: auto; background: var(--lens-bg-secondary); }
+      &::after { translate: 0.9375rem 0; background: var(--lens-bg-secondary); }
     }
     & .pp-width label { flex: 1; min-inline-size: 0; }
     & .pp-width input { accent-color: var(--lens-text-primary); width: 100%; margin: var(--lens-space-3) 0 0; }

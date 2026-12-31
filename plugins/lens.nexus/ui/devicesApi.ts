@@ -162,7 +162,6 @@ export type EnrollmentQrPayload = {
   publicKeySpkiB64: string;
   enrollmentId: string;
   pairingCode: string;
-  confirmationCode: string;
   expiresAt: number;
   publicUrl: string | null;
   nodeSignature: string;

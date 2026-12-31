@@ -1,11 +1,12 @@
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { paneSplittingEnabled } from "@/lib/buildFeatures";
+import { Landing } from "@/ui/design/motion/landing";
 import { COMES_MS, GOES, GOES_MS, canMove } from "@/ui/design/motion/movement";
 import { canPlaceTab, canTabLeaveWindow, findLeafById, leafTabIds, type PaneEdge } from "@/ui/workbench/protocol";
 import { getActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { osWindowsAvailable } from "@/stores/workbench/windows/osWindows";
 import { popOutTab } from "@/ui/workbench/windows/tabTransfer";
-import { drawAlong } from "./edgeMoves";
+import { drawAlong, edgeMoved } from "./edgeMoves";
 import { beginPaneTabDrag, endPaneTabDrag, paneDropZoneAt, TAB_DROP_DWELL_MS } from "./paneTabStripModel";
 import "./tabInHand.css";
 
@@ -42,7 +43,7 @@ class TabInHand {
   private hand: HTMLElement;
   private strips: Strip[] = [];
   private target: Place | null = null;
-  private veil: HTMLElement | null = null;
+  private veil = new Landing();
   private rests: { over: string; timer: ReturnType<typeof setTimeout>; ready: boolean } | null = null;
   private stopDrawing: (() => void) | null = null;
   private drawing: ReturnType<typeof setTimeout> | null = null;
@@ -187,10 +188,11 @@ class TabInHand {
   }
 
   private showVeil() {
-    this.veil?.remove();
-    this.veil = null;
     const { target } = this;
-    if (!target || (target.kind !== "body" && target.kind !== "edge")) return;
+    if (!target || (target.kind !== "body" && target.kind !== "edge")) {
+      this.veil.show(null);
+      return;
+    }
     const plate = target.leafId ? [...document.querySelectorAll<HTMLElement>(PANE)].find((one) => one.dataset.paneLeaf === target.leafId)
       : document.querySelector(PLATE.right) ?? document.querySelector(PLATE.main);
     if (!plate) return;
@@ -198,20 +200,14 @@ class TabInHand {
     const opens = target.kind === "body" && target.region === "right" && !document.querySelector(PLATE.right);
     const half = target.kind === "edge" ? target.edge : null;
     const [w, h] = [half === "left" || half === "right" ? box.width / 2 : opens ? box.width * 0.3 : box.width, half === "top" || half === "bottom" ? box.height / 2 : box.height];
-    this.veil = document.createElement("div");
-    this.veil.className = "lens-tab-lands";
-    this.veil.setAttribute("aria-hidden", "true");
-    Object.assign(this.veil.style, {
-      left: `${opens || half === "right" ? box.right - w : box.left}px`, top: `${half === "bottom" ? box.bottom - h : box.top}px`, width: `${w}px`, height: `${h}px`,
-    });
-    document.body.append(this.veil);
+    this.veil.show({ left: opens || half === "right" ? box.right - w : box.left, top: half === "bottom" ? box.bottom - h : box.top, width: w, height: h });
   }
 
   /** Everything the drag put on the page, except the tab in the hand. */
   private tidy() {
     cancelAnimationFrame(this.frame);
     this.letGoOfBody();
-    this.veil?.remove();
+    this.veil.remove();
     if (this.drawing) clearTimeout(this.drawing);
     this.stopDrawing?.();
     this.stopDrawing = null;
@@ -250,6 +246,8 @@ class TabInHand {
   /** It glides the last way into its place, wherever that is now. */
   private land() {
     queueMicrotask(() => {
+      // The others stand in their places again, also when nothing else has changed: the outline of the open one goes with it.
+      edgeMoved("draw");
       const tab = [...document.querySelectorAll<HTMLElement>(TAB)].find((element) => element.dataset.dragTab === this.id && element.getClientRects().length);
       if (!tab || !canMove(this.hand)) { this.hand.remove(); return; }
       const [from, to] = [place(this.hand), place(tab)];

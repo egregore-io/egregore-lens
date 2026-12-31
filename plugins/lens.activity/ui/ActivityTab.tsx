@@ -1,3 +1,4 @@
+import { MovingList } from "@/ui/design/motion/MovingList";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Button, Identicon } from "@lens/plugin";
@@ -99,11 +100,11 @@ function Commits({
   const rest = rows.length - COMMITS_SHOWN;
   return <section aria-label={heading}>
     <header><h3>{heading}</h3><span>{rows.length}{more ? "+" : ""}</span></header>
-    {rows.length ? <ul>{(all ? rows : rows.slice(0, COMMITS_SHOWN)).map(({ oid, at, text }) => {
+    {rows.length ? <MovingList as="ul" news="first" keys={(all ? rows : rows.slice(0, COMMITS_SHOWN)).map(({ oid }) => oid)}>{(all ? rows : rows.slice(0, COMMITS_SHOWN)).map(({ oid, at, text }) => {
       const words = <><GitMerge aria-hidden="true" /><span>{text}</span><small>{ago(at)}</small></>;
       return <li key={oid}>{open && projectId ? <button type="button" title={text} aria-haspopup="dialog"
         onClick={(event) => open(`lens://project/${projectId}/commit/${oid}`, event.currentTarget)}>{words}</button> : <div title={text}>{words}</div>}</li>;
-    })}</ul> : <p role="status">No commit names it yet.</p>}
+    })}</MovingList> : <p role="status">No commit names it yet.</p>}
     {!all && rest > 0 ? <button type="button" className="activity-rest" onClick={() => setAll(true)}>{rest} more</button> : null}
   </section>;
 }

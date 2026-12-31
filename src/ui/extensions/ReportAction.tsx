@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useState } from "react";
 import { useLensRuntimeOptional } from "../../runtime";
 import { Button } from "../design/primitives";
@@ -55,7 +56,7 @@ export function ReportAction({ target, refresh }: { target: Target; refresh?(): 
       onChange={event => select(event.target.value as ReportKind)}>
       {Object.entries(reportKinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
     </select>
-    <Button disabled={busy} size="sm" onClick={() => run(kind)}>{busy ? "Generating…" : "Generate"}</Button>
+    <Button disabled={busy} size="sm" onClick={() => run(kind)}><WorkWord busy={busy} failed={failed} words={["Generate", "Generating…", "Generated"]} /></Button>
     {failed && <p role="alert">Could not generate report.</p>}
     {result && <ReportSaved {...result} />}
   </details>;

@@ -677,7 +677,7 @@ button.nx-ap-line:hover {
   border-radius: 50%;
   background: var(--lens-agent-muted);
   transition:
-    translate var(--lens-duration-fast) var(--lens-easing-standard),
+    translate var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 

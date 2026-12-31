@@ -1,10 +1,10 @@
 // Opening a card. It takes its new room at once; what moves is drawn only:
-// its plate grows out of the old place and what stands on it comes in, both
-// with transform and opacity.
+// its plate grows out of the old place and uncovers what stands on it.
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { staysOnPlate } from "@/ui/design/motion/movement";
 import type { Part } from "./parts";
 
-const GROW = 280, WAIT = 110, EASE = "cubic-bezier(.3, .7, .1, 1)";
+const GROW = 280, EASE = "cubic-bezier(.3, .7, .1, 1)";
 const cardIn = (box: HTMLElement | null, part: Part | null) => part && box?.querySelector<HTMLElement>(`[data-card="${part}"]`);
 
 export function useCardMotion(box: RefObject<HTMLElement>, open: Part | null) {
@@ -28,8 +28,7 @@ export function useCardMotion(box: RefObject<HTMLElement>, open: Part | null) {
       { transform: `translate(${old.left - area.left}px, ${old.top - area.top}px) scale(${old.width / area.width}, ${old.height / area.height})` },
       { transform: "none" },
     ], timing);
-    // The writing waits until there is ground under it.
-    card.querySelector(":scope > .od-body")?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: GROW - WAIT, delay: WAIT, fill: "backwards", easing: "ease-out" });
+    staysOnPlate(card.querySelector(":scope > .od-body"), old, timing);
     // A card on its way back still lies over the others.
     if (open !== last.part) card.animate([{ zIndex: 4 }, { zIndex: 4 }], GROW);
   }, [box, open]);

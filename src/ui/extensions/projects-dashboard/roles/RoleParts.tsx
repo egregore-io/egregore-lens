@@ -1,5 +1,6 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { BookOpen, Copy, Plus, Puzzle, User, X } from "lucide-react";
+import { BookOpen, Plus, Puzzle, User, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
@@ -52,7 +53,7 @@ export function BootLine({ label, line }: { label: string; line: string }) {
           }
         }}
       >
-        <Copy size={12} aria-hidden="true" />
+        <CopySign copied={copied} size={12} />
       </Button>
     </div>
   );

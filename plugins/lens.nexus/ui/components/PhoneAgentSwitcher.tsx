@@ -4,6 +4,7 @@
 // chats count), then agents never talked to A–Z; Recent is its first five and
 // All agents continues it. Service and system identities are left out.
 // Rows reuse the rail's marks: identicon by name, presence, needs-you, unread.
+import { NewsRings, Rings } from "@/ui/design/motion/Rings";
 import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Check, Search, Settings2 } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
@@ -253,7 +254,7 @@ function SwitcherRow({ member, current, waiting, unread, offline, onPick, onSett
           <span className="nx-agent-ident"><Identicon name={member.name} /></span>
           {waiting > 0 ? <span className="nx-agent-waiting-dot" aria-hidden="true" />
             : remote ? <RemoteMachineMark node={node} />
-            : !offline ? <span className="nx-av-mark" data-presence={activity.presenceTone} aria-hidden="true" />
+            : !offline ? <span className="nx-av-mark" data-presence={activity.presenceTone} aria-hidden="true"><Rings when={activity.presenceTone} of={member.name} /></span>
             : null}
           {waiting > 0 && remote && <RemoteMachineMark node={node} />}
         </span>
@@ -264,10 +265,12 @@ function SwitcherRow({ member, current, waiting, unread, offline, onPick, onSett
           {!presenceOnly && <span className="lens-agent-switcher-line">{line}</span>}
         </span>
         <span className="lens-agent-switcher-trail">
+          <NewsRings count={!unread ? 0 : unread.kind === "count" ? unread.count : 1}>
           {unread ? unread.kind === "count"
             ? <span className="lens-agent-switcher-pill" aria-label={`${unread.count} unread`}>{unread.count}</span>
             : <span className="lens-agent-switcher-dot" aria-label="Unread messages" />
             : null}
+          </NewsRings>
           {waiting > 0 && <AgentWaitingMark count={waiting} />}
           {current && <span className="lens-agent-switcher-now"><Check aria-hidden="true" /><span>Now</span></span>}
         </span>

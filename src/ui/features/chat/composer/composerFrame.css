@@ -24,6 +24,7 @@
   }
 
   .lens-composer-frame {
+    position: relative;
     border-radius: var(--lens-radius-frame);
     transition: background-color 0.2s;
   }
@@ -220,7 +221,6 @@
     padding: 2px 8px 8px;
     overflow: hidden auto;
     scrollbar-width: thin;
-    animation: lens-composer-open 0.2s cubic-bezier(0.3, 0.1, 0.1, 1);
 
     h4 { margin: 8px 10px 2px; color: var(--lens-text-faint); font-size: var(--lens-text-xs); font-weight: 400; }
     .lens-composer-auxbar-queue { padding: 0; }
@@ -233,7 +233,15 @@
     .lens-composer-queue-row > button { flex: none; white-space: nowrap; }
     .lens-composer-queue-row { min-height: 36px; padding: 0 4px 0 7px; border-radius: var(--lens-radius-field); font-size: var(--lens-text-sm); }
   }
-  @keyframes lens-composer-open { from { opacity: 0; max-height: 0; } }
+  /* What stood over the box, on its way out. */
+  .lens-composer-frame-goes {
+    position: absolute;
+    inset: auto 0 100%;
+    overflow: hidden;
+    border-radius: var(--lens-radius-frame) var(--lens-radius-frame) 0 0;
+    background: var(--frame-light), var(--lens-surface-raised);
+    pointer-events: none;
+  }
   .lens-composer-row {
     display: flex;
     align-items: center;
@@ -384,6 +392,6 @@
     .lens-composer-under { flex-wrap: wrap; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .lens-composer-status > i, .lens-composer-drawer-body { animation: none; }
+    .lens-composer-status > i { animation: none; }
   }
 }

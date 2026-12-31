@@ -1,4 +1,6 @@
 import { withLookedAt } from "@/lib/lookedAt";
+import { landsAt } from "@/ui/design/motion/landing";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { traceComposerSend } from "@/lib/lensSendTrace";
@@ -1336,7 +1338,12 @@ export function ComposerInput({
       }}
       onFocus={markInteracted}
       onPointerDown={markInteracted}
-      onDragOver={handleDragOver}
+      onDragOver={(event) => {
+        handleDragOver(event);
+        // Taken: the whole box is where it lands.
+        if (event.defaultPrevented) landsAt(event.currentTarget.closest(".lens-composer-frame, .lens-composer-shell") ?? event.currentTarget);
+      }}
+      onDragLeave={() => landsAt(null)}
       onDrop={handleDrop}
       onKeyDown={(event) => { if (!mentions.handleKeyDown(event)) onKey(event); }}
       onPaste={handlePaste}
@@ -1516,7 +1523,7 @@ export function ComposerInput({
       disabled={disabled || contract.core.composer.readonly || stopping}
       className="lens-composer-action lens-composer-send"
     >
-      <Square className="lens-composer-icon-sm" />
+      <Swaps name="stop" way="flies"><Square className="lens-composer-icon-sm" /></Swaps>
     </IconButton>
   ) : (
     <DraftSendButton
@@ -1551,7 +1558,7 @@ export function ComposerInput({
       aria-description={replies ? `${replies} pending ${replies === 1 ? "reply" : "replies"}` : undefined}
       className="lens-composer-action lens-composer-send"
     >
-      <ArrowUp className="lens-composer-icon" />
+      <Swaps name="send" way="flies"><ArrowUp className="lens-composer-icon" /></Swaps>
       {replies > 0 && <span className="lens-composer-reply-count" aria-hidden="true">{replies}</span>}
     </DraftSendButton>
   );

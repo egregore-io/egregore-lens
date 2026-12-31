@@ -1,5 +1,5 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import type { ReactNode } from "react";
-import { Copy } from "lucide-react";
 import type { OverseerEvent } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
 import { IconButton } from "@/ui/design/primitives";
@@ -71,11 +71,7 @@ export function ContextDashboard({
           onClick={() => onCopy(text)}
           className="lens-explorer-dashboard-copy-btn"
         >
-          {copied ? (
-            <span className="lens-explorer-copy-ok">OK</span>
-          ) : (
-            <Copy className="lens-explorer-glyph-sm" />
-          )}
+          <CopySign copied={copied} className="lens-explorer-glyph-sm" />
         </IconButton>
       </div>
 

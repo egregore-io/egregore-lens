@@ -98,10 +98,18 @@ export function EarlierSessionView({ ui, params }: { ui: NexusUi; params: Record
   const stream = ui.sessionStream;
   const readLane = useCallback(() => stream.getSnapshot(lane), [stream, lane]);
   const state = useSyncExternalStore(stream.subscribe, readLane, readLane);
+  const local = connected && ui.canUseBridgeHistory?.(agentId, sessionId, authority);
+  const subscribeHistory = useCallback((listener: () => void) =>
+    local ? ui.subscribeBridgeLiveSession(agentId, sessionId, listener) : () => {},
+  [ui, local, agentId, sessionId]);
+  const historyRevision = useCallback(() => local ? ui.bridgeLiveSessionRevision(agentId, sessionId) : 0,
+    [ui, local, agentId, sessionId]);
+  const revision = useSyncExternalStore(subscribeHistory, historyRevision, historyRevision);
+  const history = local ? ui.bridgeSessionHistoryState(agentId, sessionId) : null;
   const [read, setRead] = useState<"reading" | "done" | { error: string }>("reading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!connected || !name) return;
+    if (!connected || !name || local) return;
     let live = true;
     setRead("reading");
     // Reads what was saved for this exact session. It is not observed: it has ended.
@@ -112,12 +120,12 @@ export function EarlierSessionView({ ui, params }: { ui: NexusUi; params: Record
     return () => {
       live = false;
     };
-  }, [ui, name, authority, connected, attempt]);
+  }, [ui, name, authority, connected, attempt, local]);
 
   const underAppHeader = useSurfaceFrameUnderAppHeader() ?? true;
   const operator = ui.identityName();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- state stands for the lane these rows are read from
-  const rows = useMemo(() => ui.sessionConversationRows(name, operator, authority), [ui, name, operator, authority, state]);
+  const rows = useMemo(() => ui.sessionConversationRows(name, operator, authority), [ui, name, operator, authority, state, revision, local]);
   const identity = ui.resolveConversationIdentity("session", name, authority);
   const contract = identity && rows.length
     ? buildNexusChatContract({
@@ -131,8 +139,8 @@ export function EarlierSessionView({ ui, params }: { ui: NexusUi; params: Record
         inFlight: false,
         onSubmit: async () => { throw new Error("An earlier session is read-only"); },
         pagination: {
-          hasBefore: state.hasBefore,
-          loadingBefore: state.loadingBefore,
+          hasBefore: history?.hasMore ?? state.hasBefore,
+          loadingBefore: history?.loadingOlder ?? state.loadingBefore,
           loadBefore: () => ui.loadEarlierSessionPage(name, authority),
         },
       })
@@ -151,11 +159,16 @@ export function EarlierSessionView({ ui, params }: { ui: NexusUi; params: Record
         {contract && identity ? (
           <ChatPanel contract={contract} surfaceId={identity.surfaceId} className="nx-chat-plane" topChromeInsetPx={0} composer={<></>} />
         ) : !connected ? <Note>Reconnect to read this session.</Note>
-          : typeof read === "object" ? (
+          : local && history?.error ? (
+            <Note alert>
+              {history.error} <LinkButton onClick={() => void ui.retryBridgeSessionHistory(agentId, sessionId)}>Try again</LinkButton>
+            </Note>
+          ) : local && history?.status !== "ready" ? <PageComing shape="text" label="Reading this session…" />
+          : !local && typeof read === "object" ? (
             <Note alert>
               {read.error} <LinkButton onClick={() => setAttempt((n) => n + 1)}>Try again</LinkButton>
             </Note>
-          ) : read === "reading" ? <PageComing shape="text" label="Reading this session…" />
+          ) : !local && read === "reading" ? <PageComing shape="text" label="Reading this session…" />
           : <Note>No messages were saved for this session.</Note>}
       </div>
       <div className="nx-pf-earlier-foot" role="note">

@@ -1,8 +1,11 @@
+import { Rings } from "@/ui/design/motion/Rings";
+import { Swaps } from "@/ui/design/motion/Swaps";
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { formatSupportDetails } from "@/lib/humanLabels";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
-  Check, ChevronDown, ChevronRight, Copy, Eye, Folder, History, Layers, ListChecks, Lock, Minus, MoreHorizontal,
+  Check, ChevronDown, ChevronRight, Eye, Folder, History, Layers, ListChecks, Lock, Minus, MoreHorizontal,
   PanelRight, Pencil, Plug, Plus, RotateCcw, Search, Shield, Shuffle, Sparkle, Terminal, User, Users,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
@@ -312,7 +315,7 @@ function statusOf(agent: RolesAgent): [string, string] {
 
 function StatusMark({ agent }: { agent: RolesAgent }) {
   const [label, tone] = statusOf(agent);
-  return <span className="tm-status"><i className="tm-dot" data-s={tone} />{label}</span>;
+  return <span className="tm-status"><i className="tm-dot" data-s={tone}><Rings when={tone} of={agent.agentId} /></i><Swaps name={label} way="flies">{label}</Swaps></span>;
 }
 
 function Harness({ agent }: { agent: RolesAgent }) {
@@ -666,13 +669,13 @@ function IdentityDialog({ member, identity, onClose }: { member: RolesAgent; ide
       <div className="tm-read">Member since<span className="tm-grow" />{identity.since != null
         ? <span>{sinceDate(identity.since)}</span>
         : <span className="tm-muted">Not available yet</span>}</div>
-      <div className="tm-read">Support details<span className="tm-grow" /><span className="tm-muted">{copied ? "Copied" : "Copy for support"}</span>
+      <div className="tm-read">Support details<span className="tm-grow" /><span className="tm-muted"><CopyWord copied={copied} before="Copy for support" /></span>
         <button type="button" className="tm-quiet" aria-label="Copy details" title="Copy details"
           onClick={() => {
             const details = formatSupportDetails([["Agent ID", member.agentId]]);
             if (details) void navigator.clipboard?.writeText(details).then(() => setCopied(true), () => undefined);
           }}>
-          {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+          <CopySign copied={copied} size={15} />
         </button>
       </div>
     </TeamDialog>

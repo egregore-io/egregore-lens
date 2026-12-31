@@ -6,6 +6,7 @@
  * invokes separated commands from `agentsPageCommands`.
  */
 
+import { Rings } from "@/ui/design/motion/Rings";
 import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { BarFill } from "@/ui/design/motion/Rolls";
@@ -38,6 +39,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  drawWhileSeen,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -291,6 +293,8 @@ function PlacesCanvasView({
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const ovCanvasRef = useRef<HTMLCanvasElement>(null);
   const progRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  /** How long each program has drifted, so that pointing at one does not set them all back. */
+  const driftRef = useRef<Record<string, number>>({});
   const facePosRef = useRef<
     Array<{ key: string; harness: string; working: boolean; x: number; y: number }>
   >([]);
@@ -418,9 +422,6 @@ function PlacesCanvasView({
     canvas.width = Math.round(box.width * dpr);
     canvas.height = Math.round(box.height * dpr);
 
-    let rafId = 0;
-    let alive = true;
-    let lastTs = 0;
     const ringColor = readTokenColor(pageRef.current, "--lens-agents-ring");
 
     const drawHex = (cx: number, cy: number, radius: number, rot: number) => {
@@ -435,10 +436,6 @@ function PlacesCanvasView({
     };
 
     const paint = (ts: number) => {
-      if (!alive) return;
-      if (!reducedMotion) rafId = window.requestAnimationFrame(paint);
-      if (ts - lastTs < 33 && lastTs !== 0) return;
-      lastTs = ts;
       const t = reducedMotion ? 0 : ts / 1000;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -508,11 +505,8 @@ function PlacesCanvasView({
       ctx.globalAlpha = 1;
     };
 
-    paint(0);
-    return () => {
-      alive = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
+    paint(performance.now());
+    return reducedMotion ? undefined : drawWhileSeen(canvas, paint);
   }, [layouts, box.width, box.height, pageRef, pictures]);
 
   // Animate floating program medallions + hover/focus highlight wires
@@ -529,9 +523,7 @@ function PlacesCanvasView({
     canvas.width = Math.round(box.width * dpr);
     canvas.height = Math.round(box.height * dpr);
 
-    const offsets = usedHarnesses.map(() => 0);
-    let rafId = 0;
-    let alive = true;
+    const drift = driftRef.current;
     let lastTs = 0;
     const ringColor = readTokenColor(pageRef.current, "--lens-agents-ring");
     const titleColor = readTokenColor(pageRef.current, "--lens-agents-title");
@@ -539,10 +531,8 @@ function PlacesCanvasView({
     const warnColor = readTokenColor(pageRef.current, "--lens-warning");
 
     const paint = (ts: number) => {
-      if (!alive) return;
-      if (!reducedMotion) rafId = window.requestAnimationFrame(paint);
       const t = reducedMotion ? 0 : ts / 1000;
-      const dt = lastTs === 0 ? 0 : Math.min(0.1, (ts - lastTs) / 1000);
+      const dt = lastTs === 0 ? 0 : Math.max(0, Math.min(0.1, (ts - lastTs) / 1000));
       lastTs = ts;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -588,8 +578,8 @@ function PlacesCanvasView({
         const spec = harnessOrbitSpec(h.harness, i);
         const anchor = narrow ? spec[1] : spec[0];
         const diameter = narrow ? spec[2] * 0.8 : spec[2];
-        if (hotHarness !== h.harness) offsets[i] = (offsets[i] ?? 0) + dt;
-        const k = offsets[i] ?? 0;
+        if (hotHarness !== h.harness) drift[h.harness] = (drift[h.harness] ?? 0) + dt;
+        const k = drift[h.harness] ?? 0;
         const x = Math.max(
           46,
           Math.min(
@@ -642,11 +632,8 @@ function PlacesCanvasView({
       ctx.globalAlpha = 1;
     };
 
-    paint(0);
-    return () => {
-      alive = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
+    paint(performance.now());
+    return reducedMotion ? undefined : drawWhileSeen(canvas, paint);
   }, [usedHarnesses, hotHarness, hoveredDot, layouts, box.width, box.height, narrow, pageRef]);
 
   const findDotAt = useCallback((clientX: number, clientY: number) => {
@@ -835,7 +822,7 @@ function PlacesCanvasView({
                     <span className="nx-ag-node-face">
                       <Identicon name={agent.avatarSeed} />
                     </span>
-                    <i className="nx-ag-dot" data-state={agent.stateGroup} aria-hidden="true" />
+                    <i className="nx-ag-dot" data-state={agent.stateGroup} aria-hidden="true"><Rings when={agent.stateGroup} of={agent.key} /></i>
                     <em>{agent.name}</em>
                   </button>
                 );
@@ -1251,7 +1238,7 @@ function HarnessPullOverSheet({
                   {agent.currentWork || agent.roleLabel || agent.machine}
                 </span>
               </span>
-              <i className="nx-ag-dot" data-state={agent.stateGroup} aria-hidden="true" />
+              <i className="nx-ag-dot" data-state={agent.stateGroup} aria-hidden="true"><Rings when={agent.stateGroup} of={agent.key} /></i>
             </button>
           ))}
         </>
@@ -1555,15 +1542,7 @@ function AgentDrawerWave({
       return (a + (b - a) * smooth) / maxCount;
     };
 
-    let rafId = 0;
-    let alive = true;
-    let lastTs = 0;
-
     const paint = (ts: number) => {
-      if (!alive) return;
-      if (!reducedMotion) rafId = window.requestAnimationFrame(paint);
-      if (ts - lastTs < 33 && lastTs !== 0) return;
-      lastTs = ts;
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (w <= 0 || h <= 0) return;
@@ -1597,11 +1576,8 @@ function AgentDrawerWave({
       ctx.globalAlpha = 1;
     };
 
-    paint(0);
-    return () => {
-      alive = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
+    paint(performance.now());
+    return reducedMotion ? undefined : drawWhileSeen(canvas, paint);
   }, [counts, pageRef]);
 
   return (
@@ -1856,7 +1832,7 @@ function AgentDetailSheet({
         <div className="nx-ag-agent-id">
           <h2>{row.displayName}</h2>
           <p className="nx-ag-agent-status">
-            <i className="nx-ag-dot" data-state={row.stateGroup} aria-hidden="true" />
+            <i className="nx-ag-dot" data-state={row.stateGroup} aria-hidden="true"><Rings when={row.stateGroup} of={row.key} /></i>
             {!offline && row.remote && row.unreachable && row.node ? (
               <button
                 type="button"
@@ -2296,7 +2272,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         <span className="nx-ag-rw-c4">{row.project ?? ""}</span>
         <span className="nx-ag-rw-c5">{row.machine}</span>
         <span className="nx-ag-rw-c6">
-          <i className="nx-ag-dot" data-state={row.stateGroup} aria-hidden="true" />
+          <i className="nx-ag-dot" data-state={row.stateGroup} aria-hidden="true"><Rings when={row.stateGroup} of={row.key} /></i>
         </span>
       </button>
     );

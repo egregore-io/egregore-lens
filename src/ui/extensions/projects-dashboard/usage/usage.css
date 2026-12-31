@@ -265,9 +265,9 @@
   .usage-check, .usage-seen { gap: 5px; font-size: 0.75rem; white-space: nowrap; }
   .usage-switch-wrap { display: inline-flex; align-items: center; gap: 4px; }
   .usage-switch { width: 26px; height: 15px; border-radius: 12px; background: var(--lens-border-strong); position: relative; }
-  .usage-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--lens-text-muted); }
+  .usage-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--lens-text-muted); transition: translate var(--lens-duration-settle) var(--lens-easing-weight); }
   .usage-switch[aria-checked="true"] { background: var(--lens-text-primary); }
-  .usage-switch[aria-checked="true"]::after { left: 13px; background: var(--lens-bg-primary); }
+  .usage-switch[aria-checked="true"]::after { translate: 11px 0; background: var(--lens-bg-primary); }
   .usage-account { padding: 10px 0; }
   .usage-account-row { display: grid; grid-template-columns: minmax(120px, 1fr) 150px 128px 28px 26px; gap: 10px; align-items: center; }
   .usage-removal { display: grid; gap: 8px; padding: 8px 0; }

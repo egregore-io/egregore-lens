@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FileText, RefreshCw, RotateCcw } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives/controls";
@@ -380,7 +381,7 @@ export function TeamRulesPanel() {
             <span className="lens-roles-spacer" />
             <Button size="sm" variant="quiet" onClick={discardEdit} disabled={doc.saving}>Discard</Button>
             <Button size="sm" variant="primary" onClick={() => void save()} disabled={doc.saving}>
-              {doc.saving ? "Saving…" : "Save"}
+              <WorkWord busy={doc.saving} failed={doc.saveError} words={["Save", "Saving…", "Saved"]} />
             </Button>
           </div>
         </>

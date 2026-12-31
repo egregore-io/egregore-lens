@@ -1,5 +1,6 @@
 // Settings · Gateway connection: where Lens connects, a test that does
 // not save, and the related connection pages.
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { AccessLead, NodeDiagram, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
 import { useEffect, useState } from "react";
@@ -217,7 +218,7 @@ export function GatewaySettings({
                 disabled={saving || (mode === "custom" && !address.trim())}
                 onClick={() => void save()}
               >
-                {saving ? "Saving…" : "Save"}
+                <WorkWord busy={saving} failed={notice?.tone === "error"} words={["Save", "Saving…", "Saved"]} />
               </Button>
             </div>
             {test.kind === "done" ? (

@@ -2,6 +2,7 @@
 // the notifications that count, and a few words to an agent, without leaving
 // what one is doing. It is there only while there is a reason for it, and it
 // takes the shape of what it is needed for.
+import { NewsRings } from "@/ui/design/motion/Rings";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from "react";
 import { AppWindow, Bell, BookOpen, ChevronDown, ChevronRight, PanelRight, Settings, Globe, Inbox, LayoutTemplate, Pin, Users, X, type LucideIcon } from "lucide-react";
 import type { LayoutPort } from "@/ports";
@@ -401,7 +402,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     {face ? <X aria-hidden="true" /> : <>
       <TurningOutline />
       {pin && <i className="lens-access-held" aria-hidden="true"><Pin fill="currentColor" /></i>}
-      {waiting.length ? <b className="lens-access-count" aria-hidden="true">{waiting.length}</b> : notices.length ? <i className="lens-access-new" aria-hidden="true" /> : null}
+      <NewsRings count={waiting.length * 1000 + notices.length}>{waiting.length ? <b className="lens-access-count" aria-hidden="true">{waiting.length}</b> : notices.length ? <i className="lens-access-new" aria-hidden="true" /> : null}</NewsRings>
     </>}
   </button>;
 

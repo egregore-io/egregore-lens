@@ -132,6 +132,8 @@ describe("when it is there", () => {
     open = [item("one")];
     render(<Window covered={false} />);
     await waitFor(() => expect(button()).toBeTruthy());
+    // It is there before its clock runs.
+    await settle();
     act(() => void vi.advanceTimersByTime(GONE_AFTER_MS * 2));
     expect(corner()!.dataset.looked).toBe("faint");
   });

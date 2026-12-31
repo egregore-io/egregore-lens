@@ -185,6 +185,7 @@ export type LensNexusSupervisorStatus = {
   expectedNexusVersion: string | null;
   pid: number | null;
   daemonBootId: string | null;
+  ownerNotice?: string | null;
   firstStart?: boolean;
   startedAt?: number | null;
   startupAttemptStartedAt?: number | null;

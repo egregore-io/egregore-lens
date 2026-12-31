@@ -1,3 +1,4 @@
+import { landsAt } from "@/ui/design/motion/landing";
 import "./ActionBoardAssociations.css";
 import {
   useCallback,
@@ -588,11 +589,13 @@ function AssociationVisit({
     if (!hasDraggedFilePath(event.dataTransfer)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "link";
+    landsAt(event.currentTarget);
     setDropActive(true);
   };
 
   const handleDragLeave = (event: DragEvent<HTMLElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      landsAt(null);
       setDropActive(false);
     }
   };

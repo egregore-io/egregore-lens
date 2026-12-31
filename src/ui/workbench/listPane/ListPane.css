@@ -118,9 +118,9 @@
     border-radius: var(--lens-radius-full);
     background: var(--lens-text-faint);
     opacity: 0.55;
-    transition: height 0.15s, opacity 0.15s;
+    transition: scale var(--lens-duration-fast) var(--lens-easing-standard), opacity var(--lens-duration-fast) var(--lens-easing-standard);
   }
-  &:is(:hover, :focus-visible, [data-pulled])::after { height: 84px; opacity: 1; }
+  &:is(:hover, :focus-visible, [data-pulled])::after { scale: 1 1.5; opacity: 1; }
 }
 .list-pane-edge--list { inset: 0 auto 0 var(--pane-list); translate: -7px 0; }
 .list-pane:not([data-wide]) .list-pane-edge--list { inset: var(--pane-bar) auto 0 min(94%, var(--pane-drawer)); }
@@ -128,20 +128,8 @@
 /* No "animation: none" here or below: lifted again, it would play the opening once more. */
 .list-pane[data-list][data-settled]:has([data-pulled]) :is(.list-pane-list, .list-pane-aside) { transition: none; }
 
-/* While the whole pane grows a drawer waits. Before it shrinks to where only a
-   drawer has room (under 712px, ROOM_FOR_BOTH_PX) the column goes first; with
-   room for both in the end --room is wide and the column stays as it is. */
+/* While the whole pane grows a drawer waits. */
 [data-side-motion="growing"] .list-pane:not([data-wide]) :is(.list-pane-list, .list-pane-veil, .list-pane-edge) { visibility: hidden; transition: none; }
-[data-side-motion="shrinking"] .list-pane[data-list="beside"] {
-  --room: calc((var(--side-motion-end, 0px) - 711px) * 9999);
-
-  & .list-pane-list {
-    width: clamp(0px, var(--room), var(--pane-list));
-    border-inline-end-width: clamp(0px, var(--room), var(--lens-border-width));
-    transition: width 0.2s var(--pane-ease);
-  }
-  & .list-pane-edge--list { width: clamp(0px, var(--room), 14px); overflow: hidden; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .list-pane :is(.list-pane-list, .list-pane-aside, .list-pane-veil, .list-pane-edge::after) { transition: none !important; animation: none !important; }

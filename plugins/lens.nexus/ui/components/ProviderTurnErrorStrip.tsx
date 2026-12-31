@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useState } from "react";
 import { RetryConfirmation } from "@/ui/features/chat/RetryConfirmation";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
@@ -83,7 +84,7 @@ export function ProviderTurnErrorStrip({
               aria-label="Retry failed turn"
             >
               <RotateCcw size={12} aria-hidden="true" />
-              {retrying ? "Retrying…" : "Retry"}
+              <WorkWord busy={retrying} failed={retryError} words={["Retry", "Retrying…"]} />
             </Button>
           )}
         </RetryConfirmation>

@@ -64,6 +64,10 @@ type Submission = {
   deliveryStage?: "queued" | "in_request" | "answered" | "recorded";
   /** True only once Nexus explicitly proved THIS message (by clientMessageId or exchangeId) was answered. */
   answered?: boolean;
+  // A completed write can assign a hook tier before the harness sees the input.
+  inputConfirmed?: boolean;
+  recordingOverdue?: boolean;
+  hasBridgeInput?: (id: string) => boolean;
   tier?: OutgoingDeliveryTier;
   reason?: string;
   retryAfterMs?: number;
@@ -245,11 +249,30 @@ export class SessionOutgoingRows {
     }
   }
 
+  hasRecordingDelay(lane: string, history: readonly NexusConversationRow[] = []): boolean {
+    for (const item of this.rows.values()) {
+      if (item.lane === lane && item.row.status === "sent" &&
+          item.row.inputConfirmed && item.row.recordingOverdue &&
+          !history.some(row => row.mine && row.rowSource === "pact" && !row.bridgeHelperId &&
+            row.bridgeAgentId === item.row.agentId && row.sessionId === item.row.sessionId &&
+            row.clientMessageId === item.row.clientMessageId)) return true;
+    }
+    return false;
+  }
+
   private armSettleTimer(row: Submission) {
+    if (row.inputConfirmed && row.recordingOverdue) return;
     if (row.settleTimer !== undefined || this.settleTimeoutMs <= 0 || row.harnessQueued || row.answered) return;
     row.settleTimer = setTimeout(() => {
       row.settleTimer = undefined;
       if (row.status !== "sent" || row.answered || row.harnessQueued) return;
+      if (row.inputConfirmed || row.hasBridgeInput?.(row.clientMessageId)) {
+        row.inputConfirmed = true;
+        row.recordingOverdue = true;
+        row.waitingState = undefined;
+        this.change();
+        return;
+      }
       if (row.unheard?.()) {
         this.armSettleTimer(row);
         return;
@@ -276,6 +299,7 @@ export class SessionOutgoingRows {
       row.waitingState = undefined;
       row.status = "failed";
       row.reason = `Not recorded in agent context after ${secs}s`;
+      row.recordingOverdue = true;
       row.unrecorded = true;
       row.retryable = row.retry !== undefined;
       logDeliveryTransition(row, from, "failed", row.tier, { reason: row.reason });
@@ -318,6 +342,7 @@ export class SessionOutgoingRows {
   begin(lane: string, options: {
     clientMessageId: string; traceId?: string; gateway: string; agentId: string; sessionId: string; text: string;
     canonical: readonly NexusConversationRow[]; isCurrent(): boolean;
+    hasBridgeInput?: (id: string) => boolean;
     activityState?: () => "idle" | "busy" | "compacting";
     unheard?: () => boolean;
     retry?: (clientId: string) => Promise<void>;
@@ -357,6 +382,7 @@ export class SessionOutgoingRows {
       retry: options.retry,
       retryAfterRestart: options.retryAfterRestart,
       checkDelivered: options.checkDelivered,
+      hasBridgeInput: options.hasBridgeInput,
       activityState: options.activityState,
       unheard: options.unheard,
       isCurrent: options.isCurrent,
@@ -435,6 +461,7 @@ export class SessionOutgoingRows {
     this.clearTimer(row);
     row.waitingState = undefined;
     row.status = "failed";
+    row.recordingOverdue = undefined;
     row.reason = error.reason;
     row.retryAfterMs = error.retryAfterMs;
     if (error.tier) row.tier = error.tier;
@@ -459,6 +486,7 @@ export class SessionOutgoingRows {
     this.clearTimer(row);
     row.retiredClients.add(clientMessageId);
     row.clientMessageId = nextId;
+    row.inputConfirmed = row.recordingOverdue = undefined;
     row.undecided = undefined;
     row.status = "sending";
     row.tier = undefined;
@@ -537,6 +565,7 @@ export class SessionOutgoingRows {
     this.clearTimer(item.row);
     item.row.waitingState = undefined;
     item.row.status = "failed";
+    item.row.recordingOverdue = undefined;
     item.row.reason = error;
     item.row.retryable = retryable && item.row.retry !== undefined;
     logDeliveryTransition(item.row, from, "failed", item.row.tier, { reason: error });
@@ -638,7 +667,7 @@ export class SessionOutgoingRows {
     for (const item of this.rows.values()) {
       if (item.lane !== lane) continue;
       const row = item.row;
-      if (isSettled(row.status) || row.status === "failed") continue;
+      if (isSettled(row.status) || row.inputConfirmed || row.status === "failed") continue;
       if (previousSessionId && row.sessionId !== previousSessionId) continue;
       if (agentId && row.agentId && row.agentId !== agentId) continue;
       if (explicitIds && !explicitIds.has(row.clientMessageId)) continue;
@@ -697,7 +726,7 @@ export class SessionOutgoingRows {
         if (this.rows.get(rowId)?.row !== row || !row.isCurrent()) {
           return;
         }
-        if (isSettled(row.status)) {
+        if (isSettled(row.status) || row.status === "sent") {
           return;
         }
         if (proof.delivered) {
@@ -705,6 +734,14 @@ export class SessionOutgoingRows {
           this.change();
           return;
         }
+      }
+      if (row.recordingOverdue && row.hasBridgeInput?.(row.clientMessageId)) {
+        row.inputConfirmed = true;
+        row.status = "sent";
+        row.reason = undefined;
+        row.unrecorded = undefined;
+        this.change();
+        return;
       }
       // Delivery was verified absent: mint a fresh clientMessageId so genuine
       // post-capture retries (e.g. HTTP 429/500 or verified-absent 30s drop)
@@ -722,6 +759,7 @@ export class SessionOutgoingRows {
       row.restartedFromSessionId = undefined;
       row.exchangeId = undefined;
       row.deliveryStage = undefined;
+      row.inputConfirmed = row.recordingOverdue = undefined;
       row.answered = undefined;
       row.waitingState = undefined;
       row.tier = undefined;
@@ -815,8 +853,22 @@ export class SessionOutgoingRows {
           continue;
         }
 
+        const native = snapshot.nativeSubmissions.get(row.clientMessageId);
+        const consumed = native && exact && exact.correlationOwned === true &&
+          native.commandId === exact.commandId && native.text === exact.text;
+        if (!row.inputConfirmed && (row.status !== "failed" || row.recordingOverdue) &&
+            (consumed || isNexusDeliveryConfirmed(exactEvent) || row.hasBridgeInput?.(row.clientMessageId))) {
+          row.inputConfirmed = true;
+          row.harnessQueued = false;
+          row.waitingState = undefined;
+          row.unrecorded = undefined;
+          row.retryable = false;
+          if (row.deliveryStage === "queued") row.deliveryStage = undefined;
+          if (row.status === "sent") this.armSettleTimer(row);
+          changed = true;
+        }
         if (exactEvent) {
-          if (isNexusDeliveryQueuedInHarness(exactEvent)) {
+          if (!row.inputConfirmed && isNexusDeliveryQueuedInHarness(exactEvent)) {
             this.clearTimer(row);
             if (!row.harnessQueued) {
               row.harnessQueued = true;
@@ -846,6 +898,7 @@ export class SessionOutgoingRows {
             row.harnessQueued = false;
             row.waitingState = undefined;
             row.status = "failed";
+            row.recordingOverdue = undefined;
             row.tier = exactEvent.tier;
             row.reason = exactEvent.reason || (
               exactStage === "deferred" ? "Delivery deferred" : "Upstream delivery failed"
@@ -929,7 +982,7 @@ export class SessionOutgoingRows {
         // advances. PACT recording is the final authority; the 30s settle watchdog
         // (with busy/compacting deferral) remains the bounded fallback.
 
-        const confirmed = isNexusDeliveryConfirmed(exactEvent) || row.answered === true;
+        const confirmed = row.inputConfirmed || isNexusDeliveryConfirmed(exactEvent) || row.answered === true;
         const hasUncertainEvidence = Boolean(exact?.deliveryEvidence);
         const uncertain = !confirmed && !row.undecided && !row.harnessQueued && hasUncertainEvidence;
         const failed =
@@ -938,7 +991,10 @@ export class SessionOutgoingRows {
           !(row.answered === true && hasUncertainEvidence) &&
           (exact?.state === "failed" || exact?.state === "cancelled");
         const delivered = Boolean(exact && exact.state === "completed");
+        const inputTaken = row.inputConfirmed && (row.status === "sending" || row.status === UNKNOWN ||
+          (row.status === "failed" && row.recordingOverdue));
         const next = uncertain ? UNKNOWN : failed ? "failed"
+          : inputTaken ? "sent"
           : delivered && row.status === "sending" ? "sent" : row.status;
         const reason = uncertain || failed
           ? exact?.error ?? (exact?.state === "cancelled" ? "Cancelled" : undefined)
@@ -1002,7 +1058,7 @@ export class SessionOutgoingRows {
     for (const item of this.rows.values()) {
       if (item.lane !== lane) continue;
       const row = item.row;
-      if (isSettled(row.status) || row.status === "failed") continue;
+      if (isSettled(row.status) || (row.status === "failed" && !row.recordingOverdue)) continue;
       if (cleanSid && row.sessionId !== cleanSid) continue;
       const matchesRow =
         matchedIds.has(row.clientMessageId) ||

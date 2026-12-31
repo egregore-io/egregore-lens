@@ -1,0 +1,7 @@
+/* The button is as wide for the longer word as for the shorter one. */
+@layer lens-primitives {
+  .lens-copy-word { display: inline-grid; justify-items: start; }
+  .lens-copy-word > * { grid-area: 1 / 1; }
+  .lens-copy-word > i { height: 0; overflow: hidden; visibility: hidden; font-style: normal; }
+  .lens-copy-word > i::before { content: attr(data-word); }
+}

@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useEffect, useMemo, useState } from "react";
 import { RotateCcw, X } from "lucide-react";
 import type {
@@ -443,7 +444,7 @@ export function AnalyticsConfigEditor({
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void save()} disabled={!result || saving}>
-            {saving ? "Saving…" : "Save"}
+            <WorkWord busy={saving} failed={note.tone === "error"} words={["Save", "Saving…", "Saved"]} />
           </Button>
         </div>
       </div>

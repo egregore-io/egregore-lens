@@ -485,5 +485,14 @@ describe("useNexusSettings architecture and shared stores", () => {
     });
     expect(readLocalMetadata).toHaveBeenCalledTimes(2);
     expect(hook!.state.model.general.version).toBe("0.3.3");
+
+    const offline = (offlineGatewayUrl: string) => bumpEpoch({
+      localOwnerNotice: "Local owner notice",
+      status: { connected: false, offlineGatewayUrl } as NexusSnapshot["status"],
+    });
+    await act(async () => offline("https://remote.example"));
+    expect(hook!.state.ownerNotice).toBeNull();
+    await act(async () => offline("http://127.0.0.1:4100"));
+    expect(hook!.state.ownerNotice).toBe("Local owner notice");
   });
 });

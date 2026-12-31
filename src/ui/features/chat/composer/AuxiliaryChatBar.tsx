@@ -1,3 +1,4 @@
+import { Choices } from "@/ui/design/motion/Choices";
 import { keepLookedAt, withoutLookedAt } from "@/lib/lookedAt";
 import { BannerControl } from "../../notifications/PhoneBanner";
 import { fileNameOf } from "@/files/paths";
@@ -2725,7 +2726,7 @@ function ControlRequestRow({
                   </div>
                   {(field.type === "single" || field.type === "multi") && field.options ? (
                     <div className="lens-composer-auxbar-field-control">
-                      <div
+                      <Choices
                         className="lens-composer-auxbar-field-chips"
                         data-layout={formLayout && field.type === "single" ? "segments" : "cards"}
                         role={field.type === "single" ? "radiogroup" : "group"}
@@ -2787,7 +2788,7 @@ function ControlRequestRow({
                             </button>
                           );
                         })}
-                      </div>
+                      </Choices>
                       {otherField && (
                         <div className="lens-composer-auxbar-write-in-actions">
                           <div className="lens-composer-auxbar-write-in">
@@ -2841,7 +2842,7 @@ function ControlRequestRow({
                       onClick={() => updateFormValues((previous) => ({ ...previous, [field.id]: !previous[field.id] }))}
                     />
                   ) : field.type === "bool" ? (
-                    <div
+                    <Choices
                       className="lens-composer-auxbar-field-chips"
                       data-layout="segments"
                       role="radiogroup"
@@ -2868,7 +2869,7 @@ function ControlRequestRow({
                           </button>
                         );
                       })}
-                    </div>
+                    </Choices>
                   ) : (
                     <Input
                       key={`${requestIdentity}:${field.id}`}

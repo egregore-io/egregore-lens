@@ -1,5 +1,6 @@
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { useState, type ReactNode } from "react";
-import { Check, Copy, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import "./browserSignIn.css";
 
@@ -29,7 +30,7 @@ export function BrowserSignIn({ link, code, opened, disabled, onOpen, children }
       .then(() => setCopied({ what, done: true }), () => setCopied({ what, done: false }));
   };
   const has = (what: "code" | "link") => copied?.what === what && copied.done;
-  const mark = (what: "code" | "link") => has(what) ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />;
+  const mark = (what: "code" | "link") => <CopySign copied={has(what)} />;
   const lead = !link || (opened && !has("link")) ? "Finish signing in in your browser."
     : has("link") ? "Paste the link into the browser or profile you want."
     : opened === null ? "Open the sign-in page in your browser, or copy the link for another browser or profile."
@@ -42,7 +43,7 @@ export function BrowserSignIn({ link, code, opened, disabled, onOpen, children }
       {code ? (
         <div className="lens-browser-sign-in-code">
           <code>{code}</code>
-          <button type="button" onClick={() => copy("code", code)}>{mark("code")}{has("code") ? "Copied" : "Copy code"}</button>
+          <button type="button" onClick={() => copy("code", code)}>{mark("code")}<CopyWord copied={has("code")} before="Copy code" /></button>
         </div>
       ) : null}
       <div className="lens-browser-sign-in-ways">
@@ -51,7 +52,7 @@ export function BrowserSignIn({ link, code, opened, disabled, onOpen, children }
             <ExternalLink size={14} aria-hidden="true" />Open in browser
           </Button>
           <Button variant="outline" onClick={() => copy("link", link)}>
-            {has("link") ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}{has("link") ? "Copied" : "Copy link"}
+            <CopySign copied={has("link")} size={14} /><CopyWord copied={has("link")} before="Copy link" />
           </Button>
         </> : null}
         {children}

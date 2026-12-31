@@ -352,10 +352,6 @@ export function parseAcpModelCatalog(
   };
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function resolveHeadedActiveChoice(
   catalog: AcpModelCatalog,
   activeId: string | null,
@@ -365,7 +361,7 @@ export function resolveHeadedActiveChoice(
   // Exact same-snapshot choiceId evidence from reportedActive (e.g. Claude statusline).
   if (sameReport?.choiceId) {
     const byChoiceId = catalog.choices.find((value) => value.id === sameReport.choiceId);
-    if (byChoiceId) {
+    if (byChoiceId && (byChoiceId.id === activeId || byChoiceId.resolvedModelId === activeId)) {
       return {
         choice: byChoiceId,
         effort: sameReport.effort ?? null,
@@ -409,19 +405,6 @@ export function resolveHeadedActiveChoice(
       };
     }
   }
-  // Unambiguous family-alias match when a headed harness reports a versioned model id.
-  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
-  const aliasMatches = catalog.choices.filter((choice) => {
-    if (!choice.alias || !choice.id.trim()) return false;
-    const token = new RegExp(`(?:^|[-_/:])${escapeRegExp(choice.id)}(?:$|[-_/:])`, "i");
-    return token.test(activeId);
-  });
-  if (aliasMatches.length === 1) {
-    return {
-      choice: aliasMatches[0]!,
-      effort: sameReport?.effort ?? null,
-      aliasMatch: true,
-    };
-  }
+  // A family name alone cannot identify the version running in an older process.
   return null;
 }

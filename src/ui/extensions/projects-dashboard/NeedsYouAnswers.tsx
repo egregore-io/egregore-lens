@@ -1,6 +1,7 @@
 // The ways to answer a Needs you item with the box Lens already draws for it.
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, KeyRound, LocateFixed } from "lucide-react";
+import { KeyRound, LocateFixed } from "lucide-react";
 import type { ControlRequestContract } from "@/ui/workbench/contracts/types";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { requestPluginSurfaceOpen } from "@/plugin/registerManifestPlugins";
@@ -39,7 +40,7 @@ export function CopyCommand({ command }: { command: string }) {
           setCopied(true);
         }, { area: "needs-you", action: "copy-command", message: "Could not copy the command." })}
       >
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <CopySign copied={copied} />
       </IconButton>
     </div>
   );

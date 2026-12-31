@@ -434,8 +434,12 @@ function isLaterThan(candidate: NexusConversationRow, ts: number | null): boolea
   return ts !== null && candTs !== null && candTs > ts;
 }
 
-function isSettledOutgoingRow(row: NexusConversationRow): boolean {
-  return row.outgoingStatus === "in_context" || row.outgoingStatus === "delivered";
+// A pending recording changes the badge, not the time of the send. When
+// earlier anchors have scrolled out, still place it before newer steps.
+function hasOutgoingPlacement(row: NexusConversationRow): boolean {
+  return row.outgoingStatus === "in_context" || row.outgoingStatus === "delivered" ||
+    (row.mine && row.outgoingStatus === "sent" && row.order?.kind === "arrival" &&
+      row.order.placeByOrder === true && validPositiveNumber(row.order.tsMs) !== null);
 }
 
 function isPositionedUnnumberedRow(row: NexusConversationRow): boolean {
@@ -448,7 +452,7 @@ function isPositionedUnnumberedRow(row: NexusConversationRow): boolean {
     return false;
   }
   if (primaryPositionOf(row) !== null) return true;
-  if (isSettledOutgoingRow(row)) return true;
+  if (hasOutgoingPlacement(row)) return true;
   if (row.outgoingStatus && UNCONFIRMED_OUTGOING_STATUSES.has(row.outgoingStatus)) {
     return false;
   }
@@ -733,7 +737,7 @@ function orderLegacyRows<T extends NexusConversationRow>(rows: readonly T[]): T[
     return a.originalIndex - b.originalIndex;
   });
   for (const entry of orderedArrival) {
-    const insertAt = findArrivalSlot(base, entry.arrival, placedMovingKeys);
+    const insertAt = findArrivalSlot(base, entry.arrival, placedMovingKeys, hasOutgoingPlacement(entry.row));
     base.splice(insertAt, 0, entry.row);
     placedMovingKeys.add(entry.row.key);
   }
@@ -868,7 +872,7 @@ export function orderConversationRows<T extends NexusConversationRow>(
             row: entry.row,
             arrival,
             originalIndex: entry.originalIndex,
-            strictTimestamp: isSettledOutgoingRow(entry.row),
+            strictTimestamp: hasOutgoingPlacement(entry.row),
           });
         }
         const placedMovingKeys = new Set<string>();

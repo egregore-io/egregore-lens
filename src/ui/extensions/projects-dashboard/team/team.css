@@ -185,7 +185,7 @@
   .tm-source .tm-dot { inline-size: 6px; block-size: 6px; background: var(--tm-tone); }
   .tm-source[data-source="here"] { color: var(--tm-ink); }
   .lens-team .tm-sw { position: relative; flex: none; inline-size: 32px; block-size: 18px; margin-left: 5px; border-radius: 20px; background: var(--lens-surface-selected); }
-  .tm-sw::after { content: ""; position: absolute; top: 3px; left: 3px; display: block; inline-size: 12px; block-size: 12px; border-radius: 50%; background: var(--tm-dim); transition: transform .14s; }
+  .tm-sw::after { content: ""; position: absolute; top: 3px; left: 3px; display: block; inline-size: 12px; block-size: 12px; border-radius: 50%; background: var(--tm-dim); transition: transform var(--lens-duration-settle) var(--lens-easing-weight); }
   .lens-team .tm-sw[aria-checked="true"] { background: var(--tm-sub); }
   .tm-sw[aria-checked="true"]::after { transform: translateX(14px); background: var(--tm-tile); }
   .lens-team .tm-sw:disabled { opacity: .48; }

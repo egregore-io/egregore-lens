@@ -1,5 +1,37 @@
 import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
 
+/** Time between two pictures, in ms. It lies between the frames of the usual screens, so the pictures
+ * come evenly: every frame at 60 Hz, every second at 120 and 144, every third at 165 and 180. */
+const APART = 12.9;
+export const pictureDue = (now: number, before: number) => now - before >= APART;
+
+/** Draws a figure with a clock of its own for as long as somebody can see it. */
+export function drawWhileSeen(canvas: Element, paint: (now: number) => void) {
+  let frame = 0;
+  let painted = 0;
+  let over = false;
+  const tick = (now: number) => {
+    frame = requestAnimationFrame(tick);
+    if (!pictureDue(now, painted)) return;
+    painted = now;
+    paint(now);
+  };
+  const see = (seen: boolean) => {
+    cancelAnimationFrame(frame);
+    // What the browser saw before the end can still be told after it.
+    if (seen && !over) frame = requestAnimationFrame(tick);
+  };
+  const sight = typeof IntersectionObserver === "undefined" ? null
+    : new IntersectionObserver((entries) => see(entries.at(-1)!.isIntersecting));
+  if (sight) sight.observe(canvas);
+  else see(true);
+  return () => {
+    over = true;
+    sight?.disconnect();
+    cancelAnimationFrame(frame);
+  };
+}
+
 /** The one loop behind every drawing made of lines, and none while nothing has to move. */
 export type LinePainter = (time: number, sway: number) => void;
 type Figure = {
@@ -30,14 +62,15 @@ function paintStale() {
 function tick(now: number) {
   frame = 0;
   const gap = now - painted;
-  if (gap < 32) { paintStale(); wake(false); return; }
+  if (!pictureDue(now, painted)) { paintStale(); wake(false); return; }
   painted = now;
   const dt = Math.min(gap, 60) / 1000;
+  const rest = calm();
   let more = false;
   for (const f of figures) {
     const run = wanted(f);
     if (!run && !f.pace) continue;
-    if (!f.seen || calm()) { f.pace = 0; continue; }
+    if (!f.seen || rest) { f.pace = 0; continue; }
     f.pace += (Number(run) - f.pace) * Math.min(1, (run ? 14 : 7) * dt);
     if (!run && f.pace < .02) f.pace = 0;
     f.sway += (1 - f.sway) * Math.min(1, 3 * dt * f.pace);

@@ -1,5 +1,6 @@
 // Resolved discussions, wherever comments stand: one line, folded. Opened, each discussion is
 // one line too, and a press on it opens the whole of it.
+import { Rolls } from "@/ui/design/motion/Rolls";
 import "./resolved-fold.css";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
@@ -79,7 +80,7 @@ export function ResolvedFold({ threads, count = threads.length, shown, onToggle,
     <div className="resolved-fold">
       <button type="button" className="resolved-fold-line" aria-expanded={shown} aria-controls={shown ? panel : undefined} onClick={onToggle}>
         <ChevronRight aria-hidden="true" />
-        <span>Resolved {count}</span>
+        <span>Resolved <Rolls>{count}</Rolls></span>
         {fresh ? <span className="resolved-fold-new">New answer</span> : null}
       </button>
       {shown ? <div id={panel} className="resolved-fold-panel"><div>{children}</div></div> : null}

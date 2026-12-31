@@ -1,11 +1,14 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
+import { Swaps } from "@/ui/design/motion/Swaps";
+import { readyWords, WordFade } from "@/ui/design/motion/wordFade";
 import { withoutLookedAt } from "@/lib/lookedAt";
 import {
   useMessageAccessory,
   ChatMessageItem,
   chatItemAuthorFromMetadata,
 } from "./ChatMessageItem";
-import { memo, useContext, useState, type MouseEvent, type ReactNode } from "react";
-import { Check, Copy, Pencil, Quote, Undo2 } from "lucide-react";
+import { memo, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Pencil, Quote, Undo2 } from "lucide-react";
 import { RetryConfirmation } from "../RetryConfirmation";
 import { DeliveryDoubleCheck } from "./DeliveryDoubleCheck";
 import { humanErrorMessage } from "@/lib/humanErrors";
@@ -289,7 +292,7 @@ function ChatTurnImpl({
   const drawPlain = (text: string) => {
     const transformed = assistantMarkdownTransform ? assistantMarkdownTransform(text) : text;
     return (
-      <div className="lens-chat-assistant-bounds markdown-body lens-chat-segment-text">
+      <SegmentText streaming={streaming === true || metadata?.markdownSettled === false}>
         {streaming ? (
           <StreamingAssistantText
             components={assistantMarkdownComponents}
@@ -324,7 +327,7 @@ function ChatTurnImpl({
             unknownTagsAsText={tagsAsWritten}
           />
         )}
-      </div>
+      </SegmentText>
     );
   };
   return (
@@ -466,6 +469,22 @@ function ForkSigil({ className = "" }: { className?: string }) {
       <path d="M15.8 11.535c.367 0 .665.298.665.665v5a.665.665 0 0 1-.665.665h-5a.665.665 0 1 1 0-1.33h3.394l-3.565-3.564a.666.666 0 0 1 .942-.942l3.564 3.565V12.2c0-.367.298-.665.665-.665Zm0-9.4c.367 0 .665.298.665.665v5a.665.665 0 0 1-1.33 0V4.405l-5.128 5.128c-.323.324-.558.565-.842.74a2.668 2.668 0 0 1-.771.319c-.324.078-.662.073-1.12.073H1.93a.665.665 0 1 1 0-1.33h5.345c.52 0 .673-.005.809-.037.136-.033.266-.086.385-.16.12-.072.23-.177.598-.545l5.128-5.128H10.8a.665.665 0 0 1 0-1.33h5Z" />
     </svg>
   );
+}
+
+/** The words of an answer. While it is written the new ones fade in, and the last of them still do when it is done. */
+function SegmentText({ streaming, children }: { streaming: boolean; children: ReactNode }) {
+  const place = useRef<HTMLDivElement>(null);
+  const fade = useRef<WordFade | null>(null);
+  useLayoutEffect(() => {
+    if (streaming && place.current) fade.current ??= new WordFade(place.current);
+    fade.current?.set(streaming);
+    if (!streaming && place.current) readyWords(place.current);
+  }, [streaming]);
+  useLayoutEffect(() => () => {
+    fade.current?.stop();
+    fade.current = null;
+  }, []);
+  return <div ref={place} className="lens-chat-assistant-bounds markdown-body lens-chat-segment-text">{children}</div>;
 }
 
 function StreamingAssistantText({
@@ -640,7 +659,7 @@ function UserBubble({
             title={statusTooltip}
           >
             <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
-              {statusLabel}
+              <Swaps name={`${status}/${waitingLabel ?? ""}`} way="fades" at="end">{statusLabel}</Swaps>
               {!statusIsCheckmark && !peerWaiting && !stoppedAfterSend && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend && resendKey ? (
@@ -867,11 +886,7 @@ function TurnActionRow({
             void copy();
           }}
         >
-          {copied ? (
-            <Check className="lens-chat-action-icon" />
-          ) : (
-            <Copy className="lens-chat-action-icon" />
-          )}
+          <CopySign copied={copied} className="lens-chat-action-icon" />
         </TurnActionButton>
       )}
       {accessory}

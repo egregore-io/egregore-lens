@@ -1,0 +1,16 @@
+/* A soft window with the same words in it, brighter (Light.tsx). Unseen but for its passes. */
+@layer lens-primitives {
+  .lens-light { position: relative; display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+  .lens-light > span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    inline-size: 72px;
+    overflow: hidden;
+    visibility: hidden;
+    color: var(--lens-text-primary);
+    mask-image: linear-gradient(90deg, transparent, var(--lens-text-primary), transparent);
+    pointer-events: none;
+  }
+  .lens-light > span > i { position: absolute; inset: 0 auto auto 0; font-style: normal; white-space: nowrap; }
+  .lens-light > span > i::before { content: attr(data-words); }
+}

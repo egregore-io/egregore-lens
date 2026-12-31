@@ -1165,7 +1165,7 @@ button.nx-ag-line-row:focus-visible {
   border-radius: var(--lens-radius-full);
   background: var(--lens-switch-knob);
   transition:
-    translate var(--lens-duration-fast) var(--lens-easing-standard),
+    translate var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 

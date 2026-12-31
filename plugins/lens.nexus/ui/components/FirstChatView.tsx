@@ -1,3 +1,4 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Picture } from "@/ui/theme-views/Picture";
 import { ArrowUp, Folder, Pencil, Plus, RefreshCw, Settings2 } from "lucide-react";
@@ -11,6 +12,7 @@ import { type EarlyPrograms, ProgramInstall, installProgress } from "./ProgramIn
 import type { InstallController } from "../programInstall";
 import { Rosette } from "./Rosette";
 import type { OpeningChat } from "./FirstChatOpening";
+import { FirstLands } from "./FirstLands";
 import { FirstChatRoles, firstChatRoleText } from "./FirstChatRoles";
 import type { ChatProject } from "../firstChatLaunch";
 import type { FirstModel as Model } from "../harnessModels";
@@ -47,6 +49,7 @@ interface FirstChatProps {
   landing?: boolean;
   localStarting?: boolean;
   localFirstStart?: boolean;
+  ownerNotice?: string | null;
   olderDaemon?: {
     detectedVersion: string | null;
     expectedVersion: string | null;
@@ -122,7 +125,7 @@ function HarnessWord({ kind, duration }: { kind: LaunchableHarness; duration: nu
 }
 
 export function FirstChatView({
-  localStarting, localFirstStart, olderDaemon, incompatibleStore, onQuit, copyDetails, retryLabel, pageReady, onChooseAnother, earlyPrograms, installation, canQueue, earlyQueued, name, kind, choices, programs, text, busy, sent, loading, error, onSignIn, onAddKey, signInRequired, unavailable, keepComposer, landing,
+  localStarting, localFirstStart, ownerNotice, olderDaemon, incompatibleStore, onQuit, copyDetails, retryLabel, pageReady, onChooseAnother, earlyPrograms, installation, canQueue, earlyQueued, name, kind, choices, programs, text, busy, sent, loading, error, onSignIn, onAddKey, signInRequired, unavailable, keepComposer, landing,
   role, onRole, project, projects, onProject, onCreateProject, creating, checkAgents, retryLaunch, providerLimited, model, noModels, keys, connect,
   onName, onKind, onText, onSend, onAdvanced, settingsChanged, onRefresh, onAttach, opening = null, chat,
 }: FirstChatProps) {
@@ -258,6 +261,7 @@ export function FirstChatView({
       }} />;
 
   if (opening) return <section className="nx-first-chat" aria-label={opening.name} data-chat="open">
+    <FirstLands open />
     <div className="nx-first-opening">{chat}</div>
   </section>;
 
@@ -309,6 +313,7 @@ export function FirstChatView({
     </div></div>,
     Model: keepComposer && <FirstModel model={model} why={noModels} disabled={busy || creating || !!checkAgents} onSignIn={onSignIn} keys={keys} />,
     Below: connect || <>
+      {ownerNotice && <p role="status">{ownerNotice}</p>}
       {(earlyQueued || installation?.queued) && !installation?.retryAvailability && installation?.job?.state !== "failed" && <p role="status">It is sent as soon as I am ready.</p>}
       {olderDaemon && <div className="nx-first-install" role="alert">
         <p>
@@ -327,7 +332,7 @@ export function FirstChatView({
               setCopiedDetails(true);
               window.setTimeout(() => setCopiedDetails(false), 2000);
             }).catch(() => {});
-          }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+          }}><CopyWord copied={copiedDetails} before="Copy details" /></button>}
           {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
             Quit
           </button>}
@@ -344,7 +349,7 @@ export function FirstChatView({
               setCopiedDetails(true);
               window.setTimeout(() => setCopiedDetails(false), 2000);
             }).catch(() => {});
-          }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+          }}><CopyWord copied={copiedDetails} before="Copy details" /></button>}
           {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
             Quit
           </button>}
@@ -358,7 +363,7 @@ export function FirstChatView({
             setCopiedDetails(true);
             window.setTimeout(() => setCopiedDetails(false), 2000);
           }).catch(() => {});
-        }}>{copiedDetails ? "Copied" : "Copy details"}</button>}
+        }}><CopyWord copied={copiedDetails} before="Copy details" /></button>}
         {unavailable && onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>Quit</button>}
       </div>}
       {!olderDaemon && !incompatibleStore && onQuit && (loading || (localStarting && (available || !unavailable || !!setup))) && <div className="nx-first-install">
@@ -404,6 +409,7 @@ export function FirstChatView({
       if (event.key === "Tab" || event.key.startsWith("Arrow")) delete event.currentTarget.dataset.pointer;
     }}
     onPointerDownCapture={event => { setInteracted(true); event.currentTarget.dataset.pointer = "true"; }}>
+    <FirstLands open={false} />
     <StartPlace parts={parts} given={{ ready, asking: !!connect }}>
     <Picture kind="backdrop" name="start" className="nx-first-place"><Rosette kind={installation?.job?.kind ?? shown} progress={installation ? installProgress(installation.job) : undefined} duration={duration} typing={!!text && !busy}
       flow={available && !busy && !sent && !text && !reduced && (!preview || finished)} /></Picture>

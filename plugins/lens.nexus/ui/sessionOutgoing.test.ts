@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sanitizeRowForLocalCache } from "./chatCacheProjection";
 import { SessionOutgoingRows } from "./sessionOutgoing";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 
@@ -53,6 +54,106 @@ function emitDeliveryStage(
 describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("keeps consumed inputs sent during a recording delay and cancels a retry on late confirmation", async () => {
+    vi.useFakeTimers();
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows({ settleTimeoutMs: 30_000 });
+    const retry = vi.fn(async () => {});
+    const text = "same prompt";
+    for (const clientMessageId of ["hook", "native", "unproved"]) {
+      outgoing.begin(LANE, {
+        clientMessageId, gateway: GATEWAY, agentId: "a_worker", sessionId: "s_worker",
+        text, canonical: [], isCurrent: () => true, retry,
+        checkDelivered: async () => ({ delivered: false as const }),
+      });
+      stream.apply({
+        session: LANE, runtimeSessionId: "s_worker", op: "queue_transition", correlationCurrent: true,
+        command: {
+          commandId: "cmd_" + clientMessageId, clientMessageId, sessionId: "s_worker",
+          text, state: "completed", nativeQueued: true, createdAt: Date.now(), correlationOwned: true,
+        },
+      });
+    }
+    outgoing.observe(stream);
+    const hook = (clientMessageId: string) => emitDeliveryStage(stream, {
+      clientMessageId, kind: "hook_seen", confirmed: true, tier: "hook", state: "sent",
+    });
+    hook("hook");
+    stream.recordNativeSubmissions(LANE, "s_worker", [{ commandId: "cmd_native", clientMessageId: "native", text }]);
+    outgoing.observe(stream);
+    const bubble = (id: string) => outgoing.project(LANE, [], "operator").find(row => row.clientMessageId === id);
+    expect(outgoing.hasRecordingDelay(LANE)).toBe(false);
+    vi.advanceTimersByTime(31_000);
+    for (const id of ["hook", "native"]) {
+      expect(bubble(id)).toMatchObject({ outgoingStatus: "sent", outgoingRetryable: false });
+      expect(bubble(id)?.outgoingReason).toBeUndefined();
+    }
+    expect(outgoing.hasRecordingDelay(LANE)).toBe(true);
+    expect(outgoing.hasRecordingDelay("other")).toBe(false);
+    expect(bubble("unproved")).toMatchObject({ outgoingStatus: "failed", outgoingRetryable: true });
+    const checking = outgoing.retry(LANE, "outgoing:unproved");
+    hook("unproved");
+    outgoing.observe(stream);
+    await checking;
+    expect(retry).not.toHaveBeenCalled();
+    expect(bubble("unproved")).toMatchObject({ outgoingStatus: "sent", outgoingRetryable: false });
+    outgoing.observeBridgeTurnRecorded(LANE, { sessionId: "s_worker", clientMessageIds: ["hook", "native", "unproved"] });
+    expect(outgoing.hasRecordingDelay(LANE)).toBe(false);
+  });
+
+  it("keeps a native queued prompt before the next steer and two further sends until its own input arrives", () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const stream = new NexusSessionStreamStore();
+    stream.bindRuntimeSession(LANE, "s_worker");
+    const outgoing = new SessionOutgoingRows();
+    const numbered = (key: string, stepNumber: number, offset: number, mine = false) => ({
+      key, stepNumber, when: start + offset, mine, sessionId: "s_worker",
+      author: mine ? "operator" : "worker", body: key, rowSource: "pact" as const,
+      authorKind: mine ? "human" as const : "agent" as const,
+      ...(mine ? { clientMessageId: key } : {}),
+    });
+    outgoing.begin(LANE, {
+      clientMessageId: "queued", gateway: GATEWAY, agentId: "a_worker", sessionId: "s_worker",
+      text: "queued", canonical: [numbered("prior", 1, -1000)],
+      isCurrent: () => true, activityState: () => "busy", retry: async () => {},
+    });
+    const command = {
+      commandId: "prompt", clientMessageId: "queued", sessionId: "s_worker", text: "queued",
+      createdAt: start, correlationOwned: true, state: "completed" as const, nativeQueued: true,
+    };
+    // Send now interrupted and started a separate turn before the first receipt returned.
+    vi.advanceTimersByTime(12_000);
+    emitDeliveryStage(stream, { clientMessageId: "steer", stage: "answered" });
+    vi.advanceTimersByTime(18_000);
+    stream.apply({ session: LANE, runtimeSessionId: "s_worker", op: "queue_transition",
+      correlationCurrent: true, command });
+    outgoing.observe(stream);
+    const newer = [
+      numbered("steer", 3, 8000, true), numbered("answer", 4, 16000),
+      numbered("next", 5, 32000, true), numbered("last", 6, 41000, true),
+      numbered("reply", 7, 48000),
+    ];
+    vi.advanceTimersByTime(31_000);
+    const project = () => outgoing.project(LANE, newer, "operator");
+    const waiting = project();
+    expect(waiting.map(row => row.body)).toEqual(["queued", ...newer.map(row => row.body)]);
+    expect(waiting[0]?.outgoingWaiting).toBe("busy");
+    expect(sanitizeRowForLocalCache(waiting[0]!)).toBeNull();
+
+    emitDeliveryStage(stream, { clientMessageId: "queued", kind: "hook_seen", confirmed: true, tier: "hook" });
+    outgoing.observe(stream);
+    vi.advanceTimersByTime(31_000);
+    expect(project()[0]).toMatchObject({ body: "queued", outgoingStatus: "sent", outgoingRetryable: false });
+    expect(project()[0]?.outgoingWaiting).toBeUndefined();
+    const saved = [numbered("queued", 2, 0, true), ...newer];
+    outgoing.clear();
+    const reloaded = new SessionOutgoingRows();
+    reloaded.observe(stream);
+    expect(reloaded.project(LANE, saved, "operator")).toEqual(saved);
   });
 
   it("tracks queued -> in_request(exchangeId) -> answered -> recorded strictly per clientMessageId without settling siblings", () => {

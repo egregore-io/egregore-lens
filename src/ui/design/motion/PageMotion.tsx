@@ -1,20 +1,19 @@
 import { Component, createRef } from "react";
 import { keepScrolled, LaidOnce } from "./laidOnce";
 import { canMove, GOES } from "./movement";
-import { moving } from "./moving";
 
 const PUSHES = 260;
-const FADES = 140;
 
 type Props = {
   /** Which page it shows. */
   page: string;
   /** How deep that page lies. One deeper comes from the right, the way back from the left; on the same
-   * level it is another view of the same thing, and fades over. */
+   * level it is another view of the same thing and simply stands there: two texts are never seen over each other. */
   depth?: number;
 };
 type Before = { box: DOMRect; child: HTMLElement; scrolled: () => void }[];
 
+const wayOf = (was: Props, now: Props) => Math.sign((now.depth ?? 0) - (was.depth ?? 0));
 const pagesIn = (within: HTMLElement) => [...within.children].filter((child): child is HTMLElement => child instanceof HTMLElement && !("leaves" in child.dataset));
 
 /** One page takes the place of another, among the things that stand beside this in the same element. The new one is there at once and is laid out once; the old one is
@@ -29,9 +28,10 @@ export class PageMotion extends Component<Props> {
 
   getSnapshotBeforeUpdate(was: Props): Before | null {
     const within = this.place.current?.parentElement ?? null;
-    if (was.page === this.props.page || !canMove(within)) return null;
+    if (was.page === this.props.page) return null;
     // What a movement that is overtaken left here goes at once.
     this.laid.settle();
+    if (!wayOf(was, this.props) || !canMove(within)) return null;
     return pagesIn(within).map((child) => ({ child, box: child.getBoundingClientRect(), scrolled: keepScrolled(child) }));
   }
 
@@ -43,7 +43,7 @@ export class PageMotion extends Component<Props> {
     const fresh = pagesIn(within).filter((child) => !stood.has(child));
     if (!old.length || !fresh.length) return;
     const home = within.getBoundingClientRect();
-    const way = Math.sign((this.props.depth ?? 0) - (was.depth ?? 0));
+    const way = wayOf(was, this.props);
     if (getComputedStyle(within).position === "static") this.laid.restyle(within, "position", "relative");
     // Cut at the sides only: what it holds may be longer than it.
     this.laid.restyle(within, "overflowX", "clip");
@@ -60,15 +60,9 @@ export class PageMotion extends Component<Props> {
       scrolled();
       this.laid.onSettle(() => child.remove());
     }
-    if (way) {
-      const timing = { duration: PUSHES, easing: GOES };
-      for (const child of fresh) this.laid.carry(child, [way * home.width, 0], [0, 0], timing);
-      for (const { child } of old) this.laid.carry(child, [0, 0], [-way * home.width, 0], timing);
-    } else {
-      const timing = { duration: FADES, easing: GOES, fill: "both" } as const;
-      for (const child of fresh) this.laid.moves.push(moving(child.animate([{ opacity: 0 }, { opacity: 1 }], timing)));
-      for (const { child } of old) this.laid.moves.push(moving(child.animate([{ opacity: 1 }, { opacity: 0 }], timing)));
-    }
+    const timing = { duration: PUSHES, easing: GOES };
+    for (const child of fresh) this.laid.carry(child, [way * home.width, 0], [0, 0], timing);
+    for (const { child } of old) this.laid.carry(child, [0, 0], [-way * home.width, 0], timing);
     const last = this.laid.moves.at(-1);
     if (last) last.onfinish = () => this.laid.settle();
   }

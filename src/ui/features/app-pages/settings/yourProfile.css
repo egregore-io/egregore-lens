@@ -336,7 +336,7 @@
     height: 1.125rem;
     border-radius: 50%;
     background: var(--lens-text-muted);
-    transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1);
+    transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
   }
 
   .lens-yp-sw[aria-checked="true"] {

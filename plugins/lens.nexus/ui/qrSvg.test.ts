@@ -83,7 +83,7 @@ describe("qrSvg", () => {
       publicKeySpkiB64: "MCowBQYDK2VwAyEA1234567890abcdefghijklmnopqrstuvwxyz12=",
       enrollmentId: "denr_22222222-2222-4222-8222-222222222222",
       pairingCode: "nx_pair_abcdefghijklmnopqrstuvwxyz012345",
-      confirmationCode: "482-915",
+      webAuthnRpId: "node.remote.egregorelabs.io",
       expiresAt: 1765111111000,
       publicUrl: "https://node.remote.egregorelabs.io",
       nodeSignature: "sig_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",

@@ -1263,13 +1263,19 @@ _MCP_GRANTS_ADMIN_POST_PATHS = frozenset(
 )
 
 
-def _is_link_admin_path(normalized: str, method: str = "GET") -> bool:
-    if (
+def _is_owner_path(normalized: str) -> bool:
+    return (
         normalized == "/api/v1/links"
         or normalized.startswith("/api/v1/links/")
         or normalized == "/api/v1/devices"
         or normalized.startswith("/api/v1/devices/")
         or normalized == "/api/v1/admin/settings/remote-access"
+    )
+
+
+def _is_link_admin_path(normalized: str, method: str = "GET") -> bool:
+    if (
+        _is_owner_path(normalized)
         or normalized == "/api/v1/admin/settings/agent-memory"
         or normalized == "/api/v1/device-auth/info"
         or normalized == "/api/login"
@@ -1363,6 +1369,7 @@ class _LinkAdminTransport:
         generation: str,
         *,
         explicit_auth: NexusAuth | None = None,
+        desktop_owner: bool = False,
     ) -> None:
         self._backend = backend
         self._gateway = gateway
@@ -1371,12 +1378,13 @@ class _LinkAdminTransport:
         self._bearer = bearer
         self._generation = generation
         self._explicit_auth = explicit_auth
+        self._desktop_owner = desktop_owner
 
     @property
     def write_authenticated(self) -> bool:
         if self._explicit_auth is not None:
             return self._backend._write_authenticated(self._gateway)
-        return bool(self._bearer)
+        return self._desktop_owner or bool(self._bearer)
 
     def _check_scope_sync(self) -> None:
         if getattr(self._backend, "_login_in_progress", 0) > 0:
@@ -1457,6 +1465,21 @@ class _LinkAdminTransport:
     ) -> Any:
         _validate_link_admin_request(method, path)
         await self._check_scope()
+        if self._desktop_owner:
+            if not _is_owner_path(path):
+                raise PluginCommandError("Unsupported desktop owner request", kind="user")
+            origin = self._gateway.rstrip("/")
+            request = httpx.Request(method, origin + path, params=params or None, json=json_body)
+            self._verify_outgoing_request(request, path, httpx.Headers())
+            try:
+                status, content = await _daemon_ipc.gateway_owner_request(
+                    method, origin, request.url.raw_path.decode("ascii"), request.content,
+                    nexus_home=_nexus_home(), before_write=self._check_scope_sync,
+                )
+            except _daemon_ipc.DaemonIpcUnavailable:
+                raise PluginCommandError("Nexus could not confirm the Gateway owner request", kind="unavailable") from None
+            await self._check_scope()
+            return self._result(httpx.Response(status, content=content), path, accept_status)
         if self._explicit_auth is not None and method in ("POST", "PUT", "PATCH", "DELETE"):
             self._backend._require_csrf_for_cookie_writes(self._gateway)
         headers = self._headers()
@@ -1508,6 +1531,9 @@ class _LinkAdminTransport:
                 path=path,
             ) from err
         await self._check_scope()
+        return self._result(response, path, accept_status)
+
+    def _result(self, response: httpx.Response, path: str, accept_status: tuple[int, ...]) -> Any:
         if response.status_code == 401 and self._explicit_auth is None:
             if self._bearer is not None:
                 self._backend._reject_link_auth(response.status_code)
@@ -3427,7 +3453,7 @@ class NexusBackend:
                 kind="user",
             )
 
-    async def _link_client(self, expected_gateway_url: str | None) -> Nexus:
+    async def _link_client(self, expected_gateway_url: str | None, *, owner: bool = False) -> Nexus:
         """Dedicated client for `/api/v1/links*`: uses explicit credentials when configured,
         otherwise local-operator `LinkAdminAuth` (`admin:*`) isolated from `_control_auth`."""
         self._check_link_login_in_progress()
@@ -3502,6 +3528,15 @@ class NexusBackend:
             self._link_auth_error = None
             self._link_auth_stopped = False
         self._link_scope = scope
+
+        if owner and desktop_proof.is_desktop_backend():
+            if not self._is_proven_local_gateway(url):
+                raise PluginCommandError("Cannot verify the local Gateway for this request", kind="auth")
+            return Nexus(
+                gateway=url,
+                auth=NexusAuth(gateway=url),
+                http_transport=_LinkAdminTransport(self, url, scope, None, generation, desktop_owner=True),
+            )
 
         bearer: str | None = None
         if scope.source in ("env", "storage", "discovery", "legacy") and self._is_proven_local_gateway(scope.gateway):
@@ -15131,7 +15166,7 @@ class NexusBackend:
     async def links_list(
         self, body: NexusLinksListArgs, app_handle: "AppHandle"
     ) -> NexusLinksListResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             page = await client.links.list()
         except (NexusError, PluginCommandError) as error:
@@ -15141,7 +15176,7 @@ class NexusBackend:
     async def link_detail(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusLinkDetailResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             detail = await client.links.detail(body.node)
         except (NexusError, PluginCommandError) as error:
@@ -15151,7 +15186,7 @@ class NexusBackend:
     async def link_upsert(
         self, body: NexusLinkUpsertArgs, app_handle: "AppHandle"
     ) -> NexusLinkUpsertResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.upsert(
                 node=body.node,
@@ -15166,7 +15201,7 @@ class NexusBackend:
     async def link_remove(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             await client.links.remove(body.node)
         except (NexusError, PluginCommandError) as error:
@@ -15176,7 +15211,7 @@ class NexusBackend:
     async def link_approve(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusLinkActionResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.approve(body.node)
         except (NexusError, PluginCommandError) as error:
@@ -15186,7 +15221,7 @@ class NexusBackend:
     async def link_refuse(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusLinkActionResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.refuse(body.node)
         except (NexusError, PluginCommandError) as error:
@@ -15196,7 +15231,7 @@ class NexusBackend:
     async def link_invites_list(
         self, body: NexusLinksListArgs, app_handle: "AppHandle"
     ) -> NexusLinkInvitesListResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             page = await client.links.list_invites()
         except (NexusError, PluginCommandError) as error:
@@ -15206,7 +15241,7 @@ class NexusBackend:
     async def link_invite_create(
         self, body: NexusLinkInviteCreateArgs, app_handle: "AppHandle"
     ) -> NexusLinkInviteCreateResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.create_invite(
                 node=body.node,
@@ -15224,7 +15259,7 @@ class NexusBackend:
     async def link_invite_revoke(
         self, body: NexusLinkInviteRevokeArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             await client.links.revoke_invite(body.invite_id)
         except (NexusError, PluginCommandError) as error:
@@ -15234,7 +15269,7 @@ class NexusBackend:
     async def link_accept_preview(
         self, body: NexusLinkAcceptPreviewArgs, app_handle: "AppHandle"
     ) -> NexusLinkInvitePreviewResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.preview_invite(
                 invite_code=body.invite_code,
@@ -15247,7 +15282,7 @@ class NexusBackend:
     async def link_accept(
         self, body: NexusLinkAcceptArgs, app_handle: "AppHandle"
     ) -> NexusLinkUpsertResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.accept_invite(
                 invite_code=body.invite_code,
@@ -15264,7 +15299,7 @@ class NexusBackend:
     async def link_visibility_set(
         self, body: NexusLinkVisibilitySetArgs, app_handle: "AppHandle"
     ) -> NexusLinkActionResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.links.set_visibility(body.node, body.visibility)
         except (NexusError, PluginCommandError) as error:
@@ -15274,7 +15309,7 @@ class NexusBackend:
     async def link_threads_list(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusLinkThreadsListResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             page = await client.links.list_threads(body.node)
         except (NexusError, PluginCommandError) as error:
@@ -15284,7 +15319,7 @@ class NexusBackend:
     async def link_thread_share(
         self, body: NexusLinkThreadArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             await client.links.share_thread(body.node, thread=body.thread)
         except (NexusError, PluginCommandError) as error:
@@ -15294,7 +15329,7 @@ class NexusBackend:
     async def link_thread_unshare(
         self, body: NexusLinkThreadArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             await client.links.unshare_thread(body.node, thread=body.thread)
         except (NexusError, PluginCommandError) as error:
@@ -15333,7 +15368,7 @@ class NexusBackend:
     async def devices_overview(
         self, body: NexusDevicesOverviewArgs, app_handle: "AppHandle"
     ) -> NexusDevicesOverviewResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             overview = await client.devices.overview()
         except (NexusError, PluginCommandError) as error:
@@ -15343,7 +15378,7 @@ class NexusBackend:
     async def device_issue_enrollment(
         self, body: NexusDeviceIssueEnrollmentArgs, app_handle: "AppHandle"
     ) -> NexusIssuedEnrollmentResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             issued = await client.devices.issue_enrollment(ttl_ms=body.ttl_ms)
         except (NexusError, PluginCommandError) as error:
@@ -15353,7 +15388,7 @@ class NexusBackend:
     async def device_approve_enrollment(
         self, body: NexusDeviceApproveEnrollmentArgs, app_handle: "AppHandle"
     ) -> NexusApproveEnrollmentResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.devices.approve_enrollment(
                 body.enrollment_id,
@@ -15368,7 +15403,7 @@ class NexusBackend:
     async def device_refuse_enrollment(
         self, body: NexusDeviceRefuseEnrollmentArgs, app_handle: "AppHandle"
     ) -> NexusRefuseEnrollmentResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.devices.refuse_enrollment(
                 body.enrollment_id, reason=body.reason
@@ -15380,7 +15415,7 @@ class NexusBackend:
     async def device_update_grants(
         self, body: NexusDeviceUpdateGrantsArgs, app_handle: "AppHandle"
     ) -> NexusUpdateDeviceGrantsResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.devices.update_grants(body.device_id, body.scopes)
         except (NexusError, PluginCommandError) as error:
@@ -15390,7 +15425,7 @@ class NexusBackend:
     async def device_revoke(
         self, body: NexusDeviceRevokeArgs, app_handle: "AppHandle"
     ) -> NexusRevokeDeviceResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.devices.revoke_device(body.device_id, reason=body.reason)
         except (NexusError, PluginCommandError) as error:
@@ -15400,7 +15435,7 @@ class NexusBackend:
     async def remote_access_get(
         self, body: NexusRemoteAccessGetArgs, app_handle: "AppHandle"
     ) -> NexusRemoteAccessSettingsResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         try:
             result = await client.devices.get_remote_access()
         except (NexusError, PluginCommandError) as error:
@@ -15410,7 +15445,7 @@ class NexusBackend:
     async def remote_access_update(
         self, body: NexusRemoteAccessUpdateArgs, app_handle: "AppHandle"
     ) -> NexusRemoteAccessSettingsResult:
-        client = await self._link_client(body.expected_gateway_url)
+        client = await self._link_client(body.expected_gateway_url, owner=True)
         kwargs: dict[str, Any] = {}
         if body.carrier_mode is not None:
             kwargs["carrier_mode"] = body.carrier_mode
@@ -15426,8 +15461,8 @@ class NexusBackend:
             self._raise_link_error(error)
         return NexusRemoteAccessSettingsResult.model_validate(result.model_dump(by_alias=True))
 
-    async def _run_device_command(self, gateway_url: str | None, fn, result_cls):
-        client = await self._link_client(gateway_url)
+    async def _run_device_command(self, gateway_url: str | None, fn, result_cls, *, owner: bool = True):
+        client = await self._link_client(gateway_url, owner=owner)
         try:
             result = await fn(client.devices)
         except (NexusError, PluginCommandError) as error:
@@ -15441,6 +15476,7 @@ class NexusBackend:
             body.expected_gateway_url,
             lambda devices: devices.owner_auth_state(),
             NexusOwnerAuthStateResult,
+            owner=False,  # Public device info and login keep their existing HTTP transport.
         )
 
     async def owner_signup_challenge(

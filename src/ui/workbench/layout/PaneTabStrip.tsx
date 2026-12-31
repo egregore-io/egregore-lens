@@ -42,6 +42,8 @@ import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { computeTabOverflow } from "./paneTabStripModel";
+import { TabMotion } from "@/ui/design/motion/TabMotion";
+import { drawTabsAlong } from "./edgeMoves";
 import { stepTab } from "./stepTab";
 import "./paneTabs.css";
 
@@ -184,6 +186,7 @@ export function PaneTabStrip({
               />
             );
           })}
+          <TabMotion within={stripRef} stamp={shown.map((tab) => tab.id).join("\n")} after=".lens-pane-tabs-more" along={drawTabsAlong} />
         </div>
       </SurfaceTabStripMenu>
       {folded.length > 0 ? (

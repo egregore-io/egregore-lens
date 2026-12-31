@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type DragEvent } from "react";
 import type { ActionItem, ActionStatus } from "./actionBoardModel";
+import { landsAt } from "@/ui/design/motion/landing";
 import { captureBoardIntent, itemScope, type BoardIntent } from "./actionBoardColumns";
 
 /**
@@ -12,12 +13,14 @@ import { captureBoardIntent, itemScope, type BoardIntent } from "./actionBoardCo
 export function useActionCardDrag(
   items: readonly ActionItem[],
   onMove: (item: ActionItem, status: ActionStatus, started: BoardIntent) => void,
+  /** One area glides from stage to stage to where the card would land. */
+  lands = false,
 ) {
   const [dragged, setDragged] = useState<{ id: string; started: BoardIntent } | null>(null);
   const [target, setTarget] = useState<ActionStatus | null>(null);
   // The last drop: which card went to which column (a new seq per drop), so
   // the board can keep that column in view once the card is in it.
-  const [landed, setLanded] = useState<{ id: string; status: ActionStatus; seq: number } | null>(null);
+  const [landed, setLanded] = useState<{ id: string; status: ActionStatus; seq: number; x: number; y: number; when: number } | null>(null);
   const draggedId = dragged?.id ?? null;
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -27,9 +30,10 @@ export function useActionCardDrag(
   draggedRef.current = dragged;
 
   const clear = useCallback(() => {
+    if (lands) landsAt(null);
     setDragged(null);
     setTarget(null);
-  }, []);
+  }, [lands]);
 
   const handleCardDragStart = useCallback((id: string, event: DragEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -59,12 +63,14 @@ export function useActionCardDrag(
     onDragEnter(event: DragEvent<HTMLElement>) {
       if (!draggedRef.current) return;
       event.preventDefault();
+      if (lands) landsAt(event.currentTarget);
       setTarget((current) => (current === status ? current : status));
     },
     onDragOver(event: DragEvent<HTMLElement>) {
       if (!draggedRef.current) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
+      if (lands) landsAt(event.currentTarget);
       setTarget((current) => (current === status ? current : status));
     },
     onDragLeave(event: DragEvent<HTMLElement>) {
@@ -76,6 +82,7 @@ export function useActionCardDrag(
       // column again and the drop never came).
       const box = event.currentTarget.getBoundingClientRect();
       if (event.clientX >= box.left && event.clientX < box.right && event.clientY >= box.top && event.clientY < box.bottom) return;
+      if (lands) landsAt(null);
       setTarget((current) => current === status ? null : current);
     },
     onDrop(event: DragEvent<HTMLElement>) {
@@ -85,11 +92,11 @@ export function useActionCardDrag(
       const item = itemsRef.current.find((candidate) => candidate.id === currentDragged.id);
       if (item && event.dataTransfer.getData("text/plain") === item.id) {
         onMoveRef.current(item, status, currentDragged.started);
-        setLanded((last) => ({ id: item.id, status, seq: (last?.seq ?? 0) + 1 }));
+        setLanded((last) => ({ id: item.id, status, seq: (last?.seq ?? 0) + 1, x: event.clientX, y: event.clientY, when: performance.now() }));
       }
       clear();
     },
-  }), [clear, target]);
+  }), [clear, lands, target]);
 
   return { cardProps, columnProps, landed, draggedId, handleCardDragStart, clear };
 }

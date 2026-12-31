@@ -950,7 +950,7 @@
   height: 18px;
   border-radius: var(--lens-radius-pill);
   background: var(--lens-providers-muted);
-  transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
 }
 
 .nx-pm-switch input:checked + .nx-pm-sw-track {

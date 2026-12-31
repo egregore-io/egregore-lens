@@ -321,7 +321,7 @@
       gap: 1.1rem;
       & .lens-page-topbar { margin-block-end: .875rem; }
       & .lens-page-actions { gap: .15rem; }
-      & .lens-page-actions :is(.nr-edit, .lens-page-read-mark) span { display: none; }
+      & .lens-page-actions :is(.nr-edit span, .lens-page-read-mark .lens-copy-word) { display: none; }
       & .lens-page-actions .lens-page-read-mark + .nr-edit { margin: 0; }
       & .lens-page-actions .nr-edit::before { display: none; }
       & .lens-page-actions .nr-edit { padding: .55rem; background: none; }

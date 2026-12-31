@@ -1,8 +1,10 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { ConversationTools } from "./components/ConversationReplies";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@lens/plugin";
 import { useRef, useContext, useState, type MouseEvent, type ReactNode } from "react";
-import { Check, Copy, CornerUpLeft, Quote } from "lucide-react";
+import { CornerUpLeft, Quote } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import { DeliveryDoubleCheck } from "@/ui/features/chat/rows/DeliveryDoubleCheck";
 import {
   NexusAttachmentCards,
@@ -358,15 +360,13 @@ export function ChannelMessageTurn({
             role="status"
             title={outgoingTooltip}
           >
-            {outgoingIsCheckmark ? (
-              <span className="lens-chat-user-delivery-check" aria-label={outgoingCheckAriaLabel}>
-                {outgoingCheckGlyph}
-              </span>
-            ) : (
-              <span className="lens-chat-user-delivery-label">
-                {outgoingLabel}{outgoingReason ? ` · ${outgoingReason}` : ""}
-              </span>
-            )}
+            <span
+              className={outgoingIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}
+              aria-label={outgoingIsCheckmark ? outgoingCheckAriaLabel : undefined}
+            >
+              <Swaps name={outgoingIsCheckmark ? outgoingStatus! : outgoingLabel!} way="fades" at="end">{outgoingIsCheckmark ? outgoingCheckGlyph : outgoingLabel}</Swaps>
+              {!outgoingIsCheckmark && outgoingReason ? ` · ${outgoingReason}` : ""}
+            </span>
             {handleSendAgainClick && !confirmingResend ? (
               <button
                 type="button"
@@ -521,11 +521,7 @@ function ChannelMessageSocial({
             void copyMessage();
           }}
         >
-          {copied ? (
-            <Check className="nxw-act-icon" />
-          ) : (
-            <Copy className="nxw-act-icon" />
-          )}
+          <CopySign copied={copied} className="nxw-act-icon" />
         </button>
         <button
           type="button"

@@ -1,3 +1,4 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import {
   useEffect,
   useRef,
@@ -49,7 +50,7 @@ export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
         onClick={() => void copyTable()}
         type="button"
       >
-        {copied ? "Copied" : "Copy"}
+        <CopyWord copied={copied} />
       </button>
       {box ? <div className={box.scrollClassName} tabIndex={0} role="group" aria-label="Table">{table}</div> : table}
     </div>

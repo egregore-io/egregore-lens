@@ -8056,6 +8056,18 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-duration-settle",
+      "kind": "motion",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/motion.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-easing-standard",
       "kind": "motion",
       "source": "foundation",
@@ -8069,6 +8081,18 @@
     },
     {
       "name": "--lens-easing-emphasized",
+      "kind": "motion",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/motion.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-easing-weight",
       "kind": "motion",
       "source": "foundation",
       "foundationFiles": [

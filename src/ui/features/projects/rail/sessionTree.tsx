@@ -1,3 +1,4 @@
+import { Rings } from "@/ui/design/motion/Rings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -521,7 +522,7 @@ export function SessionRow({
               aria-hidden="true"
               className="lens-rail-state-dot u-shrink-0"
               data-running={isRunning ? "true" : "false"}
-            />
+            ><Rings when={isRunning ? "runs" : "rests"} of={session.id} /></span>
             <span className="u-stack u-flex-1">
               <PretextText
                 className={`lens-rail-session-title${

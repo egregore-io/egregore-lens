@@ -1,6 +1,7 @@
 // Settings · Voice: microphone test, dictation, voice models, the
 // voice model page and the Read aloud page. The phone shows the read-only
 // model registry and never endpoint controls.
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { AccessLead, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
 import { useEffect, useRef, useState } from "react";
@@ -423,7 +424,7 @@ function VoiceMain({
               />
             </div>
             <Button variant="primary" className="nx-mgr-wide" disabled={saving} onClick={() => void save()}>
-              {saving ? "Saving…" : "Save changes"}
+              <WorkWord busy={saving} failed={notice?.error} words={["Save changes", "Saving…", "Saved"]} />
             </Button>
             {notice ? (
               <p className="nx-panel-note" role={notice.error ? "alert" : "status"}>

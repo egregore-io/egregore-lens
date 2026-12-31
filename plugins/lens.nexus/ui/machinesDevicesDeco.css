@@ -250,7 +250,7 @@
   background: var(--lens-reach-muted);
   transform: translateX(3px);
   transition:
-    transform var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 
@@ -934,7 +934,7 @@
   height: 18px;
   border-radius: var(--lens-radius-pill);
   background: var(--lens-reach-muted);
-  transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
 }
 
 .nx-md-switch input:checked + .nx-md-sw-track {

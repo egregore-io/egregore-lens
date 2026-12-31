@@ -158,7 +158,6 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
                         "publicKeySpkiB64": "MCowBQYDK2VwAyEA",
                         "enrollmentId": "denr_1",
                         "pairingCode": "nx_pair_secret",
-                        "confirmationCode": "K7M-492",
                         "expiresAt": 1700000300000,
                         "publicUrl": "https://nexus.example.ts.net",
                         "nodeSignature": "sig_b64",
@@ -269,6 +268,8 @@ async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding()
     )
     assert issued.enrollment_id == "denr_1"
     assert issued.qr_payload.pairing_code == "nx_pair_secret"
+    assert issued.confirmation_code == "K7M-492"
+    assert "confirmationCode" not in issued.model_dump(by_alias=True)["qrPayload"]
 
     approved = await backend.device_approve_enrollment(
         NexusDeviceApproveEnrollmentArgs(
@@ -597,3 +598,63 @@ async def test_pairing_capability_passes_through_the_typed_bridge():
     assert parsed.shared_passkey_domain == "node.egregorelabs.io"
     assert parsed.relay_blind is True
     assert parsed.ready is False
+
+
+@pytest.mark.asyncio
+async def test_desktop_owner_actions_use_one_signed_exchange_per_request(monkeypatch, tmp_path):
+    import base64
+    from lens_nexus_plugin import daemon_ipc as ipc
+    from lens_nexus_plugin.bridge_models import NexusLinksListArgs
+
+    origin = "http://127.0.0.1:8795"
+    backend = NexusBackend(SimpleNamespace(
+        storage=SimpleNamespace(get=lambda *_: None), storage_dir=tmp_path,
+    ))
+    monkeypatch.setattr(backend, "_resolve_gateway", AsyncMock(return_value=(origin, "discovery")))
+    monkeypatch.setattr(backend_module, "_gateway_discovery", lambda: {"url": origin, "pid": 1})
+    monkeypatch.setattr(backend_module, "_pid_alive", lambda _: True)
+    monkeypatch.setattr(backend_module.desktop_proof, "is_desktop_backend", lambda: True)
+    monkeypatch.setattr(ipc, "_desktop_backend", lambda: True)
+    monkeypatch.setattr(ipc, "read_daemon_ipc_endpoint", lambda _: ipc.DaemonIpcEndpoint("local", "test", "boot"))
+    monkeypatch.setattr(ipc, "_ensure_live_command_key", AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr(ipc, "_sign_target", lambda key, att, action, target: {"action": action, "target": target})
+    monkeypatch.setattr(backend_module, "open_httpx_client", lambda **_: pytest.fail("unexpected HTTP fallback"))
+    frames = []
+    writer = SimpleNamespace(write=lambda frame: frames.append(json.loads(frame[4:])),
+                             drain=AsyncMock(), close=Mock(), wait_closed=AsyncMock())
+    monkeypatch.setattr(ipc.asyncio, "open_unix_connection", AsyncMock(return_value=(None, writer)))
+    policy = {"enabled": False, "carrierMode": "proxy", "policyRevision": 1, "updatedAt": 10}
+    identity = {"nodeId": "local", "keyEpoch": 1, "signingFingerprint": "sample"}
+    replies = iter([
+        (200, {**identity, "publicKeySpkiB64": "MCowBQYDK2VwAyEA", "remoteAccess": policy, "devices": [], "enrollments": []}),
+        (200, {"links": []}), (200, {**identity, **policy}), (403, {"error": "refused"}),
+    ])
+
+    async def reply(_reader):
+        frame = frames[-1]
+        response = {"version": 1, "requestId": frame["requestId"]}
+        if len(frames) == 5:
+            return {**response, "error": {"code": -32015}}
+        status, data = next(replies)
+        return {**response, "result": {"status": status, "bodyBase64": base64.b64encode(json.dumps(data).encode()).decode()}}
+
+    monkeypatch.setattr(ipc, "_read_ipc_frame", reply)
+    handle = SimpleNamespace(emit=Mock())
+    assert (await backend.devices_overview(NexusDevicesOverviewArgs(expectedGatewayUrl=origin), handle)).node_id == "local"
+    assert (await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=origin), handle)).links == []
+    update = NexusRemoteAccessUpdateArgs(expectedGatewayUrl=origin, enabled=False)
+    assert not (await backend.remote_access_update(update, handle)).enabled
+    for kind in ("auth", "unavailable"):
+        with pytest.raises(PluginCommandError) as exc:
+            await backend.remote_access_update(update, handle)
+        assert exc.value.kind == kind
+    assert len(frames) == 5
+    for frame, (method, path, body) in zip(frames, [
+        ("GET", "/api/v1/devices", b""), ("GET", "/api/v1/links", b""),
+        *[("PUT", "/api/v1/admin/settings/remote-access", b'{"enabled":false}')] * 3,
+    ], strict=True):
+        assert frame["call"] == {"mode": "query", "method": "local.gateway.ownerRequest", "params": {
+            "method": method, "origin": origin, "pathAndQuery": path,
+            "bodyBase64": base64.b64encode(body).decode(),
+        }}
+        assert frame["operatorProof"] == {"action": "daemon.ipc", "target": frame["call"]}

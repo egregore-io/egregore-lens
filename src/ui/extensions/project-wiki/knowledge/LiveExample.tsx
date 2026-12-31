@@ -1,4 +1,5 @@
 import { Textarea } from "@/ui/design/primitives";
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Choice } from "./Choice";
 import { colouredCode } from "./colouredCode";
@@ -60,7 +61,7 @@ function CopyButton({ text }: { text: string }) {
   return <button type="button" onClick={() => {
     void navigator.clipboard.writeText(text).then(() => setSaid("Copied"), () => setSaid("Not copied"));
     window.setTimeout(() => setSaid("Copy"), 1400);
-  }}>{said}</button>;
+  }}><CopyWord copied={said !== "Copy"} after={said === "Copy" ? undefined : said} /></button>;
 }
 
 /** A file one can only read and copy. */

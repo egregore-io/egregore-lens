@@ -341,12 +341,6 @@
     color: var(--lens-text-primary);
   }
 
-  .lens-explorer-copy-ok {
-    font-size: var(--lens-text-tiny);
-    line-height: 1.35;
-    color: var(--lens-accent);
-  }
-
   .lens-explorer-glyph-sm {
     width: 14px;
     height: 14px;

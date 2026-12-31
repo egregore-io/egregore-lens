@@ -31,7 +31,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unknown>[] }) {
+function makeBridgeTransport(opts?: { headedClaude?: boolean; mutate?: (request: Record<string, unknown>) => unknown; queue?: () => Record<string, unknown>; historyTurns?: readonly Record<string, unknown>[] }) {
   let listener: Parameters<BridgeLiveTransport["onEvent"]>[0] | null = null;
   let currentStatus: {
     available: boolean;
@@ -71,7 +71,7 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
                   agentId: "a_1",
                   name: "worker",
                   sessionId: "s_1",
-                  harness: "codex",
+                  ...(opts?.headedClaude ? { harness: "claude", mode: "headed" } : { harness: "codex" }),
                   kind: "agent",
                   presence: "online",
                 },
@@ -96,8 +96,18 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
         if (recParams.method === "questions.pending") {
           return { ok: true as const, result: { items: [] } };
         }
+        if (recParams.method === "local.sessionQueue.mutate") {
+          const { request } = recParams.params as { request: Record<string, unknown> };
+          return { ok: true as const, result: opts?.mutate?.(request) };
+        }
         if (recParams.method === "local.sessionQueue.read") {
-          return { ok: true as const, result: { commands: [], seq: 0, revision: 0 } };
+          return { ok: true as const, result: opts?.queue?.() ?? { commands: [], seq: 0, revision: 0 } };
+        }
+        if (recParams.method === "local.daemon.sendNowCapability") {
+          return { ok: true as const, result: { available: true } };
+        }
+        if (recParams.method === "send_now") {
+          return { ok: true as const, result: { sessionId: "s_1", sent: true } };
         }
         return { ok: true as const, result: {} };
       }
@@ -117,6 +127,12 @@ function makeBridgeTransport(opts?: { historyTurns?: readonly Record<string, unk
   return {
     transport,
     requests,
+    input(clientMessageId: string) {
+      listener?.({ type: "event", event: "live.piece", data: {
+        bootId: "boot_1", liveSeq: 3, agentId: "a_1", sessionId: "s_1", step: 1,
+        data: { pieceKind: "user_input", turnId: "turn", clientMessageId, payload: { text: "Question" } },
+      } });
+    },
     connect() {
       currentStatus = {
         available: true,
@@ -206,6 +222,250 @@ function forceStoreState(
 }
 
 describe("local bridge compact, ask-user, and signed-out banner without Gateway auth", () => {
+  it("edits, reorders, redirects and cancels on the captured local queue and rejects a different receipt", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    let seq = 1;
+    let mismatch = false;
+    const commands = ["first", "second", "third"].map(commandId => ({
+      commandId, text: commandId, sessionId: "s_1", state: "queued", revision: 1, seq: 1, createdAt: 1,
+    }));
+    const bridge = makeBridgeTransport({
+      queue: () => ({ sessionId: "s_1", seq, revision: seq, commands: [...commands] }),
+      mutate: request => {
+        expect(request).toMatchObject({ agentId: "a_1", expectedSessionId: "s_1" });
+        const row = commands.find(c => c.commandId === request.commandId);
+        if (row) {
+          expect(request.expectedRevision).toBe(row.revision);
+          if (request.action === "edit") row.text = String(request.text);
+          row.revision++;
+        } else {
+          expect(request.commandIds).toEqual(["third", "second", "first"]);
+          commands.reverse();
+          commands.forEach(command => command.revision++);
+        }
+        return { status: 200, body: {
+          clientMutationId: mismatch ? "other" : request.clientMutationId,
+          commandId: request.commandId, sessionId: "s_1", revision: row?.revision, seq: ++seq,
+          state: request.action === "cancel" ? "cancelled" : "queued", steerCapability: "native_steer",
+        } };
+      },
+    });
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const ui = new NexusUi(makeCtx(invoke));
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+      await ui.refreshQueueProjection("worker", lane);
+      const messages = () => ui.queueProjection("worker", lane).messages;
+      await ui.mutateQueue("worker", "edit", { commandId: "first", expectedRevision: 1, text: "changed" }, lane);
+      expect(messages()[0].content).toBe("changed");
+      await ui.mutateQueue("worker", "reorder", { commandIds: ["third", "second", "first"],
+        expectedRevisions: commands.map(({ commandId, revision }) => ({ commandId, revision })) }, lane);
+      expect(messages().map(m => m.content)).toEqual(["third", "second", "changed"]);
+      await ui.mutateQueue("worker", "redirect_now", { commandId: "third", expectedRevision: 2 }, lane);
+      expect(messages()[0].mode).toBe("redirect");
+      await ui.mutateQueue("worker", "cancel", { commandId: "second", expectedRevision: 2 }, lane);
+      expect(messages().map(m => m.content)).toEqual(["third", "changed"]);
+      mismatch = true;
+      await expect(ui.mutateQueue("worker", "cancel", { commandId: "first", expectedRevision: 3 }, lane))
+        .rejects.toThrow(/did not confirm/);
+      expect(messages()).toHaveLength(2);
+      expect(invoke).not.toHaveBeenCalledWith("queue_mutate", expect.anything());
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("refreshes the captured queue once after a stale reorder and keeps the refusal without replay", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    const error = "one or more command revisions changed";
+    const bridge = makeBridgeTransport({
+      mutate: request => ({ status: 409, body: { clientMutationId: request.clientMutationId, error } }),
+      queue: () => ({
+        sessionId: "s_1", seq: 3, revision: 3,
+        commands: ["first", "second"].map(commandId => ({
+          commandId, sessionId: "s_1", text: commandId, state: "queued", seq: 3, revision: 2, createdAt: 1,
+        })),
+      }),
+    });
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const ui = new NexusUi(makeCtx(invoke));
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+      const before = bridge.requests.length;
+      await expect(ui.mutateQueue("worker", "reorder", {
+        commandIds: ["second", "first"],
+        expectedRevisions: ["second", "first"].map(commandId => ({ commandId, revision: 1 })),
+      }, lane)).rejects.toThrow(error);
+      const calls = bridge.requests.slice(before).filter(r =>
+        r.params.method === "local.sessionQueue.mutate" || r.params.method === "local.sessionQueue.read");
+      expect(calls.map(r => r.params.method)).toEqual(["local.sessionQueue.mutate", "local.sessionQueue.read"]);
+      expect(calls[1].params.params).toMatchObject({ agentId: "a_1", expectedSessionId: "s_1" });
+      expect(ui.queueProjection("worker", lane).messages.map(m => m.content)).toEqual(["first", "second"]);
+      expect(invoke).not.toHaveBeenCalledWith("queue_mutate", expect.anything());
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("keeps an answered prompt clear across unowned and owned completed snapshots and reload", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    let owned = false;
+    for (const reload of [false, true]) {
+      const bridge = makeBridgeTransport({
+        headedClaude: true,
+        queue: () => ({ sessionId: "s_1", seq: 7, revision: 7, commands: [{
+          commandId: "durable", clientMessageId: "client", sessionId: "s_1", seq: 7, revision: 3,
+          state: "completed", text: "Question", nativeQueued: false, correlationOwned: owned, createdAt: 1,
+        }] }),
+        historyTurns: [{
+          turnId: "turn", status: "finalized", firstStep: 1, lastStep: 2, startedAt: 1, finalizedAt: 3,
+          messages: ["Question", "Answer"].map((text, ordinal) => ({
+            id: "message" + ordinal, ordinal, role: ordinal ? "assistant" : "user", createdAt: ordinal + 1,
+            blocks: [{ blockId: "block" + ordinal, type: "text", text, stepNumber: ordinal + 1, finished: true, createdAt: ordinal + 1 }],
+          })),
+        }],
+      });
+      Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+      const ui = new NexusUi(makeCtx(vi.fn(async () => ({ ok: true }))));
+      try {
+        bridge.connect();
+        await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+        const close = ui.subscribeBridgeLiveSession(lane.agentId, lane.sessionId, () => {});
+        const pending = () => ui.queueProjection("worker", lane).messages;
+        if (!reload) {
+          ui.markQueueSaving("worker", "Question", "client", lane);
+          expect(pending()).toHaveLength(1);
+        }
+        await ui.bootstrapSession("worker", lane.sessionId, true, lane);
+        expect(ui.sessionConversationRows("worker", "operator", lane).map(row => row.body)).toContain("Answer");
+        if (!reload) {
+          expect(pending()).toEqual([]);
+          owned = true;
+          const refreshed = vi.fn();
+          const stop = ui.watchBridgeQueue("worker", lane, refreshed);
+          try {
+            await vi.waitFor(() => expect(refreshed).toHaveBeenCalled());
+          } finally {
+            stop();
+          }
+        }
+        expect(bridge.requests.filter(request => request.params.method === "local.sessionQueue.read").length)
+          .toBeGreaterThanOrEqual(reload ? 1 : 2);
+        expect(pending()).toEqual([]);
+        expect(bridge.requests.some(request => request.method === "live.command")).toBe(false);
+        close();
+      } finally {
+        ui.dispose();
+      }
+    }
+  });
+
+  it("retires only the exact native queued input on a live or recorded turn or an observed tray departure", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    // local.sessionQueue.read projects this stored harness.prompt result as nativeQueued.
+    const result = { accepted: true, delivered: false, receipt: "native_queued" };
+    for (const source of ["live", "recorded", "tray"]) {
+      let revision = 1;
+      const item = { commandId: "first", clientMessageId: "client-first", origin: "operator", messageCount: 1, preview: "Question" };
+      const bridge = makeBridgeTransport({
+        headedClaude: source !== "tray",
+        queue: () => {
+          const tray = revision === 1 ? [item] : [];
+          return { sessionId: lane.sessionId, revision: 7, seq: 7,
+            commands: ["first", "second"].map((commandId, index) => ({
+              commandId, clientMessageId: "client-" + commandId, sessionId: lane.sessionId,
+              text: "Question", state: "completed", nativeQueued: result.accepted && !result.delivered && result.receipt === "native_queued",
+              correlationOwned: true, createdAt: index + 1, seq: index + 5, revision: 3,
+            })),
+            ...(source === "tray" && { nativeQueue: { owner: "owner", revision, sessionId: lane.sessionId,
+              trayObservable: true, tray, trayCount: tray.length, trayMessageCount: tray.length, sending: false } }),
+          };
+        },
+        historyTurns: source !== "recorded" ? [] : [{
+          turnId: "turn", status: "finalized", firstStep: 1, lastStep: 2, startedAt: 4, finalizedAt: 6,
+          messages: ["Question", "Answer"].map((text, ordinal) => ({
+            id: "message" + ordinal, ordinal, role: ordinal ? "assistant" : "user", createdAt: ordinal + 4,
+            ...(!ordinal && { clientMessageId: "client-first" }),
+            blocks: [{ blockId: "block" + ordinal, type: "text", text, stepNumber: ordinal + 1, finished: true, createdAt: ordinal + 4 }],
+          })),
+        }],
+      });
+      Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+      const ui = new NexusUi(makeCtx(vi.fn(async () => ({ ok: true }))));
+      try {
+        bridge.connect();
+        await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+        const close = ui.subscribeBridgeLiveSession(lane.agentId, lane.sessionId, () => {});
+        await ui.bootstrapSession("worker", lane.sessionId, true, lane);
+        const pending = () => ui.queueProjection("worker", lane).messages.map(row => row.commandId);
+        if (source !== "recorded") expect(pending()).toEqual(["first", "second"]);
+        if (source === "live") {
+          bridge.input("claude_user:other:123");
+          expect(pending()).toEqual(["first", "second"]);
+          bridge.input("client-first");
+        }
+        if (source === "tray") revision++;
+        const refreshed = vi.fn();
+        const stop = ui.watchBridgeQueue("worker", lane, refreshed);
+        try {
+          await vi.waitFor(() => expect(refreshed).toHaveBeenCalled());
+          expect(pending(), source).toEqual(["second"]);
+        } finally {
+          stop();
+          close();
+        }
+      } finally {
+        ui.dispose();
+      }
+    }
+  });
+
+  it("shows a late owned native prompt without a live.queue event and sends once on its exact session", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    let reads = 0;
+    const bridge = makeBridgeTransport({ queue: () => ({
+      sessionId: "s_1", seq: ++reads, revision: reads,
+      commands: reads >= 2 ? [{
+        commandId: "cmd", clientMessageId: "client", sessionId: "s_1", seq: reads, revision: reads,
+        state: "completed", text: "waiting", nativeQueued: reads === 2, correlationOwned: true, createdAt: 1,
+      }] : [],
+    }) });
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const ui = new NexusUi(makeCtx(invoke));
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    const available = vi.fn();
+    let stop: (() => void) | undefined;
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+      stop = ui.watchBridgeQueue("worker", lane, available);
+      await vi.waitFor(() => expect(available).toHaveBeenCalledWith(true), { timeout: 3500 });
+      expect(ui.queueProjection("worker", lane).messages).toMatchObject([
+        { content: "waiting", deliveryEvidence: "native_queued" },
+      ]);
+      await Promise.all([ui.sendQueuedNow("worker", lane), ui.sendQueuedNow("worker", lane)]);
+      expect(bridge.requests.filter(r => r.params.method === "send_now")).toEqual([{
+        method: "core.query", params: { method: "send_now", params: {
+          name: "worker", agentId: "a_1", expectedSessionId: "s_1",
+        } },
+      }]);
+      expect(invoke).not.toHaveBeenCalledWith("send_now", expect.anything());
+      await vi.waitFor(() => expect(ui.queueProjection("worker", lane).messages).toHaveLength(0));
+    } finally {
+      stop?.();
+      ui.dispose();
+    }
+  });
+
   it("runs /compact over chat.compact after real holdOfflineForTransport (connected:false), and keeps negative guards", async () => {
     localStorage.setItem("lens.bridge.agents", "1");
     localStorage.setItem("lens.bridge.history", "1");

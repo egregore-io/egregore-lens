@@ -639,8 +639,10 @@ export const TOKENS: Record<TokenFile, readonly Token[]> = {
     { name: "--lens-duration-fast", level: 2, kind: "motion", for: "Something answers the hand.", is: { base: "120ms", still: "1ms" } },
     { name: "--lens-duration-standard", level: 2, kind: "motion", for: "Something opens.", is: { base: "180ms", still: "1ms" } },
     { name: "--lens-duration-slow", level: 2, kind: "motion", for: "A whole view comes in.", is: { base: "240ms", still: "1ms" } },
+    { name: "--lens-duration-settle", level: 2, kind: "motion", for: "Something with weight goes to its place and settles.", is: { base: "320ms", still: "1ms" } },
     { name: "--lens-easing-standard", level: 2, kind: "motion", for: "How movement slows down.", is: "cubic-bezier(0.2, 0, 0, 1)" },
     { name: "--lens-easing-emphasized", level: 2, kind: "motion", for: "The same, for something that arrives.", is: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    { name: "--lens-easing-weight", level: 2, kind: "motion", for: "Goes a little too far and settles, as the knob of a switch.", is: "cubic-bezier(0.3, 1.45, 0.5, 1)" },
   ],
 };
 

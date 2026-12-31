@@ -1,3 +1,4 @@
+import { Swaps } from "@/ui/design/motion/Swaps";
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, Check, Gauge, Search } from "lucide-react";
 import type { ReachableAgent } from "@/stores/workbench/agentReach";
@@ -64,7 +65,7 @@ export function AgentPicker({ agents, choose }: { agents: readonly ReachableAgen
       {found.length ? <Rows label="Agents">
         {found.map(({ key, name, seed, state, offline }) => <li key={key}>
           <button type="button" className="lens-access-row" data-away={offline || undefined} onClick={() => choose(key)}>
-            <Identicon seed={seed} /><b>{name}</b><time>{state}</time>
+            <Identicon seed={seed} /><b>{name}</b><time><Swaps name={state} way="flies">{state}</Swaps></time>
           </button>
         </li>)}
       </Rows> : <p className="lens-access-none" role="status">Nobody with that name.</p>}

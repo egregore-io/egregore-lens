@@ -1,0 +1,11 @@
+/* One version of a mock-up beside the other while it changes (VersionSlides.tsx). */
+.mockups-slides {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: clip;
+
+  & > div { position: absolute; inset: 0; min-width: 0; min-height: 0; }
+  & > [data-old] { z-index: 1; pointer-events: none; }
+}

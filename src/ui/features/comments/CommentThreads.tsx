@@ -1,3 +1,4 @@
+import { MovingList } from "@/ui/design/motion/MovingList";
 import "./comment-threads.css";
 import {
   useCallback,
@@ -358,6 +359,7 @@ function CommentThreadsPanel({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const infoRef = useRef<ExplainButtonHandle>(null);
   const olderTriggerRef = useRef<HTMLButtonElement>(null);
+  const plates = useRef<HTMLDivElement>(null);
   const olderFocusRef = useRef<{ owner: PanelOwner; idsBefore: Set<string>; release: () => void } | null>(null);
   // The actual owner, as the hook owns it: this port instance and this
   // subject. A new port on the same subject is a new owner.
@@ -1132,7 +1134,7 @@ function CommentThreadsPanel({
       <section ref={panelRef} className="lens-comments" aria-label={label} data-presentation={presentation}>
         <h3 ref={titleRef} className="lens-comments-sr-only" tabIndex={-1}>Comments</h3>
         <CommentStoreAnnouncer reason={storeRefused ? storeRefused.reason : null} />
-        <div className="lens-comments-plates">
+        <div ref={plates} className="lens-comments-plates">
           {storeRefused ? <CommentStoreReadOnly ref={infoRef} reason={storeRefused.reason} /> : null}
           {unavailable ? (
             <CommentUnavailableLine
@@ -1141,7 +1143,7 @@ function CommentThreadsPanel({
             />
           ) : null}
           {state.loadError && port ? <CommentNoticeLine notice={state.loadError} /> : null}
-          {open.length ? <ol>{open.map(plate)}</ol> : null}
+          <MovingList as="ol" keys={open.map(({ thread }) => thread.id)} news="any" into={(piece) => closed.some(({ thread }) => thread.id === piece.dataset.threadId) ? plates.current?.querySelector(".resolved-fold-line > span") : null}>{open.map(plate)}</MovingList>
           {state.phase === "loading" && !visibleThreads.length ? (
             whileLoading ?? <p className="lens-comments-empty" role="status">Loading comments</p>
           ) : null}

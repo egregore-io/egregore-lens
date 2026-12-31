@@ -1,0 +1,11 @@
+/* Where something in the hand would land (landing.ts). A place can give it a ground and an edge of its own,
+   --lands-ground and --lands-edge: a ground and four lines, so that none of them gets thicker when it stretches. */
+.lens-lands {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+
+  & > * { position: absolute; transform-origin: 0 0; background: var(--lens-border-strong); }
+  & > b { inset: 0; background: var(--lands-ground, color-mix(in srgb, var(--lens-text-primary) 5%, transparent)); }
+  &[data-round] > b { inset: auto; box-sizing: border-box; border: 0 solid var(--lands-edge, var(--lens-border-strong)); }
+}

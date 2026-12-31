@@ -9,6 +9,7 @@
  * `--lens-agent-*` tokens.
  */
 
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { Picture } from "@/ui/theme-views/Picture";
 import { formatSupportDetails, humanRoleName } from "@/lib/humanLabels";
 import {
@@ -1646,11 +1647,7 @@ export function AgentPageDeco({
                   );
                 }}
               >
-                {copiedId === "copied"
-                  ? "Copied"
-                  : copiedId === "error"
-                    ? "Could not copy"
-                    : "Copy details"}
+                <CopyWord copied={copiedId !== "idle"} before="Copy details" after={copiedId === "error" ? "Could not copy" : "Copied"} />
               </button>
             ) : null}
           </div>

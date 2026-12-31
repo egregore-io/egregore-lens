@@ -1,8 +1,10 @@
 // The rows of a step, the same in every version: the kind by its colour, what was
 // done, what it touched and how it went. Detailed opens a row to what came back.
 import { memo, useMemo, useState, type ReactNode } from "react";
-import { Copy, FilePen, FileText, FolderOpen, Globe, Hexagon, Lightbulb, MessageCircle, NotebookText, Search, Terminal, Wrench } from "lucide-react";
+import { FilePen, FileText, FolderOpen, Globe, Hexagon, Lightbulb, MessageCircle, NotebookText, Search, Terminal, Wrench } from "lucide-react";
 import type { ToolCallChip } from "@/lib/types";
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { NexusEnvelopeView, nexusEnvelopeOf, ToolImageThumbnail, toolImagePath } from "../rows/ToolCallRow";
@@ -30,8 +32,9 @@ function Outcome({ chip, text }: { chip: ToolCallChip; text: StepText }) {
   if (chip.status === "error") return <span className="lens-chat-step-end" data-failed="">failed{time ? ` after ${time}` : ""}</span>;
   if (chip.status === "stopped") return <span className="lens-chat-step-end">stopped{time ? ` after ${time}` : ""}</span>;
   if (chip.status === "unknown") return <span className="lens-chat-step-end">Result unavailable</span>;
-  if (chip.status === "running") return <span className="lens-chat-step-end">running</span>;
-  return <span className="lens-chat-step-end">{text.lines ? <Lines lines={text.lines} /> : text.got || time}</span>;
+  return <span className="lens-chat-step-end"><Swaps name={chip.status} way="fades" at="end" ticks={() => chip.status === "done"}>
+    {chip.status === "running" ? <span data-runs="">running</span> : <span>{text.lines ? <Lines lines={text.lines} /> : text.got || time}</span>}
+  </Swaps></span>;
 }
 
 /** What a step touched: a file by its name, its folder fainter. */
@@ -127,7 +130,7 @@ function StepOutput({ chip, raw, onRawChange }: { chip: ToolCallChip; raw: boole
         {copy && navigator.clipboard ? (
           <button type="button" className="lens-chat-quiet-button" onClick={() => {
             void navigator.clipboard.writeText(command && output ? `${command}\n\n${output}` : copy).then(() => setCopied(true), () => undefined);
-          }}><Copy aria-hidden />{copied ? "Copied" : "Copy"}</button>
+          }}><CopySign copied={copied} /><CopyWord copied={copied} /></button>
         ) : null}
         <button type="button" className="lens-chat-quiet-button" aria-pressed={raw} title="The request and the answer as they came" onClick={() => onRawChange(!raw)}>Raw</button>
       </div>

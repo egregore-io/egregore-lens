@@ -1,3 +1,4 @@
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { currentWindowId } from "@/stores/workbench/windows/osWindows";
 /**
  * Add a harness account, or sign an existing one in again, from Lens. Nexus
@@ -8,7 +9,7 @@ import { currentWindowId } from "@/stores/workbench/windows/osWindows";
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, LogIn, Terminal } from "lucide-react";
+import { Check, LogIn, Terminal } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { FormField } from "@/ui/design/patterns/forms";
@@ -597,8 +598,8 @@ export function AccountSignInDialog({
           <Terminal size={14} aria-hidden="true" />
           <code>{command}</code>
           <Button variant="outline" size="sm" onClick={() => copy("command", command)}>
-            {copied === "command" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            {copied === "command" ? "Copied" : "Copy"}
+            <CopySign copied={copied === "command"} size={14} />
+            <CopyWord copied={copied === "command"} />
           </Button>
         </div>
       </div>

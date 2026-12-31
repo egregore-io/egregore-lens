@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { GitBranch } from "lucide-react";
+import { Check, GitBranch } from "lucide-react";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { Skeleton } from "@/ui/design/primitives";
 import { formatChangeWhen, formatTicketStatus, MakerFace, MakerFaces, makerNames, ticketTone } from "./changesParts";
@@ -76,7 +76,7 @@ export function ChangeComing({ known, gates, branch }: {
                   const done = index < at || (index === at && gate.kind === "done");
                   return (
                     <li key={gate.id} className={`${done ? "is-ok" : index === at ? "is-now" : ""}${index === at && known?.gate?.stopped ? " is-stop" : ""}`}>
-                      <i aria-hidden="true" />
+                      <i aria-hidden="true">{done ? <Check /> : null}</i>
                       {gate.name}
                     </li>
                   );

@@ -1,4 +1,5 @@
 import { Bot } from "lucide-react";
+import { Unfolds } from "@/ui/design/motion/Unfolds";
 import { ToggleRow } from "../controls";
 
 export function AuxiliariesSection({
@@ -32,7 +33,7 @@ export function AuxiliariesSection({
           onChange={onPeerAuxiliariesChange}
         />
       </div>
-      {peerAuxiliariesEnabled && (
+      <Unfolds open={peerAuxiliariesEnabled}>
         <div className="lens-profile-aux-body">
           <div className="lens-profile-aux-inner">
 
@@ -67,7 +68,7 @@ export function AuxiliariesSection({
             </div>
           </div>
         </div>
-      )}
+      </Unfolds>
     </section>
   );
 }

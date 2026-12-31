@@ -8,8 +8,9 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
-import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
+import { Check, CheckCircle2, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
 import { fileNameOf, folderOf, insideOf } from "@/files/paths";
 import { cn } from "@/lib/utils";
 import { humanDecisionAskerLabel } from "@/lib/humanLabels";
@@ -1249,7 +1250,7 @@ function FilePeekCard({
         aria-label={copiedPath ? "Copied" : "Copy path"} title={copiedPath ? "Copied" : "Copy path"}
         onClick={handleCopyPath}
       >
-        {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <CopySign copied={copiedPath} />
       </button>}
     </div>
   );

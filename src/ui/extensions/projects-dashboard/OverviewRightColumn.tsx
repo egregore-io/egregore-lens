@@ -1,3 +1,4 @@
+import { Rings } from "@/ui/design/motion/Rings";
 import { humanSessionName } from "@/lib/humanLabels";
 import { TrackDial } from "./ProjectHorizon";
 import { useEffect, useState, type ReactNode } from "react";
@@ -143,7 +144,7 @@ function Workers({ fleet, actions }: { fleet: OverviewFleet; actions: readonly P
       return <li key={row.id}>
         <StyledRow as="button" density="compact" className="overview-worker" data-state={row.state} type="button" disabled={!row.open} onClick={() => row.open?.()}
           title={[row.name, row.state, row.text, ticket?.ref].filter(Boolean).join(" · ")}>
-          <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} data-work-status={row.state} aria-label={row.state} />
+          <Identicon tone="neutral" seed={row.name} /><b>{row.name}</b><i data-activity-tone={activityTone(row.state)} data-work-status={row.state} aria-label={row.state}><Rings when={row.state} /></i>
           <span className="overview-worker-work">{row.text ?? (row.state === "working" ? "" : row.state)}</span>
           {row.compacting && <ProjectsFleetCompactingBadge compacting={row.compacting} />}
           {row.id === fleet.manager?.id && <Chip>PM</Chip>}

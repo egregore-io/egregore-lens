@@ -3,11 +3,10 @@
 //   2. Invite a machine and Join a machine (centred step pages)
 //   3. One machine's page (staged shared threads, remote agents) and Remove machine link
 // Strictly honest data only — zero fabricated owner names, key marks, or occupancy.
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import "./nexusAccess.css";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Check,
-  Copy,
   Laptop,
   Mail,
   MailOpen,
@@ -704,12 +703,8 @@ export function PeerLinksView({
               size="sm"
               onClick={() => void copyText("created", created.inviteCode ?? created.token)}
             >
-              {copiedField === "created" ? (
-                <Check size={14} aria-hidden="true" />
-              ) : (
-                <Copy size={14} aria-hidden="true" />
-              )}
-              {copiedField === "created" ? "Copied" : "Copy"}
+              <CopySign copied={copiedField === "created"} size={14} />
+              <CopyWord copied={copiedField === "created"} />
             </Button>
             <Button
               variant="ghost"

@@ -241,7 +241,6 @@ function createHarness(options: HarnessOptions = {}) {
           publicKeySpkiB64: "MCowBQYDK2VwAyEA",
           enrollmentId: id,
           pairingCode: `K7QP-2MX${seq}`,
-          confirmationCode: "482 913",
           expiresAt,
           publicUrl:
             options.qrPublicUrl === undefined ? derived().effectivePublicUrl : options.qrPublicUrl,

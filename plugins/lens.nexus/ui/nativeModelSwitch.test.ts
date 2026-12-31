@@ -115,7 +115,7 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(profile.presentation?.label).toBe("Opus");
+    expect(profile.presentation?.label).toBe("Opus 4.1");
     expect(feedback(store)).toMatch(/not sent/i);
     expect(profile.activeModel?.provider).toBe("claude-opus-4-1");
     expect(profile.presentation?.catalogWarning).toBeUndefined();
@@ -129,7 +129,7 @@ describe("native model switch authority and confirmation", () => {
       setDesired: () => false, configureNative: async () => {},
     });
     // A failed read keeps the last good catalog: the label stays, with no chip warning.
-    expect(offlineProfile.presentation?.label).toBe("Opus");
+    expect(offlineProfile.presentation?.label).toBe("Opus 4.1");
     expect(offlineProfile.presentation?.catalogWarning).toBeUndefined();
     store.replaceCatalog(binding, headed);
     expect(store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)).not.toBeNull();
@@ -290,7 +290,7 @@ describe("native model switch authority and confirmation", () => {
 
 it("retires an unknown Opus 5.6 Medium switch on the matching report two minutes later", () => {
   const payload = { ...headed, modelCatalog: { ...headed.modelCatalog,
-    options: [{ modelId: "opus", name: "Opus 5.6", alias: true, efforts: ["medium", "high"] }] } };
+    options: [{ modelId: "opus", name: "Opus 5.6", resolvedModelId: "claude-opus-5-6", alias: true, efforts: ["medium", "high"] }] } };
   const store = state(payload);
   const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "medium")!;
   store.settleNativeSwitch(binding, request.id, "unknown");
@@ -320,13 +320,13 @@ it("retires an unknown Opus 5.6 Medium switch on the matching report two minutes
 
 it("offers a single explicit fresh attempt for a reported mismatch and retires it on confirmation", async () => {
   const payload = { ...headed, modelCatalog: { ...headed.modelCatalog,
-    options: [{ modelId: "opus", name: "Opus 5.6", alias: true, efforts: ["medium", "high"] }] } };
+    options: [{ modelId: "opus", name: "Opus 5.6", resolvedModelId: "claude-opus-5-6", alias: true, efforts: ["medium", "high"] }] } };
   const store = state(payload);
   const readSnapshot = () => store.getSnapshot(binding);
   const request = store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!, "medium")!;
   store.settleNativeSwitch(binding, request.id, "unknown");
   const observe = (effort: string, observedAt: number) => store.replaceCatalog(binding, {
-    ...payload, reportedActive: { ...headed.reportedActive, choiceId: "opus", effort, observedAt },
+    ...payload, reportedActive: { ...headed.reportedActive, modelId: "claude-opus-5-6", choiceId: "opus", effort, observedAt },
   });
   observe("high", 1500);
   observe("high", 2000);

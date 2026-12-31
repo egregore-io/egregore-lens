@@ -746,7 +746,7 @@
   height: 1rem;
   border-radius: var(--lens-radius-full);
   background: var(--lens-switch-knob);
-  transition: transform var(--lens-duration-fast) var(--lens-easing-standard),
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 

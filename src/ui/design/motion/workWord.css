@@ -1,0 +1,21 @@
+/* The word of a button that works for a moment (WorkWord.tsx). It is as wide as the longest of its words. */
+@layer lens-primitives {
+  .lens-work-word { position: relative; display: inline-grid; justify-items: center; }
+  .lens-work-word > :is(i, span) { grid-area: 1 / 1; }
+  .lens-work-word > i { height: 0; overflow: hidden; visibility: hidden; font-style: normal; }
+  .lens-work-word > i::before { content: attr(data-word); }
+  .lens-work-word > i[data-shown] { height: auto; visibility: visible; }
+  .lens-work-word[data-says] > span { opacity: 0; }
+  .lens-work-word > b {
+    position: absolute;
+    inset: auto 0 -3px;
+    height: 1.5px;
+    background: currentColor;
+    transform-origin: 0 0;
+    animation: lens-work-runs 460ms var(--lens-easing-standard);
+  }
+}
+@keyframes lens-work-runs { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .lens-work-word > b { animation: none; }
+}

@@ -877,7 +877,7 @@
   height: 14px;
   border-radius: 7px;
   background: var(--lv-sub);
-  transition: translate 0.16s var(--lv-go);
+  transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
 }
 .lv-sw[aria-checked="true"] i { background: var(--lv-read); }
 .lv-sw[aria-checked="true"] i::after { translate: 13px 0; background: var(--lv-pane); }

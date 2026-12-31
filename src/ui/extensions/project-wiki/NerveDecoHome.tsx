@@ -1,3 +1,4 @@
+import { NewsRings } from "@/ui/design/motion/Rings";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Plus, RefreshCw, Search, X } from "lucide-react";
@@ -823,9 +824,9 @@ export function NerveDecoHome({
                       onClick={() => onOpenSection(sec.id)}
                     >
                       <b>{sec.label}</b>
-                      {hasUnread ? (
-                        <span className="nerve-unread-dot is-on" title="Something new" aria-label="Something new" />
-                      ) : null}
+                      <NewsRings count={hasUnread ? 1 : 0}>
+                        {hasUnread ? <span className="nerve-unread-dot is-on" title="Something new" aria-label="Something new" /> : null}
+                      </NewsRings>
                       <em>{pages.length}</em>
                     </button>
                     <div className="nerve-poster-list">

@@ -1,8 +1,8 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import type { ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
-  Copy,
   FileJson2,
   RefreshCw,
 } from "lucide-react";
@@ -186,11 +186,7 @@ export function ContextExplorerHeader({
         onClick={() => onCopyText("report", report)}
         className="lens-explorer-header-btn"
       >
-        {copied === "report" ? (
-          <span className="lens-explorer-copy-ok">OK</span>
-        ) : (
-          <Copy className="lens-explorer-glyph-sm" />
-        )}
+        <CopySign copied={copied === "report"} className="lens-explorer-glyph-sm" />
       </IconButton>
     </div>
   );

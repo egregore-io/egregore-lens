@@ -1,3 +1,4 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { DEFAULT_APPEARANCE, exportAppearanceSettings, normalizeAppearanceSettings } from "@/lib/appearance";
@@ -50,7 +51,7 @@ export function MorePanel({ look }: { look: Look }) {
       <OtherLooks look={look} />
       <div className="lens-row-actions">
         <RowButton kind="quiet" data-settings-row="import-theme" onClick={() => { setWrong(null); setAsking("look"); }}>Bring in</RowButton>
-        <RowButton kind="quiet" data-settings-row="copy-theme" onClick={copy}>{copied ? "Copied" : "Copy mine"}</RowButton>
+        <RowButton kind="quiet" data-settings-row="copy-theme" onClick={copy}><CopyWord copied={copied} before="Copy mine" /></RowButton>
         <RowButton kind="quiet" data-settings-row="themes-folder" title="Put your own themes, colours, fonts and styles here" onClick={loader.openFolder}>My folder</RowButton>
         <RowButton kind="quiet" onClick={() => void loader.reload()}>Look again</RowButton>
       </div>

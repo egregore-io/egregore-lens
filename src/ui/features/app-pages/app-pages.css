@@ -1098,7 +1098,7 @@
     border-radius: var(--lens-radius-full);
     /* lens-style-allow: toggle thumb is white on both light/dark (intentional contrast element) */
     background: white;
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+    transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
     transform: translateX(var(--lens-space-1));
   }
 

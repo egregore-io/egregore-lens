@@ -1,5 +1,5 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useEffect, useState } from "react";
-import { Check, Copy } from "lucide-react";
 import { Button, Tooltip, TooltipProvider } from "@/ui/design/primitives";
 
 /**
@@ -49,11 +49,7 @@ export function CopyPathButton({
               );
             }}
           >
-            {copied === "copied" ? (
-              <Check aria-hidden="true" className="lens-projects-button-icon" />
-            ) : (
-              <Copy aria-hidden="true" className="lens-projects-button-icon" />
-            )}
+            <CopySign copied={copied === "copied"} className="lens-projects-button-icon" />
           </Button>
         </Tooltip>
         <span

@@ -80,6 +80,7 @@ export type NexusSnapshot = {
   /** The proved viewer's last in-memory view during a scoped transport outage. */
   gatewayOffline?: boolean;
   /** Presentation only. A supervisor event cannot authorize a Gateway read. */
+  localOwnerNotice?: string | null;
   localStarting?: boolean;
   /** True while the bundled daemon is starting on a fresh install for the first time. */
   localFirstStart?: boolean;
@@ -718,6 +719,7 @@ export class NexusStore {
     const authorityChanged =
       prev.status !== next.status ||
       prev.gatewayOffline !== next.gatewayOffline ||
+      prev.localOwnerNotice !== next.localOwnerNotice ||
       prev.localStarting !== next.localStarting ||
       prev.localFirstStart !== next.localFirstStart ||
       prev.localFailure !== next.localFailure ||
@@ -2164,6 +2166,8 @@ export class NexusStore {
         this.recordLocalNodeAddress(null, normalizedBoot);
         this.commit({ bootGateway: normalizedBoot });
       }
+      const localOwnerNotice = status.state === "healthy" ? status.ownerNotice ?? null : null;
+      if ((this.snapshot.localOwnerNotice ?? null) !== localOwnerNotice) this.commit({ localOwnerNotice });
       const nextDetails = formatSupervisorDetails(status) || null;
 
       if (status.state === "older_daemon") {

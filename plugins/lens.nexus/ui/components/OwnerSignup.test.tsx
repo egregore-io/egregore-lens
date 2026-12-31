@@ -195,7 +195,6 @@ function makeHarness(opts: {
           publicKeySpkiB64: "MFkw",
           enrollmentId: "denr_1",
           pairingCode: "K7QP-2MX2",
-          confirmationCode: "482 913",
           expiresAt: now + 300_000,
           publicUrl: policy.enabled ? policy.effectivePublicUrl ?? policy.publicUrl ?? policy.relayUrl : null,
           nodeSignature: "sig",

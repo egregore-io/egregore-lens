@@ -7,14 +7,14 @@ import { moving } from "./moving";
 export const LANDS = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const GOES = "cubic-bezier(0.2, 0, 0, 1)";
 
+/** Goes a little too far and settles. */
+export const WEIGHT = "cubic-bezier(0.3, 1.45, 0.5, 1)";
 /** Something that slides in from an edge, and out again. */
 export const COMES_MS = 240;
 export const GOES_MS = 180;
 
 const GROW = 260;
 const SHRINK = 170;
-const CONTENT_WAITS = 100;
-const CONTENT = 140;
 const GLIDE = 220;
 
 /** While an edge is dragged or the window changes its size nothing else moves: it simply stands where it belongs. */
@@ -35,24 +35,42 @@ function seenAt(source: Element | null | undefined): DOMRect | null {
 const toBox = (from: DOMRect, at: DOMRect) =>
   `translate(${from.left - at.left}px, ${from.top - at.top}px) scale(${from.width / at.width}, ${from.height / at.height})`;
 
-/** A window grows out of what was pressed. Its words come when it has nearly its size, so they are never squeezed. */
+/** So far around a window its shadow is seen, or something that reaches over its edge. */
+const SHADOW = 80;
+
+/** What stands on a plate that takes another size: seen from the first picture on, and never beyond the plate.
+ * `from` is where the plate was. Use the timing of the plate. */
+export function staysOnPlate(words: Element | null | undefined, from: DOMRect, timing: KeyframeAnimationOptions): void {
+  if (!words) return;
+  const at = words.getBoundingClientRect();
+  const cut = [from.top - at.top, at.right - from.right, at.bottom - from.bottom, from.left - at.left];
+  // It gets smaller: nothing has to wait for the plate, and what reaches over its edge is seen all the way.
+  if (cut.every((side) => side <= 1)) return;
+  const inset = (ends: boolean) => `inset(${cut.map((side) => `${side <= 1 ? -SHADOW : ends ? 0 : side}px`).join(" ")})`;
+  words.animate([{ clipPath: inset(false) }, { clipPath: inset(true) }], timing);
+}
+
+/** A window grows out of what was pressed. It is cut to the size it has on its way: its words stand there from the
+ * first picture on, as large as they stay, and nothing of the page is seen through it. */
 export function growsOutOf(element: HTMLElement | null, source: Element | null | undefined): void {
   if (!canMove(element)) return;
   const at = element.getBoundingClientRect();
   if (!at.width || !at.height) return;
   const from = seenAt(source);
   if (!from) {
-    element.animate([{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "none" }], { duration: 200, easing: LANDS });
+    moving(element.animate([{ translate: "0px 10px" }, { translate: "0px 0px" }], { duration: 200, easing: LANDS, composite: "add" }));
     return;
   }
-  moving(element.animate([
-    { transformOrigin: "0 0", transform: toBox(from, at), opacity: 0.3 },
-    { opacity: 1, offset: 0.3 },
-    { transformOrigin: "0 0", transform: "none", opacity: 1 },
-  ], { duration: GROW, easing: LANDS }));
-  for (const child of element.children) {
-    if (canMove(child)) child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: CONTENT, delay: CONTENT_WAITS, easing: GOES, fill: "backwards" });
-  }
+  const cut = [0, Math.max(0, at.width - from.width), Math.max(0, at.height - from.height), 0].map((side) => `${side}px`).join(" ");
+  const round = getComputedStyle(element).borderRadius || "0px";
+  const timing = { duration: GROW, easing: LANDS };
+  moving(element.animate([{ translate: `${from.left - at.left}px ${from.top - at.top}px` }, { translate: "0px 0px" }], { ...timing, composite: "add" }));
+  // Its corners stay round until it has nearly its size; only then its shadow comes.
+  element.animate([
+    { clipPath: `inset(${cut} round ${round})` },
+    { clipPath: `inset(0px 0px 0px 0px round ${round})`, offset: 0.92 },
+    { clipPath: `inset(${`-${SHADOW}px `.repeat(4)}round ${round})` },
+  ], timing);
 }
 
 /** Its empty plate, laid over the page where the element stands. It takes no press and holds nothing up. */

@@ -95,7 +95,6 @@ class EnrollmentQrPayload(WireModel):
     public_key_spki_b64: str = Field(alias="publicKeySpkiB64")
     enrollment_id: str = Field(alias="enrollmentId")
     pairing_code: str = Field(alias="pairingCode")
-    confirmation_code: str = Field(alias="confirmationCode")
     expires_at: int = Field(alias="expiresAt")
     public_url: str | None = Field(default=None, alias="publicUrl")
     node_signature: str = Field(alias="nodeSignature")

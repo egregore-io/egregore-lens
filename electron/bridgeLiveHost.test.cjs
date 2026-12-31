@@ -76,6 +76,41 @@ describe("bridgeLiveHost IPC request allowlist", () => {
     }
   });
 
+  it("binds queue changes to the subscribed desktop project and an exact revision", async () => {
+    const writes = [];
+    const host = createBridgeLiveHost({
+      nexusHome: "/tmp/fake-nexus-home",
+      load: () => ({ createBridgeLiveClient: ({ onEvent }) => ({
+        start: () => onEvent({ type: "status", status: { available: true, daemonBootId: "boot" } }),
+        stop() {},
+        async request(method, params, options) {
+          if (params.method === "whoami") return { project: "active" };
+          writes.push({ method, params, options });
+          return {};
+        },
+      }) }),
+    });
+    const ipc = createFakeIpcMain();
+    host.connect(ipc, () => {});
+    const event = { sender: { isDestroyed: () => false, send() {}, once() {} } };
+    ipc.send(SUBSCRIBE_CHANNEL, event);
+    const change = request => ipc.invoke(REQUEST_CHANNEL, event, {
+      method: "core.query", params: { method: "local.sessionQueue.mutate",
+        params: { project: "other", now: -1, request } },
+    });
+    const lane = { agentId: "a", expectedSessionId: "s", clientMutationId: "change" };
+    const cancel = { ...lane, action: "cancel", commandId: "cmd", expectedRevision: 1 };
+    assert.equal((await change({ ...cancel, expectedSessionId: "" })).ok, false);
+    assert.equal((await change({ ...cancel, node: "peer" })).ok, false);
+    assert.equal((await change({ ...lane, action: "reorder", commandIds: ["cmd"], expectedRevisions: [] })).ok, false);
+    assert.equal((await change(cancel)).ok, true);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].params.params.project, "active");
+    assert.ok(writes[0].params.params.now > 0);
+    assert.deepEqual(writes[0].params.params.request, cancel);
+    assert.deepEqual(writes[0].options, { command: true });
+  });
+
   it("allows exact allowlisted queries and inner live commands while refusing core.command, unlisted commands, and spoofing", async () => {
     const forwarded = [];
     const host = createBridgeLiveHost({
@@ -105,6 +140,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "session.history",
       "session.history.block",
       "local.sessionQueue.read",
+      "local.daemon.sendNowCapability",
       "questions.pending",
       "agent.acp.state",
       "agent.doctor",
@@ -128,6 +164,15 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       });
       assert.equal(res.ok, true, `expected core.query ${queryMethod} to be allowed`);
     }
+
+    const press = params => ipcMain.invoke(REQUEST_CHANNEL, event, {
+      method: "core.query", params: { method: "send_now", params },
+    });
+    const session = { agentId: "a_1", name: "worker", expectedSessionId: "s_1" };
+    assert.equal((await press({ name: "worker" })).ok, false);
+    assert.equal((await press({ ...session, node: "peer" })).ok, false);
+    assert.equal((await press(session)).ok, true);
+    assert.deepEqual(forwarded.at(-1).options, { command: true });
 
     const factsRes = await ipcMain.invoke(REQUEST_CHANNEL, event, {
       method: "session.facts",
@@ -254,7 +299,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
         method: "live.command", params: { callId: "old-route", method, params: {} },
       })).ok, false);
     }
-    assert.equal(forwarded.length, 60);
+    assert.equal(forwarded.length, 62);
     assert.equal((await ipcMain.invoke(REQUEST_CHANNEL, event, {
       method: "core.query", params: { method: "agents.roster", params: {} },
     })).ok, false);

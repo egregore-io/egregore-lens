@@ -1,0 +1,4 @@
+/* One ring that goes out from a dot, a mark or a button (Rings.tsx). */
+@layer lens-primitives {
+  .lens-ring { position: absolute; box-sizing: border-box; border: 1.5px solid; pointer-events: none; }
+}

@@ -649,7 +649,7 @@ button.nx-hp-ln:focus-visible {
   height: 1.125rem;
   border-radius: var(--lens-radius-full);
   background: var(--lens-harness-muted);
-  transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
 }
 
 .nx-hp-switch input:checked + .nx-hp-switch-track {

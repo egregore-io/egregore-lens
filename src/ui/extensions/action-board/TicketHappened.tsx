@@ -1,3 +1,4 @@
+import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { TicketRowsComing } from "./TicketComing";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -195,6 +196,7 @@ export function TicketHappenedList({ item, read, filter, goTo }: {
   if (read.loading) return <TicketRowsComing label="Loading updates" />;
   let day = "";
   return <div ref={list} className="ticket-happened" role="region" aria-label="Updates">
+    <StackMotion within={list} news="last" list={`${item.id} ${filter}`} stamp={rows.map(({ id }) => id).join("\n")} pieces={(within) => within.querySelectorAll(":scope > .ticket-happened-day")} />
     {read.errors.map(({ what, again }) => <p key={what} role="alert">Lens could not read {what}. <button type="button" onClick={again}>Try again</button></p>)}
     {all.length > rows.length || read.more ? <button type="button" className="ticket-quiet-action" disabled={read.paging} onClick={() => {
       read.more?.();

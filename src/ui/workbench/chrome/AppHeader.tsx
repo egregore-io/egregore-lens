@@ -1,3 +1,5 @@
+import { TabMotion } from "@/ui/design/motion/TabMotion";
+import { drawTabsAlong } from "@/ui/workbench/layout/edgeMoves";
 import { openNativeSessionBrief } from "@/stores/session/chatPanes/nativeSessionOwnership";
 import {
   useCallback,
@@ -974,6 +976,8 @@ function HeaderEditorTabs({
               />
             );
           })}
+          <TabMotion within={strip} along={drawTabsAlong} after=".lens-header-add-pane"
+            stamp={[...ownTabs.map((tab) => tab.id), sessionAvailable || sessionActive ? "@session" : "", dockedChat ? "@chat" : "", ...panes.map((pane) => pane.id)].join("\n")} />
         </div>
       </SurfaceTabStripMenu>
       {exclusive ? null : (

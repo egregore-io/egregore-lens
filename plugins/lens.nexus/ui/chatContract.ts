@@ -602,7 +602,8 @@ export function toChatMessage(
             ...bridgeTurnMeta,
             laneOwner: laneOwner ?? null,
             ...(row.projection ? { projection: row.projection } : {}),
-            ...(row.markdownSettled === true ? { markdownSettled: true } : {}),
+            // False says that it is being written now; without it nobody knows.
+            ...(row.markdownSettled === undefined ? {} : { markdownSettled: row.markdownSettled }),
             ...(row.bridgeTruncated === true && row.bridgeBlockId
               ? {
                   bridgeTruncated: true,
@@ -1435,7 +1436,9 @@ export function createNexusSessionModelProfile(options: {
       : change + " not sent. Reopen the picker to try again."
     : nativeRequest?.status === "rejected"
       ? nativeRequest.failureReason === "model_not_found"
-        ? "Model not found. Choose another model."
+        ? catalog?.backend === "headed"
+          ? "Model not found. Restart the agent to refresh its models or choose another."
+          : "Model not found. Choose another model."
         : change + " rejected by the agent."
       : nativeRequest?.status === "unknown"
         ? change + " unconfirmed."
@@ -1475,14 +1478,15 @@ export function createNexusSessionModelProfile(options: {
         choice.efforts?.some(level => reported.modelId === `${choice.id}-${level}`))
     : undefined;
   const headedMatch = catalog && catalogCurrent && catalog.backend === "headed"
-    ? resolveHeadedActiveChoice(catalog, configured?.id ?? activeId ?? null)
+    ? resolveHeadedActiveChoice(catalog, activeId ?? null)
     : null;
-  const currentLabel = reported
+  const runningLabel = catalog?.backend === "headed" && activeId ? claudeVersionLabel(activeId) : undefined;
+  const currentLabel = runningLabel ?? (reported
     ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
       ?? (agyResponseChoice ? agyResponseChoice.label : undefined)
       ?? headedMatch?.choice.label
       ?? julyModelLabel(boundCatalog, reported.modelId)
-    : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
+    : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId)));
   // Desired state carries the catalog revision but no runtime or adapter identity.
   const desiredCatalog = boundCatalog ?? receiptCatalog;
   const desiredLabel = desired && julyModelLabel(
@@ -1533,12 +1537,9 @@ export function createNexusSessionModelProfile(options: {
   const refresh = async () => {
     await options.refreshCatalog();
   };
-  const activeAliasVersion = headedMatch?.aliasMatch && activeId && headedMatch.choice.id !== activeId
-    ? { choiceId: headedMatch.choice.id, version: activeId }
-    : undefined;
   const liveModelGroups = catalogInvalid
     ? undefined
-    : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeAliasVersion);
+    : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeId);
   return {
     presentation: {
       label: nativeChoiceLabel ? `Changing to ${nativeChoiceLabel}` : desiredLabel ?? currentLabel ?? fallback,
@@ -1569,7 +1570,7 @@ export function createNexusSessionModelProfile(options: {
     ...(catalog && catalogCurrent && !catalogInvalid ? {
       modelOptions: sessionModelOptions({
         catalog,
-        modelId: configured?.id ?? activeId ?? null,
+        modelId: catalog.backend === "headed" ? activeId ?? null : configured?.id ?? activeId ?? null,
         observedEffort: headedMatch?.effort ?? undefined,
         busyReason: nativeBusy ? "Model options are read-only in Lens." : undefined,
         isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
@@ -1598,7 +1599,7 @@ export function createNexusSessionModelProfile(options: {
       const snapshot = await options.refreshCatalog();
       const groups = snapshot.catalogError === INVALID_SESSION_MODEL_CATALOG
         ? undefined
-        : snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeAliasVersion);
+        : snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeId);
       if (snapshot.catalogError && !groups?.length) throw new Error(snapshot.catalogError);
       return groups ?? [];
     },
@@ -1791,19 +1792,25 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   return null;
 }
 
+function claudeVersionLabel(id: string): string | undefined {
+  const match = /^claude-(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)(?:-\d{8})?$/.exec(id);
+  if (!match) return undefined;
+  const family = match[1]!;
+  return family.charAt(0).toUpperCase() + family.slice(1) + " " + match[2] + "." + match[3];
+}
+
 function snapshotModelGroups(
   snapshot: SessionModelSnapshot,
   configureNative: boolean,
   runtimeSnapshot: RuntimeSnapshotState | null | undefined,
-  activeAliasVersion?: { choiceId: string; version: string },
+  activeId?: string,
 ): ProviderGroup[] | undefined {
   const acpCatalog = configureNative ? snapshot.acpCatalog : null;
   const catalog = acpCatalog ?? snapshot.catalog;
   if (!catalog || !catalogRuntimeCurrent(catalog.runtimeId, runtimeSnapshot)) return undefined;
   if (acpCatalog) {
-    return acpCatalog.choices.map((choice) => {
-      const version = choice.resolvedModelId
-        ?? (activeAliasVersion?.choiceId === choice.id ? activeAliasVersion.version : undefined);
+    const groups: ProviderGroup[] = acpCatalog.choices.map((choice) => {
+      const version = choice.resolvedModelId;
       return {
         provider: choice.id,
         available: true,
@@ -1816,6 +1823,15 @@ function snapshotModelGroups(
         }],
       };
     });
+    if (activeId && acpCatalog.backend === "headed" && groups.length && !resolveHeadedActiveChoice(acpCatalog, activeId)) {
+      const label = claudeVersionLabel(activeId);
+      if (label) groups.unshift({
+        provider: activeId,
+        available: true,
+        models: [{ id: activeId, model: activeId, label: label + ", running now" }],
+      });
+    }
+    return groups;
   }
   return sessionModelGroups(snapshot.catalog);
 }

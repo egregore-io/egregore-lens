@@ -38,7 +38,7 @@ import { GrownPaneEdge, TAKES_THE_CENTRE } from "./GrownPaneEdge";
 import { SplitHandle } from "./SplitHandle";
 import { SharedBar } from "./SharedBar";
 import { SideMotion } from "./SideMotion";
-import { followEdge } from "./edgeMoves";
+import { followEdge, isDrawingHeld } from "./edgeMoves";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import { TileFrame } from "./TileFrame";
 import { useGrowsInPlace, useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
@@ -79,23 +79,26 @@ function usePublishRegionWidths(
     let rafId: number | null = null;
     let cachedGap: number | null = null;
     const write = () => {
+      // In the middle of a change React has taken its marks off for a moment; the plates stand there all the same.
+      const rail = railRef.current ?? rootRef.current?.querySelector<HTMLElement>(":scope > .lens-tiled-rail") ?? null;
+      const side = sideRef.current ?? rootRef.current?.querySelector<HTMLElement>(".lens-tiled-side:not([data-leaves])") ?? null;
       // plates: the header's edge slots must reach the CENTRE plate, so
       // publish the distance from the workbench edge to the inner edge of the
       // gap beside each rail (stage padding + plate + gap), not the plate's
       // own width. Without plates the two are the same number.
-      const rootRect = railRef.current?.parentElement?.getBoundingClientRect()
-        ?? sideRef.current?.closest(".lens-tiled-root")?.getBoundingClientRect()
+      const rootRect = rail?.parentElement?.getBoundingClientRect()
+        ?? side?.closest(".lens-tiled-root")?.getBoundingClientRect()
         ?? null;
       if (cachedGap === null && rootRect) {
-        cachedGap = plateGapPx(railRef.current ?? sideRef.current);
+        cachedGap = plateGapPx(rail ?? side);
       }
       const gap = cachedGap ?? 0;
       const railWidth =
-        showLeft && railRef.current
-          ? `${Math.round(railRef.current.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
+        showLeft && rail
+          ? `${Math.round(rail.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
           : "0px";
       // A pane growing in place carries its tab strip with it.
-      const sideExtent = sideRef.current?.querySelector("[data-in-place]") ?? sideRef.current;
+      const sideExtent = side?.querySelector("[data-in-place]") ?? side;
       const sideRight = rootRect?.right ?? 0;
       // Over the whole centre there is no gap left of it to reach across, and
       // an in-place compositor slide must not pull the tab strip right of the edge.
@@ -115,10 +118,10 @@ function usePublishRegionWidths(
       publishRegionWidths(
         railWidth,
         sideWidth,
-        rootRef.current ?? railRef.current ?? sideRef.current,
+        rootRef.current ?? rail ?? side,
         // Everything on the right side inherits it: told at each step of a drag, all of it would get new
         // styles each time. It is told once, when the edge is let go.
-        isPanelDragActive() ? null : sideRef.current,
+        isPanelDragActive() ? null : side,
       );
     };
     let forget = () => {};
@@ -132,6 +135,8 @@ function usePublishRegionWidths(
       if (rafId != null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
+        // The side is on its way: it would be measured where it is for a moment. It is asked again at the end.
+        if (isDrawingHeld()) return;
         forget();
         forget = onceRailStill(write);
       });
@@ -1037,7 +1042,8 @@ export function TiledLayout({
         }
         foot={showBottom && !phone ? "foot" : null}
         page={main.activeSurfaceId ?? null}
-        covered={(hasMaximized && !wholeScreenOwnerId) || narrow || phone}
+        covered={(hasMaximized && !wholeScreenOwnerId && !rightLarge) || narrow || phone}
+        large={rightLarge}
       />
       {!phone && <FloatingSurfaceLayer
         chrome={chrome}

@@ -215,7 +215,7 @@
   }
 
   /* One highlight for the whole rail. It is tied to the open row and glides
-     when another row opens. */
+     when another row opens (RailGlide.tsx). */
   .lens-ws-glide { display: none; }
   @supports (anchor-name: --rail-open-row) {
     .lens-ws-body[data-view="workspace"] { position: relative; isolation: isolate; }
@@ -236,11 +236,8 @@
       box-shadow: inset 0 0 0 1px var(--lens-ws-selected-ring);
       pointer-events: none;
     }
-    @media (prefers-reduced-motion: no-preference) {
-      .lens-ws-glide { transition: top 0.46s cubic-bezier(0.32, 0.72, 0, 1), height 0.46s cubic-bezier(0.32, 0.72, 0, 1); }
-    }
     /* While the rail folds, its plate is drawn with the moving edge. */
-    [data-plate-moves] .lens-ws-glide { visibility: hidden; transition: none; }
+    [data-plate-moves] .lens-ws-glide { visibility: hidden; }
   }
 
   /* Without anchors the open row carries the highlight itself, at rest. */

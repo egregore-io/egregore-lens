@@ -1,4 +1,5 @@
 /** The parts of the agent brief that list something: what happened, files, others, access, the session. */
+import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Archive, Blocks, BookOpen, CalendarDays, Compass, FileText, Globe, Image, LayoutGrid, Layers, Network, SquareTerminal, type LucideIcon } from "lucide-react";
 import { Identicon, LineFigure, type LineSheet } from "@/ui/design/primitives";
@@ -108,6 +109,7 @@ export function BriefEvents({ now, helpers, events, faceOf, onFile }: {
   const draw = useCallback((sheet: LineSheet) => drawTimeline(sheet, beats), [beats]);
   return (
     <div className="nx-brief-timeline" ref={list}>
+      <StackMotion within={list} news="first" stamp={events.map(({ id }) => id).join("\n")} pieces={(within) => within.querySelectorAll(":scope > .nx-brief-event:not([data-kind=\"now\"])")} />
       <span className="nx-brief-timeline-wave" aria-hidden="true">
         <LineFigure draw={draw} />
       </span>

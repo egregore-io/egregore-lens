@@ -109,6 +109,7 @@ import { MentionsContext } from "@/ui/features/mentions";
 import { ComposerDraft } from "./ComposerDraft";
 import { AuxiliaryChatBar, DurableQueueRows } from "./AuxiliaryChatBar";
 
+import { withChatQuotes, type ChatQuotePayload } from "../quotes/useChatQuotes";
 import { ChatContractProvider } from "../chatContractContext";
 import {
   buildChatContract,
@@ -506,6 +507,44 @@ describeDesigns("ComposerInput image attachments", (design) => {
         ],
       });
     });
+  });
+
+  it("sends a pasted picture once and keeps a later quoted reply text-only on a mixed paste", async () => {
+    const payload: ChatQuotePayload = { quoteOwner: "t", quotes: [], itemOwner: null, items: [] };
+    renderComposerWithContract(withChatQuotes(testContract(), () => payload, () => {}));
+    const field = screen.getByPlaceholderText("Message Lens…");
+    const image = new File(["picture"], "image.png", { type: "image/png" });
+    const paste = (text: string) => fireEvent.paste(field, {
+      clipboardData: {
+        types: text ? ["text/plain", "Files"] : ["Files"],
+        files: [image],
+        getData: (format: string) => format === "text/plain" ? text : "",
+      },
+    });
+    const send = async (value: string) => {
+      fireEvent.change(field, { target: { value } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+    };
+
+    expect(paste("")).toBe(false);
+    await screen.findByText("image.png");
+    await send("see picture");
+    expect(mockSendMessage.mock.calls[0][0].attachments).toHaveLength(1);
+    await send("another question");
+    expect(mockSendMessage.mock.calls[1][0].attachments).toBeUndefined();
+
+    payload.quotes = [{
+      id: "selection", rowId: "answer", text: "quoted answer", author: "worker",
+      authorKind: "agent", timestamp: null, messageId: null, where: null,
+    }];
+    // jsdom reports whether default paste was allowed, but does not insert the text.
+    expect(paste("follow up")).toBe(true);
+    await send("follow up");
+    const reply = mockSendMessage.mock.calls[2][0];
+    expect(reply.text).toContain("quoted answer");
+    expect(reply.text).toContain("follow up");
+    expect(reply.attachments).toBeUndefined();
+    expect(mockWriteImageAttachment).toHaveBeenCalledTimes(2); // original and thumbnail
   });
 
   it("attaches dropped images through the shared image path", async () => {

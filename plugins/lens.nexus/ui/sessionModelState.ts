@@ -639,13 +639,15 @@ export class NexusSessionModelState {
         catalog?.backend === "headed" && report && request.runtimeId === catalog.runtimeId &&
         report.observedAt > (request.reportBaseline ?? -Infinity)) {
       const active = resolveHeadedActiveChoice(catalog, report.modelId);
-      const model = report.choiceId ?? active?.choice.id ?? report.modelId;
+      const model = active?.choice.id ?? report.modelId;
       const effort = report.effort ?? (active && report.modelId === active.choice.id + "-" + active.effort
         ? active.effort : undefined);
       if (model === request.modelId && (!request.effort || request.effort === effort)) {
         const { nativeSwitch: _done, ...rest } = snapshot;
         snapshot = rest;
-      } else if (request.status === "unknown" && !request.nativeSendObserved && active &&
+      } else if (request.status === "unknown" && !request.nativeSendObserved &&
+          (active || catalog.choices.some(choice => choice.id === request.modelId && choice.resolvedModelId &&
+            choice.resolvedModelId !== report.modelId && report.choiceId === choice.id)) &&
           (model !== request.modelId || effort)) {
         // The first report read after a timeout may predate the pick. Only
         // a subsequent observation can reopen the picker for an explicit try.

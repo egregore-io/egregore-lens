@@ -54,13 +54,14 @@
     > em { flex: none; font-style: normal; font-size: 0.93em; font-variant-numeric: tabular-nums; opacity: 0.85; }
     > em[data-failed] { color: var(--chat-ask); opacity: 1; }
   }
+  .lens-chat-work-now { gap: 9px; }
   .lens-chat-work-words {
     min-inline-size: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 
-    &[data-live] { color: var(--lens-text-muted); animation: lens-chat-said 0.34s var(--chat-go); }
+    &[data-live] { color: var(--lens-text-muted); }
   }
   .lens-chat-chevron {
     flex: none;
@@ -470,12 +471,9 @@
     .lens-chat-step-tag, .lens-chat-step-folder, .lens-chat-tools-names { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .lens-chat-pulse, .lens-chat-work-words { animation: none !important; }
     .lens-chat-made { transition: none; }
   }
 }
-
-@keyframes lens-chat-said { from { opacity: 0; transform: translateY(5px); } }
 
 /* A question to the person stays a card until it is answered; then it is a line like the
    others, with its buttons in reach. Its own styles stand in no layer, so neither do these. */

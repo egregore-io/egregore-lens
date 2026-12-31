@@ -8,6 +8,7 @@
 // Composer until step 2 makes it contract-fed) arrives through slots from the
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
+import { BOX_MOVES } from "./composer/boxMoves";
 import { useRowsAfterGlide, useTranscriptOpening, useTranscriptReveal } from "./useTranscriptReveal";
 import {
   useCallback,
@@ -419,6 +420,8 @@ export function ChatPanel({
       const root = node.parentElement;
       if (root) {
         root.style.setProperty("--lens-copilot-bottom-occlusion", `${next}px`);
+        // The chat has a copy of its own, which React writes only for the next picture.
+        root.querySelector<HTMLElement>(".lens-copilot")?.style.setProperty("--lens-copilot-bottom-occlusion", `${next}px`);
       }
       recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
         from: previous,
@@ -457,6 +460,7 @@ export function ChatPanel({
     update();
     const observer = new ResizeObserver(onResize);
     observer.observe(node);
+    node.addEventListener(BOX_MOVES, update);
     const unsubDrag = subscribeLayoutResizeActive((active) => {
       if (!active && pendingAfterDrag) {
         pendingAfterDrag = false;
@@ -471,6 +475,7 @@ export function ChatPanel({
         window.cancelAnimationFrame(stateRafId);
       }
       observer.disconnect();
+      node.removeEventListener(BOX_MOVES, update);
       unsubDrag();
     };
   }, []);

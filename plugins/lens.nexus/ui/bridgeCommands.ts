@@ -900,6 +900,45 @@ export class BridgeCommandsClient {
     }
   }
 
+  async sendNowAvailable(): Promise<boolean> {
+    if (!this.isAvailable()) return false;
+    const result = await this.hub.request("core.query", {
+      method: "local.daemon.sendNowCapability", params: {},
+    });
+    return asRecord(result)?.available === true && this.isAvailable();
+  }
+
+  async sendQueuedNow(name: string, agentId: string, expectedSessionId: string): Promise<void> {
+    if (!this.isAvailable()) throw new Error("The local Nexus bridge is not connected");
+    const result = asRecord(await this.hub.request("core.query", {
+      method: "send_now", params: { name, agentId, expectedSessionId },
+    }));
+    if (result?.sessionId !== expectedSessionId || typeof result.sent !== "boolean") {
+      throw new Error("Nexus did not confirm Send now for this session");
+    }
+  }
+
+  async changeSessionQueue(request: {
+    agentId: string; expectedSessionId: string; clientMutationId: string;
+    action: "edit" | "cancel" | "redirect_now" | "reorder";
+    commandId?: string; expectedRevision?: number; text?: string;
+    commandIds?: string[]; expectedRevisions?: { commandId: string; revision: number }[];
+  }) {
+    if (!this.isAvailable()) throw new Error("The local Nexus bridge is not connected");
+    const result = asRecord(await this.hub.request("core.query", {
+      method: "local.sessionQueue.mutate", params: { request },
+    }));
+    const body = asRecord(result?.body);
+    if (!body || body.clientMutationId !== request.clientMutationId ||
+        body.commandId !== request.commandId) {
+      throw new Error("Nexus did not confirm this queue change");
+    }
+    if (result?.status !== 200) {
+      throw new Error(asNonEmptyString(body.error) || "Nexus refused this queue change");
+    }
+    return body;
+  }
+
   async readSessionQueue(input: BridgeSessionQueueReadInput): Promise<unknown> {
     if (!this.isAvailable()) {
       throw Object.assign(new Error("The local Nexus bridge is not connected"), {

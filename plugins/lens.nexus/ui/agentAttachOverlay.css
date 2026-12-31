@@ -843,7 +843,7 @@ button.nx-att-line:hover {
   border-radius: 50%;
   background: var(--lens-attach-muted);
   transition:
-    transform var(--lens-duration-fast) var(--lens-easing-standard),
+    transform var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 

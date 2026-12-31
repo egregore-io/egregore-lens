@@ -1,9 +1,10 @@
 // Script system identities on the existing Jobs rows and job page (scripts design).
 // The only control is Revoke or Restore of the whole script; every action shows
 // its `nexus admin scripts` counterpart.
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Hash, History, RotateCcw, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
+import { Hash, History, RotateCcw, ShieldCheck, ShieldOff, Terminal } from "lucide-react";
 import { Button, ModalDialog } from "@lens/plugin";
 import { KeyValueRow, Panel, StatusPill } from "./components/kit";
 import {
@@ -49,7 +50,7 @@ export function CliLine({ command }: { command: string }) {
   return <div className="nxj-cli">
     <code>{command}</code>
     <button type="button" className="nxj-cli-copy" aria-label="Copy command" title={note || "Copy command"} onClick={() => void copy()}>
-      <Copy size={14} aria-hidden="true" />
+      <CopySign copied={note === "Copied"} size={14} />
     </button>
     {note && <span className="nxj-cli-note" role="status">{note}</span>}
   </div>;

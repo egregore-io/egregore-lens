@@ -6,6 +6,7 @@
 // acceptance criteria and subtasks when present. The discussion follows it
 // in `ActionDetail`. A subtask is a ticket like any other: it opens in place
 // as the same card, and its own subtasks open in turn.
+import { BarFill } from "@/ui/design/motion/Rolls";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -451,7 +452,7 @@ export function TaskSubtasks({
           aria-valuemax={progress.total}
           aria-valuenow={progress.done}
         >
-          <span style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "0%" }} />
+          <BarFill percent={progress.total ? (progress.done / progress.total) * 100 : 0} />
         </span>
         <span className="lens-task-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
         {onAdd ? (

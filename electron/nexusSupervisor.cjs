@@ -947,6 +947,7 @@ function createNexusSupervisor(options = {}) {
       incompatibleStore,
       upgradeDeferred: serviceUpgradeDeferred,
       lastHealth,
+      ownerNotice: daemonBootId && lastHealth?.ipc?.daemonBootId === daemonBootId ? lastHealth.ipc.ownerNotice ?? null : null,
       logFilePath,
     };
   }
@@ -1258,8 +1259,31 @@ function createNexusSupervisor(options = {}) {
     return Boolean(ipc?.ok && bundledGatewayUrl && bundledBootId && ipc.daemonBootId === bundledBootId);
   }
 
+  // Local presentation only. Never let an old daemon's notice affect this boot.
+  async function readOwnerNotice(bootId) {
+    if (!bootId) return null;
+    try {
+      const raw = await fs.promises.readFile(path.join(nexusHome, "daemon-keyring-status.json"), "utf8");
+      const notice = JSON.parse(raw);
+      if (notice.daemonBootId !== bootId) return null;
+      // The advisory file selects fixed copy. Never display arbitrary file contents.
+      switch (notice.ownerNotice) {
+        case "locked": return "Unlock the login keyring to start agents — your saved agents and messages are safe.";
+        case "unlocked": return "The login keyring is unlocked. You can try starting agents again without restarting Nexus.";
+        case "relocked": return "The login keyring locked again. Unlock it to retry this action.";
+        case "file": return "Nexus stores your owner key in a file. Any program running as you can read it. To use the login keyring, unlock it before setting up a new Nexus home. This key stays in the file.";
+        default: return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+
   async function runHealthProbe() {
-    const ipc = await probeIpcFn(nexusHome, healthTimeoutMs);
+    const endpoint = await probeIpcFn(nexusHome, healthTimeoutMs);
+    const ipc = endpoint?.ok
+      ? { ...endpoint, ownerNotice: await readOwnerNotice(endpoint.daemonBootId) }
+      : endpoint;
     if (!ipc || !ipc.ok) {
       const result = {
         ok: false,
@@ -1438,6 +1462,7 @@ function createNexusSupervisor(options = {}) {
       const daemon = child;
       const gateway = gatewayChild;
       const prevBootId = daemonBootId;
+      const previousNotice = statusSnapshot().ownerNotice;
       const probe = await runHealthProbe();
       if (stopping || gen !== generation || child !== daemon || gateway !== gatewayChild) return statusSnapshot();
 
@@ -1464,6 +1489,7 @@ function createNexusSupervisor(options = {}) {
         busy = false;
         lastError = null;
         firstStart = false;
+        if (!wasUnhealthy && !bootChanged && previousNotice !== statusSnapshot().ownerNotice) setState(state);
         if (wasUnhealthy || bootChanged) {
           healthySinceMs = Date.now();
           setState("healthy", "lens.nexus.supervisor.recovered", {

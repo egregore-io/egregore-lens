@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { StackMotion } from "@/ui/design/motion/StackMotion";
+import { useRef, useState } from "react";
 import {
   Ban, Check, ChevronDown, ChevronUp, Circle, Clock3, Eye, List, MessageSquare,
   PackageCheck, Pause, ShieldCheck, TriangleAlert, type LucideIcon,
@@ -71,6 +72,7 @@ function ActivityList({ projectId, mode, fetcher, open }: {
   const feed = useProjectActivity(projectId, { overview: mode, limit: 50, fetcher });
   const [all, setAll] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
   const rows = all ? feed.items : feed.items.slice(0, 6);
   return <>
     {feed.error && <EmptyState className="oa-empty" role="status">{feed.error}
@@ -79,7 +81,8 @@ function ActivityList({ projectId, mode, fetcher, open }: {
     {!rows.length && !feed.error && (feed.loading
       ? <LoadingPlaceholder className="oa-empty" label="Loading activity…" />
       : <EmptyState className="oa-empty" role="status">{mode === "key" ? "No key changes yet" : "No activity yet"}</EmptyState>)}
-    {rows.length > 0 && <ul className="oa-list">
+    <StackMotion within={list} news="first" list={mode} stamp={rows.map(({ id }) => id).join("\n")} />
+    {rows.length > 0 && <ul ref={list} className="oa-list">
       {rows.map(entry => {
         const batch = entry.batch_id;
         const expandedRow = !!batch && expanded === batch;

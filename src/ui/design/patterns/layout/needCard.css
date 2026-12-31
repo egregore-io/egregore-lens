@@ -74,15 +74,15 @@
 
   .lens-need-result {
     display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 42px; margin-block-start: 13px; padding: 5px 6px 5px 13px;
-    border-radius: var(--lens-radius-xl); background: var(--lens-surface-selected); color: var(--lens-text-primary); animation: lens-need-show .18s ease-out;
+    border-radius: var(--lens-radius-xl); background: var(--lens-surface-selected); color: var(--lens-text-primary);
   }
-  .lens-need-result > svg { flex: none; width: 15px; height: 15px; color: var(--lens-good); }
+  .lens-need-result > svg { flex: none; width: 15px; height: 15px; color: var(--lens-good); animation: lens-need-ticks .26s var(--lens-easing-standard); }
   .lens-need-result[data-trouble] > svg { color: var(--lens-warning); }
   .lens-need-result > span { flex: 1 1 10rem; min-width: 0; }
   .lens-need-result small { display: block; color: var(--lens-text-muted); font-size: .84375rem; }
   .lens-need-result > .lens-button { flex: none; color: var(--lens-text-muted); font-weight: 400; }
   .lens-need-result > .lens-button:is(:hover, :focus-visible) { color: var(--lens-text-primary); background: var(--lens-bg-hover); }
-  @keyframes lens-need-show { from { opacity: 0; transform: translateY(4px); } }
+  @keyframes lens-need-ticks { from { clip-path: inset(-1px 100% -1px 0); } to { clip-path: inset(-1px); } }
 
   /* The line it is until it is opened. */
   .lens-need[data-open="false"] { padding-block: 13px; }
@@ -93,6 +93,6 @@
   .lens-need :is(button, a):focus-visible { outline: 1.5px solid var(--lens-accent); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) {
     .lens-need h3 > button > svg { transition: none; }
-    .lens-need-result { animation: none; }
+    .lens-need-result > svg { animation: none; }
   }
 }

@@ -1,7 +1,9 @@
 import { moving } from "@/ui/design/motion/moving";
+import { carryPictures, picturesIn, type Pictures } from "@/ui/design/motion/pictureMoves";
 import { Component, type RefObject } from "react";
 import { getRailShellState, onRailLeave, setRailMoving } from "@/stores/workbench/railShell";
 import { drawAlong, edgeMoved } from "@/ui/workbench/layout/edgeMoves";
+import { carryTabs, HEAD, headWays, sideStrip } from "@/ui/workbench/layout/headMoves";
 import { LaidOnce, partsOf, type Places } from "@/ui/design/motion/laidOnce";
 
 /** What the open rail and the strip both show: it travels from one place to the other. */
@@ -19,7 +21,7 @@ const ALONE = 80;
 /** Over a page the rail comes and goes in one piece. */
 const OVERLAY = { duration: 460, easing: "cubic-bezier(0.32, 0.72, 0, 1)" };
 type Props = { folded: boolean; rail: RefObject<HTMLElement | null> };
-type Before = { travels: Places; plates: Places; parts: Places; chosen: DOMRect | null; overlay: boolean };
+type Before = { pictures: Map<Element, Pictures>; travels: Places; plates: Places; parts: Places; chosen: DOMRect | null; overlay: boolean };
 
 const place = (element: Element) => element.getBoundingClientRect();
 const seen = (element: Element) => element.getClientRects().length > 0;
@@ -110,6 +112,7 @@ export class FoldMotion extends Component<Props> {
     const chosen = this.chosen ?? rail.querySelector(".lens-ws-glide");
     return {
       overlay, parts,
+      pictures: new Map(plates.flatMap((plate) => plate === own ? [] : [[plate, picturesIn(plate)] as const])),
       travels: new Map(travels.map((element) => [element, place(element)])),
       plates: new Map(plates.map((plate) => [plate, place(this.pictureOf.get(plate) ?? plate)])),
       chosen: chosen && seen(chosen) ? place(chosen) : null,
@@ -146,7 +149,10 @@ export class FoldMotion extends Component<Props> {
     const way = Math.abs(place(own).width - (before.plates.get(own)?.width ?? 0));
     this.longest = Math.max(this.longest, way);
     const timing = { duration: this.longest ? Math.max(ALONE, (EDGE * way) / this.longest) : 0, easing: EASING };
+    // The tabs of the side get the room they will have, or they would only follow when all is over.
+    edgeMoved("place");
     const stands: Places = new Map([...before.plates.keys(), ...before.parts.keys()].map((element) => [element, place(element)]));
+    const pictures = new Map([...before.pictures.keys()].map((plate) => [plate, picturesIn(plate)] as const));
     let edge: Animation | null = null;
     for (const [plate, from] of before.plates) {
       const to = stands.get(plate)!;
@@ -163,7 +169,16 @@ export class FoldMotion extends Component<Props> {
       const cut = Math.max(0, from.left - to.left);
       this.carry(plate, cut, far, timing);
       for (const held of plate.children) this.carry(held, -cut, 0, timing);
-      for (const [element, away] of ways) this.carry(element, away + far, 0, timing);
+      const drawn = carryPictures(this.laid, plate as HTMLElement, from, to, before.pictures.get(plate)!, pictures.get(plate)!,
+        [far ? from.left : to.left, to.left], timing);
+      for (const [element, away] of ways) {
+        if (drawn.some((picture) => picture.contains(element))) continue;
+        for (const [piece, by] of element.closest(HEAD) ? headWays(this.laid, element, before.parts, stands) : [[element, away] as const]) {
+          this.carry(piece, by + far, 0, timing);
+        }
+      }
+      const strip = plate.matches(SIDE) ? sideStrip(plate.ownerDocument) : null;
+      if (strip) carryTabs(this.laid, strip, from.left - to.left, timing);
     }
     const picture = this.pictureOf.get(own);
     if (picture) this.drawChosen(rail, picture, before.chosen, timing);

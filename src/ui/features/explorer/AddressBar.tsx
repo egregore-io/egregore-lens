@@ -1,4 +1,5 @@
-import { ArrowRight, Check, Copy, ExternalLink } from "lucide-react";
+import { CopySign } from "@/ui/design/motion/CopyWords";
+import { ArrowRight, ExternalLink } from "lucide-react";
 import {
   type FormEvent,
   type ReactNode,
@@ -141,7 +142,7 @@ export function AddressBar({
           type="button"
           variant="ghost"
         >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
+          <CopySign copied={copied} size={14} />
         </IconButton>
       ) : null}
       {onOpenDefault ? (

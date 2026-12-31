@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { Code2 } from "lucide-react";
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { MermaidFence } from "./MermaidFence";
 import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
@@ -217,7 +218,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
           onClick={() => void copyCode()}
           type="button"
         >
-          {copied ? "Copied" : "Copy"}
+          <CopyWord copied={copied} />
         </button>
       </div>
       {languageName === "mermaid"

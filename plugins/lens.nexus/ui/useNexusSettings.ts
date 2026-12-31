@@ -46,6 +46,8 @@ import {
   type NexusSettingsViewModel,
 } from "./nexusSettingsModel";
 import { useNexusSystemFact } from "./nexusSystemStore";
+import { isLocalGateway } from "./components/GatewaySettings";
+import { isRemoteLensClient } from "./accountSignIn";
 import type { NexusUi } from "./runtime";
 
 export type NexusSettingsNotice = Readonly<{
@@ -56,6 +58,7 @@ export type NexusSettingsNotice = Readonly<{
 export type NexusSettingsHookState = Readonly<{
   tab: NexusSettingsTabId;
   model: NexusSettingsViewModel;
+  ownerNotice?: string | null;
   writeAuthenticated: boolean;
   signInOpen: boolean;
   savingLimits: boolean;
@@ -602,6 +605,7 @@ export function useNexusSettings(
   );
 
   const state: NexusSettingsHookState = {
+    ownerNotice: !isRemoteLensClient() && isLocalGateway(currentGatewayUrl) ? snapshot.localOwnerNotice : null,
     tab,
     model,
     writeAuthenticated,

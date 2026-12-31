@@ -1,3 +1,5 @@
+import { cloneElement, type ComponentProps, type ReactElement } from "react";
+import { VersionSlides } from "./VersionSlides";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { saveComment } from "@/ui/features/comments/Discussion";
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -200,6 +202,14 @@ function servedToPaneFields(
   }
   return { status: "loading", url: null, partition: null };
 }
+
+const nothing = () => undefined;
+/** The page of a version that is only seen while the next one comes. */
+const onlySeen = (page: ReactElement) => cloneElement(page as ReactElement<ComponentProps<typeof MockupCanvas>>, {
+  picking: false, notes: [], draftAnchor: null, overlay: undefined, editBar: null, edit: null, pickAt: null,
+  onPageCount: nothing, onAnchor: nothing, onMissingNotes: undefined, onDraftMissing: undefined, onTextEditActive: undefined,
+  onGuest: undefined, onInspect: undefined, onEditPick: undefined, onPickAtDone: undefined,
+});
 
 export function MockupReviewHost(props: MockupReviewHostProps) {
   return <MockupReviewVisit key={props.path} {...props} />;
@@ -825,7 +835,11 @@ function MockupReviewVisit({
         mentions={mentionControl}
         mentionHint={REVIEW_MENTION_HINT}
         renderCanvas={(controls) =>
-          ready ? (
+          <VersionSlides id={ready?.url ?? null} at={shown.number} failed={served?.status === "error"} still={onlySeen} otherwise={
+            <p className="mockups-empty" role={served?.status === "error" ? "alert" : "status"}>
+              {served?.status === "error" ? served.message : "Opening mock-up…"}
+            </p>
+          }>{ready ? (
             <MockupCanvas
               key={ready.url}
               {...controls}
@@ -874,11 +888,7 @@ function MockupReviewVisit({
                 )
               }
             />
-          ) : (
-            <p className="mockups-empty" role={served?.status === "error" ? "alert" : "status"}>
-              {served?.status === "error" ? served.message : "Opening mock-up…"}
-            </p>
-          )
+          ) : null}</VersionSlides>
         }
         onCreateNote={async (anchor, body, files) => {
           if (editingVersionRef.current !== null && editingVersionRef.current !== shown.number) {

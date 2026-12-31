@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import {
   useCallback,
   useEffect,
@@ -541,7 +542,7 @@ function GuideSection({
                 Undo
               </RowButton>
               <RowButton kind="key" disabled={skill.saving} onClick={() => void commit()}>
-                {skill.saving ? "Saving…" : "Save"}
+                <WorkWord busy={skill.saving} failed={skill.saveError} words={["Save", "Saving…", "Saved"]} />
               </RowButton>
             </div>
           ) : null}

@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { followEdge, isDrawingHeld } from "./edgeMoves";
 import { SideMotion } from "./SideMotion";
+import { isMovementActive } from "@/ui/workbench/routing/panelDragSignals";
 
 type Move = { name: string; from: Keyframe; to: Keyframe; timing: KeyframeAnimationOptions; onfinish?: () => void; cancel: () => void; effect: { getTiming(): KeyframeAnimationOptions } };
 let moves: Move[] = [];
@@ -29,24 +30,33 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "animate");
 });
 
-type Shown = { side?: string | null; width?: number; foot?: boolean; page?: string; covered?: boolean };
-function Lens({ side = null, width = 300, foot = false, page = "chat", covered = false }: Shown) {
+type Shown = { side?: string | null; width?: number; foot?: boolean; page?: string; covered?: boolean; large?: boolean };
+function Lens({ side = null, width = 300, foot = false, page = "chat", covered = false, large = false }: Shown) {
   const root = useRef<HTMLDivElement>(null);
   const center = side ? 995 - width : 1000;
   return (
     <div ref={root}>
       <div className="lens-tiled-content">
         <div className="lens-tiled-content-row" data-height={foot ? 400 : 600}>
-          <div className="lens-tiled-main" data-width={center}><p className="text" data-left={(center - 400) / 2} data-width={400} data-top={foot ? 300 : 500} data-height={20}>Words</p></div>
-          {side ? <div className="lens-tiled-side" data-left={1000 - width} data-width={width}>{side}</div> : null}
+          <div className="lens-tiled-main" data-width={center}>
+            <div className="lens-surface-frame-row" data-width={center} data-height={40}>
+              <span className="tabs" data-width={200} data-height={40} /><span className="tools" data-left={center - 30} data-width={22} data-height={8} />
+            </div>
+            <p className="text" data-left={(center - 400) / 2} data-width={400} data-top={foot ? 300 : 500} data-height={20}>Words</p>
+          </div>
+          {side ? <div className="lens-tiled-side" data-left={1000 - width} data-width={width}>
+            <div className="pane" style={{ backgroundColor: side === "Brief" ? "red" : undefined }} data-in-place={large ? "large" : undefined} data-left={large ? 0 : 1000 - width} data-width={large ? 1000 : width}>
+              <p className="own" data-left={large ? 300 : 1010 - width} data-width={200} data-height={20}>{side}</p>
+            </div>
+          </div> : null}
         </div>
         {foot ? <div className="lens-tiled-dock" data-top={405} data-height={195}>Logs</div> : null}
       </div>
-      <SideMotion root={root} side={side} width={`${width}`} foot={foot ? "foot" : null} page={page} covered={covered} />
+      <SideMotion root={root} side={side} width={`${width}`} foot={foot ? "foot" : null} page={page} covered={covered} large={large} />
     </div>
   );
 }
-const move = (name: string) => moves.find((one) => one.name === name);
+const move = (name: string) => name === "piece" ? moves.findLast((one) => one.name === name) : moves.find((one) => one.name === name);
 async function change(from: Shown, to: Shown) {
   const view = render(<Lens {...from} />);
   await act(async () => view.rerender(<Lens {...to} />));
@@ -57,14 +67,13 @@ it("the side comes from the right edge with its gap, and the words glide", async
   await change({}, { side: "Files" });
   expect(move("lens-tiled-side")!.from.translate).toBe("305px 0px");
   expect(move("piece")!.from.translate).toBe("305px 0px");
-  // They stood 152.5 px further, but would be cut off beyond the new edge of the center.
-  expect(move("text")!.from.translate).toBe("147.5px 0px");
+  expect(move("text")!.from.translate).toBe("152.5px 0px");
 });
 
-it("nothing starts beyond the edge that would cut it off", async () => {
+it("nothing starts beyond where the center reached", async () => {
   await change({}, { side: "Files", width: 700 });
-  // The center shows 295 px now; the words, 400 wide, would have been cut on their way.
-  expect(move("text")).toBeUndefined();
+  // Until the side covers it, the center is seen up to its old edge: the words start where they stood.
+  expect(move("text")!.from.translate).toBe("352.5px 0px");
 });
 
 it("the bar draws where everything ends, not where it is on the way", async () => {
@@ -81,17 +90,62 @@ it("the bar draws where everything ends, not where it is on the way", async () =
 
 it("the closed side is shown until it has left", async () => {
   const { container } = await change({ side: "Files" }, {});
-  expect(screen.getByText("Files").inert).toBe(true);
+  expect(screen.getByText("Files").closest<HTMLElement>(".lens-tiled-side")!.inert).toBe(true);
   act(() => move("lens-tiled-side")!.onfinish!());
   expect(screen.queryByText("Files")).toBeNull();
   act(() => move("text")!.onfinish?.());
   expect(container.querySelectorAll("[aria-hidden]")).toHaveLength(0);
 });
 
-it("another width: the edge goes almost at once and the content fades over", async () => {
+it("the closed side is not covered by the ground that leaves with it", async () => {
+  const { container } = await change({ side: "Files" }, {});
+  const row = [...container.querySelector(".lens-tiled-content-row")!.children];
+  expect(row.findIndex((one) => one.matches("[aria-hidden]:not([class])"))).toBeLessThan(row.findIndex((one) => one.matches(".lens-tiled-side")));
+});
+
+it("another width: the new page stands there at once and goes with the edge", async () => {
   await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
-  expect(move("piece")).toMatchObject({ from: { translate: "-150px 0px" }, timing: { duration: 90 } });
-  expect(move("lens-tiled-side")).toMatchObject({ from: { opacity: 0 }, to: { opacity: 1 } });
+  for (const name of ["piece", "lens-tiled-side"]) {
+    expect(move(name)).toMatchObject({ from: { translate: "-150px 0px" }, timing: { duration: 180 } });
+  }
+  expect(screen.queryByText("Files")).toBeNull();
+  expect(moves.some(({ from, to }) => "opacity" in from || "opacity" in to)).toBe(false);
+});
+
+it("a narrower page reaches to the edge of the window with its own ground until it has arrived", async () => {
+  const { container } = await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
+  const more = [...container.querySelectorAll<HTMLElement>(".lens-tiled-content-row > [aria-hidden] div")].find((one) => one.style.background === "rgb(255, 0, 0)")!;
+  // The moving ground begins at the edge of the center, at 745; the page ends at 1000.
+  expect(more.style).toMatchObject({ left: "255px", width: "150px" });
+});
+
+it("the stage behind a moving side stands still", async () => {
+  await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
+  // The piece comes from the left, and what is drawn on it goes the other way by as much.
+  expect(moves.filter(({ name }) => name === "piece").map(({ from, to }) => [from.translate, to.translate])).toEqual(
+    expect.arrayContaining([["-150px 0px", "0px 0px"], ["150px 0px", "0px 0px"]]));
+});
+
+it("the tools of the center stay beside the edge, the tabs where they are", async () => {
+  await change({ side: "Files", width: 250 }, { side: "Brief", width: 400 });
+  expect(move("tools")).toMatchObject({ from: { translate: "150px 0px" }, timing: { duration: 180 } });
+  expect(move("tabs")).toBeUndefined();
+});
+
+it("a pane that takes the whole center: its edge goes there and its words set out from where they stood", async () => {
+  const { container } = await change({ side: "Files" }, { side: "Files", large: true });
+  const content = container.querySelector<HTMLElement>(".lens-tiled-content")!;
+  expect(move("piece")!.from.translate).toBe("700px 0px");
+  expect(move("own")!.from.translate).toBe("410px 0px");
+  // The center is seen until it is covered.
+  expect(content.dataset.sideMotion).toBe("growing");
+  await act(async () => move("piece")!.onfinish!());
+  expect(content.dataset.sideMotion).toBeUndefined();
+});
+
+it("the pane gives the center back: it is small at once and goes with its edge", async () => {
+  await change({ side: "Files", large: true }, { side: "Files" });
+  for (const name of ["piece", "lens-tiled-side"]) expect(move(name)!.from.translate).toBe("-700px 0px");
 });
 
 it("another tab of the same width does not move anything", async () => {
@@ -137,4 +191,16 @@ it("overtaken by another change before it began, it touches nothing that is stil
   expect(live.inert).not.toBe(true);
   expect(live.dataset.leaves).toBeUndefined();
   expect(isDrawingHeld()).toBe(false);
+});
+
+it("with reduced motion nothing moves, and what is heavy waits for the first picture", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  await change({}, { side: "Files" });
+  expect(moves).toEqual([]);
+  frames.shift()!(0);
+  expect(isMovementActive()).toBe(true);
+  frames.shift()!(16);
+  expect(isMovementActive()).toBe(false);
 });

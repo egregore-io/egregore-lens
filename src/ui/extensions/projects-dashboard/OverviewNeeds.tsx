@@ -149,7 +149,7 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
         leading={!phone && <MessageSquareWarning aria-hidden="true"/>}
         action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>
       {rows.length || requests.length ? (
-        <NeedDiscussions rows={rows}><NeedCards keys={[...requests, ...rows].map(({ key }) => key)} open={alone ? null : expanded}>
+        <NeedDiscussions rows={rows}><NeedCards keys={[...requests, ...rows].map(({ key }) => key)} answered={[...receipts.keys()]} open={alone ? null : expanded}>
           {requests.map(request => <li key={request.key}>
             <AgentRequestCard request={request} inProject now={needs.now} pressGuard={pressGuard} {...fold("request/" + request.key)} />
           </li>)}

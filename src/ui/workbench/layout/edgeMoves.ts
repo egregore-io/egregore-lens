@@ -9,6 +9,24 @@ export function followEdge(phase: Phase, run: () => void): () => void {
   return () => { followers[phase].delete(run); };
 }
 
+/** How much of a tab is still covered at its left and right end by one that glides aside. */
+export type TabCuts = Map<Element, () => readonly [left: number, right: number]>;
+let tabCuts: TabCuts | null = null;
+
+export const cutOf = (tab: Element) => tabCuts?.get(tab)?.() ?? [0, 0];
+
+/** While tabs glide, what is drawn around the open one goes along, and is no wider than what is seen of it. */
+export function drawTabsAlong(cuts: TabCuts): () => void {
+  tabCuts = cuts;
+  edgeMoved("draw");
+  const stop = drawAlong();
+  return () => {
+    stop();
+    if (tabCuts === cuts) tabCuts = null;
+    edgeMoved("draw");
+  };
+}
+
 /** For as long as an edge goes by itself, what is drawn goes along with it, picture by picture. */
 export function drawAlong(): () => void {
   const next = () => {

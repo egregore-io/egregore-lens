@@ -42,6 +42,7 @@ import {
   type WorkspaceSectionReporter,
   type WorkspaceSectionSearch,
 } from "@/plugin/workspaceSectionDoor";
+import { RailGlide } from "./RailGlide";
 import {
   useWorkspaceDock,
   WorkspaceDock,
@@ -733,7 +734,7 @@ export function WorkspaceRail({
                 return folded && section.id === "projects" && projects?.folded
                   ? <Fragment key={section.id}>{projects.folded(drawn)}</Fragment> : drawn;
               })}
-              <i className="lens-ws-glide" aria-hidden />
+              <RailGlide folded={!!folded} />
               {!folded && dock.availableSections.length > 0 && (
                 <button className="lens-ws-add lens-ws-add-section" onClick={startEdit}>
                   <Plus aria-hidden />

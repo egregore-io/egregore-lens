@@ -230,7 +230,7 @@ import {
   type AgentSkillEntry,
 } from "../composerCommands";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
-import { sendNowDisabledReason } from "../queueSendNow";
+import { sendNowDisabledReason, sendNowSupported } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { newestPhoneOutput, watchPhoneRailVisibility } from "../phoneRailUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
@@ -3262,11 +3262,13 @@ function makeLiveConversation(ui: NexusUi) {
       const projection = ui.queueProjection(target, sessionAuthority);
       return {
         ...projection,
-        messages: projection.messages.filter((message) => !ui.sessionOutgoing?.replacesQueueRow(
+        // A transport receipt can settle the outgoing bubble while the harness still waits.
+        messages: projection.messages.filter((message) => message.deliveryEvidence === "native_queued" ||
+          !ui.sessionOutgoing?.replacesQueueRow(
           sessionLaneKey, message.clientMessageId, message.state,
         )),
       };
-    }, [linkedSourceBlocked, mode, outgoingRevision, sessionAuthority, sessionLaneKey, streamSnapshot, target, ui]);
+    }, [bridgeLiveRev, linkedSourceBlocked, mode, outgoingRevision, sessionAuthority, sessionLaneKey, streamSnapshot, target, ui]);
     const retryConfiguredPrompt = useCallback(async () => {
       if (
         mode !== "session" ||
@@ -4713,13 +4715,23 @@ function makeLiveConversation(ui: NexusUi) {
       }
     }, [exactRuntimeStopped, sessionAuthority?.node, sessionAuthority?.sessionId, ui]);
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
+    const bridgeQueue = Boolean(mode === "session" && sessionAuthority && !viewAs &&
+      !linkedSourceBlocked && !sessionUnretained && !exactRuntimeStopped &&
+      sendNowSupported(harness) && ui.usesBridgeQueue?.(sessionAuthority));
+    const [capableLane, setCapableLane] = useState<string | null>(null);
+    useEffect(() => {
+      setCapableLane(null);
+      if (!bridgeQueue || !sessionAuthority) return;
+      return ui.watchBridgeQueue(target, sessionAuthority, ok => setCapableLane(ok ? sessionLaneKey : null));
+    }, [bridgeQueue, sessionAuthority, sessionLaneKey, snapshot.sourceEpoch, target, ui]);
     const queueSendNowBlocked = mode === "session"
       ? (sendNowDisabledReason({
-          connected: status?.connected === true && !snapshot.gatewayOffline,
+          connected: bridgeQueue || (status?.connected === true && !snapshot.gatewayOffline),
           bound: Boolean(sessionAuthority && queueSendNowGateway && laneMember),
           harness,
           queueAuthorityAvailable: streamSnapshot.queueAuthority.available,
-          daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
+          daemonAvailable: bridgeQueue ? capableLane === sessionLaneKey :
+            status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
         }) ??
         (exactRuntimeStopped
           ? "Agent runtime is stopped"
@@ -4876,9 +4888,15 @@ function makeLiveConversation(ui: NexusUi) {
     };
     const failedInput = providerInput();
     const answerAwaited = answerSince !== null;
+    const recordingDelayed = mode === "session" && !viewAs && !linkedSourceBlocked && !sessionUnretained &&
+      ui.sessionOutgoing?.hasRecordingDelay?.(sessionLaneKey, provedRows);
     const contract = useMemo(
       () => {
         const landings = new Map<string, string>();
+        // While the lane has one recording notice, omit duplicate per-turn markers.
+        const chatRows = recordingDelayed
+          ? provedRows.map(row => row.bridgeUnsaved ? { ...row, bridgeUnsaved: false } : row)
+          : provedRows;
         const built = buildNexusChatContract({
           landings,
           chatPlane: ui.ctx.chatPlane!,
@@ -4890,7 +4908,7 @@ function makeLiveConversation(ui: NexusUi) {
             mode === "session" && !linkedSourceBlocked && !sessionUnretained && !viewAs
               ? ui.sessionOutgoing?.project(
                 sessionLaneKey,
-                provedRows,
+                chatRows,
                 operator,
                 streamSnapshot.resolvedInterruptedReplacements,
                 queueProjection?.messages.length
@@ -4900,8 +4918,8 @@ function makeLiveConversation(ui: NexusUi) {
                         .filter((id): id is string => Boolean(id)),
                     )
                   : undefined,
-              ) ?? provedRows
-              : provedRows,
+              ) ?? chatRows
+              : chatRows,
             ui.askedAgain?.get(sessionLaneKey),
           )),
           ...(outgoingScope ? {
@@ -5526,6 +5544,7 @@ function makeLiveConversation(ui: NexusUi) {
         claudeSession,
         turnRunning,
         answerAwaited,
+        recordingDelayed,
         streamSnapshot.resolvedInterruptedReplacements,
         contractIdentity,
         target,
@@ -6373,9 +6392,9 @@ function makeLiveConversation(ui: NexusUi) {
         errorDetail: recordingWarningErrorDetail(formatted),
         priority: 10,
       });
-    } else if (mode === "session" && bridgeHistoryState?.sourceNotice && !recordingSilenced) {
-      const noticeText = bridgeHistoryState.sourceNotice;
-      const noticeKey = bridgeHistoryState.sourceNoticeKey ?? noticeText;
+    } else if (mode === "session" && !recordingSilenced && (bridgeHistoryState?.sourceNotice || recordingDelayed)) {
+      const noticeText = bridgeHistoryState?.sourceNotice || "Not saved to history yet";
+      const noticeKey = bridgeHistoryState?.sourceNoticeKey ?? noticeText;
       bannerCandidates.push({
         id: "history-source-notice",
         kind: "recording-warning",

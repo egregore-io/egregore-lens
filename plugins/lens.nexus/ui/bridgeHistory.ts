@@ -808,7 +808,7 @@ function buildSavedTurnsWatermark(
   };
 }
 
-const SLOW_HISTORY = "The history is loading slowly, trying again.";
+const SLOW_HISTORY = "Nexus has not returned the saved messages yet. Trying again.";
 
 function isReadTimeout(error: unknown): boolean {
   return asRecord(error)?.kind === "timeout" ||
@@ -823,9 +823,9 @@ function cancelRetry(retry: ReadRetry, reset = true): void {
   if (reset) retry.attempts = 0;
 }
 
-function scheduleRetry(retry: ReadRetry, read: () => void): void {
+function scheduleRetry(retry: ReadRetry, read: () => void, initialDelay = 1000): void {
   cancelRetry(retry, false);
-  const delay = Math.min(30_000, 1000 * 2 ** Math.min(5, retry.attempts++));
+  const delay = Math.min(30_000, initialDelay * 2 ** Math.min(5, retry.attempts++));
   retry.timer = setTimeout(() => {
     retry.timer = undefined;
     read();
@@ -833,6 +833,8 @@ function scheduleRetry(retry: ReadRetry, read: () => void): void {
 }
 
 type OpenHistorySession = {
+  inputIds: Set<string>;
+  messageIds: Set<string>;
   agentId: string;
   sessionId: string;
   refCount: number;
@@ -1051,7 +1053,7 @@ export class BridgeHistoryController {
   private lastSubscribeWalErrors: ParsedWalError[] = [];
   private nextGeneration = 1;
   private readonly rejectedSessions = new Set<string>();
-  private readonly pactRejectedListeners = new Set<(agentId: string, sessionId: string) => void>();
+
   private readonly sessions = new Map<string, OpenHistorySession>();
 
   constructor(private readonly hub: BridgeLiveHub) {}
@@ -1096,13 +1098,6 @@ export class BridgeHistoryController {
     return Boolean(session?.pactSourceUnavailable || this.rejectedSessions.has(key));
   }
 
-  onPactRejected(listener: (agentId: string, sessionId: string) => void): () => void {
-    this.pactRejectedListeners.add(listener);
-    return () => {
-      this.pactRejectedListeners.delete(listener);
-    };
-  }
-
   private markNonPactSession(
     session: OpenHistorySession,
     bootId: string,
@@ -1140,13 +1135,6 @@ export class BridgeHistoryController {
     session.cachedSavedNamesKey = "";
     session.cachedSavedRows = [];
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
-    for (const listener of [...this.pactRejectedListeners]) {
-      try {
-        listener(session.agentId, session.sessionId);
-      } catch {
-        // Listener errors must never break non-PACT session rejection.
-      }
-    }
   }
 
   private updateHeadSourceNotice(
@@ -1212,6 +1200,8 @@ export class BridgeHistoryController {
       session = {
         agentId: cleanAgent,
         sessionId: cleanSession,
+        inputIds: new Set(),
+        messageIds: new Set(),
         refCount: 0,
         generation: this.nextGeneration++,
         bootId: this.hub.daemonBootId() ?? "",
@@ -1342,7 +1332,7 @@ export class BridgeHistoryController {
     const session = this.sessions.get(key);
     if (!session || session.loadingOlder) return;
     // Only explicit retries or our bounded timeout wake can reissue a failed read.
-    if (session.olderError && !options?.retry) return;
+    if ((session.olderError || session.olderRetry.timer !== undefined) && !options?.retry) return;
     const retryingBoundary = Boolean(options?.retry && session.boundaryRetryCursor);
     const capturedCursor = retryingBoundary
       ? session.boundaryRetryCursor
@@ -1507,8 +1497,8 @@ export class BridgeHistoryController {
       }
       current.loadingOlder = false;
       if (this.isActive()) {
-        if (isReadTimeout(error)) {
-          current.olderError = SLOW_HISTORY;
+        if (isReadTimeout(error) || (!current.olderRetry.attempts && !isRecordingSegmentUnavailableError(error))) {
+          current.olderError = current.olderRetry.attempts ? SLOW_HISTORY : null;
           this.retryOlderAfterTimeout(current, capturedCursor);
         } else if (isRecordingSegmentUnavailableError(error)) {
           current.olderError = formatRecordingSegmentUnavailableError(error);
@@ -1574,6 +1564,28 @@ export class BridgeHistoryController {
     return true;
   }
 
+  // A queued receipt may arrive before or after its input. Keep identities
+  // only for this open lane, including inputs paged out of the visible window.
+  inputIds(agentId: string, sessionId: string): Pick<OpenHistorySession, "inputIds" | "messageIds"> | undefined {
+    const session = this.sessions.get(historyKey(agentId, sessionId));
+    return session && !session.pactSourceUnavailable ? session : undefined;
+  }
+
+  private rememberInput(ids: Set<string>, id?: string | null): void {
+    if (!id) return;
+    ids.add(id);
+    if (ids.size > 1024) ids.delete(ids.values().next().value!);
+  }
+
+  private rememberSnapshotInputs(session: OpenHistorySession): void {
+    for (const row of this.hub.liveRowsForOpenSession(session.agentId, session.sessionId)) {
+      if (row.mine && !row.bridgeHelperId) {
+        this.rememberInput(session.inputIds, row.clientMessageId);
+        this.rememberInput(session.messageIds, row.messageId);
+      }
+    }
+  }
+
   private syncHistoryTurnsIntoTable(
     session: OpenHistorySession,
     turnsNewestFirst: readonly BridgeHistoryTurn[],
@@ -1581,6 +1593,11 @@ export class BridgeHistoryController {
   ): void {
     for (let i = turnsNewestFirst.length - 1; i >= 0; i -= 1) {
       const turn = turnsNewestFirst[i]!;
+      if (!turn.dropped) for (const message of turn.messages) {
+        if (message.role !== "user" || !message.blocks.some(block => !block.helperId)) continue;
+        this.rememberInput(session.inputIds, message.clientMessageId);
+        this.rememberInput(session.messageIds, message.id);
+      }
       const alreadyInTable = this.hub.hasTableTurn(session.agentId, session.sessionId, turn.turnId);
       if (shouldUseTurnTableForHistoryTurn(turn, alreadyInTable)) {
         this.hub.addHistoryTurn(session.agentId, session.sessionId, turn, options);
@@ -1719,7 +1736,7 @@ export class BridgeHistoryController {
 
   /**
    * Already-validated PACT rows preserved across a mid-chat non-PACT rejection
-   * so an open chat can retain visible rows while switching to Gateway history.
+   * so an open chat can retain visible rows until the local recording is available again.
    */
   retainedPactRowsForSession(
     agentId: string | null | undefined,
@@ -1779,7 +1796,7 @@ export class BridgeHistoryController {
     if (session.turns.length === 0 && session.status !== "ready") {
       session.status = "loading";
     }
-    session.error = session.headRetry.attempts ? SLOW_HISTORY : null;
+    session.error = session.headRetry.attempts > 1 ? SLOW_HISTORY : null;
     session.inFlightTurnRecordedId = options.turnRecordedId ?? null;
     this.hub.notifySessionExternal(session.agentId, session.sessionId);
 
@@ -1910,6 +1927,7 @@ export class BridgeHistoryController {
         currentAfterHops.recordingSource = parsed.recordingSource;
         currentAfterHops.recordingSourceVersion = parsed.recordingSourceVersion;
         currentAfterHops.recordingSegmentId = parsed.recordingSegmentId;
+        const firstRead = !currentAfterHops.pactConfirmedOnce;
         currentAfterHops.pactConfirmedOnce = true;
         currentAfterHops.pactSourceUnavailable = false;
         currentAfterHops.preservedPactTurns = [];
@@ -1979,6 +1997,7 @@ export class BridgeHistoryController {
           }
         }
 
+        if (firstRead || bootChanged || parsed.openTurn?.frames.length) this.rememberSnapshotInputs(current);
         // Sync saved PACT turns into the additive BridgeTurnTable and prune ONLY turns
         // confirmed complete and non-dropped by ID (never by clock/time).
         this.syncHistoryTurnsIntoTable(current, current.turns, { evict: true });
@@ -2032,11 +2051,12 @@ export class BridgeHistoryController {
         }
         const detail = error instanceof Error && error.message ? error.message : String(error);
         current.status = current.turns.length > 0 ? "ready" : "error";
-        if (isReadTimeout(error)) {
-          current.error = SLOW_HISTORY;
+        if (isReadTimeout(error) || current.headRetry.attempts === 0) {
+          if (!current.turns.length) current.status = "loading";
+          current.error = current.headRetry.attempts ? SLOW_HISTORY : null;
           scheduleRetry(current.headRetry, () => {
             void this.loadFirstPage(current, { preserveOlderPages: true });
-          });
+          }, isReadTimeout(error) ? 1000 : 350);
         } else {
           cancelRetry(current.headRetry);
           current.error = `Could not read chat history (${detail}).`;
@@ -2108,7 +2128,7 @@ export class BridgeHistoryController {
           const resumeOlder = session.olderRetry.attempts > 0;
           cancelRetry(session.olderRetry);
           void this.loadFirstPage(session, { preserveOlderPages: true }).then(() => {
-            if (resumeOlder && session.olderError === SLOW_HISTORY &&
+            if (resumeOlder && (!session.olderError || session.olderError === SLOW_HISTORY) &&
                 this.sessions.get(historyKey(session.agentId, session.sessionId)) === session &&
                 !session.olderRetry.attempts) {
               void this.retryEarlier(session.agentId, session.sessionId);
@@ -2129,6 +2149,7 @@ export class BridgeHistoryController {
 
     if (event.type === "event" && event.event === "live.snapshot") {
       for (const session of this.sessions.values()) {
+        this.rememberSnapshotInputs(session);
         this.updateReplayCoverage(session);
       }
       return;
@@ -2180,6 +2201,10 @@ export class BridgeHistoryController {
         ) {
           this.reloadAfterBootChange(session, frameBootId);
           continue;
+        }
+        if (parsedPiece?.pieceKind === "user_input" && !parsedPiece.helperId) {
+          this.rememberInput(session.inputIds, parsedPiece.clientMessageId);
+          this.rememberInput(session.messageIds, parsedPiece.messageId);
         }
         if (isTurnRecorded) {
           // Negative/incomplete receipts (e.g. recorder drop notices) change nothing on screen.

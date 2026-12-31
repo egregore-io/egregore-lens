@@ -614,9 +614,9 @@
     background: oklch(from var(--lens-text-muted) 0.62 0.012 h);
     box-shadow: 0 0 0 1.5px oklch(from var(--lens-text-muted) 1 0 h / 0.66);
     opacity: 0.75;
-    transition: width 0.15s, opacity 0.15s;
+    transition: scale var(--lens-duration-fast) var(--lens-easing-standard), opacity var(--lens-duration-fast) var(--lens-easing-standard);
   }
-  &:hover::after { width: 4.625rem; opacity: 1; }
+  &:hover::after { scale: 1.6 1; opacity: 1; }
 }
 .browser-pane:not([data-bar="away"]) .browser-lip { visibility: hidden; }
 

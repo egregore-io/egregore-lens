@@ -7,6 +7,8 @@
  * `chatHeaderCardCommands`.
  */
 
+import { Rings } from "@/ui/design/motion/Rings";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -477,8 +479,8 @@ export function ChatHeaderCard({
                     className="nx-header-card-status"
                     data-tone={agent.status.tone}
                   >
-                    <i className="nx-header-card-status-dot" aria-hidden="true" />
-                    {statusLine}
+                    <i className="nx-header-card-status-dot" aria-hidden="true"><Rings when={agent.status.tone} of={agent.name} /></i>
+                    <Swaps name={agent.status.tone} way="flies">{statusLine}</Swaps>
                   </span>
                 </div>
                 <div className="nx-header-card-actions">

@@ -4901,7 +4901,7 @@ button.nx-project-link-main:focus-visible {
   height: 12px;
   border-radius: var(--lens-radius-full, 999px);
   background: var(--lens-text-secondary);
-  transition: transform 0.15s ease, background 0.15s ease;
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight), background 0.15s ease;
 }
 
 .nx-switch[data-on="true"] {
@@ -5144,7 +5144,7 @@ button.nx-project-link-main:focus-visible {
   background: currentColor;
   border-radius: var(--lens-radius-full);
   transition:
-    transform 0.14s,
+    transform var(--lens-duration-settle) var(--lens-easing-weight),
     background 0.14s;
 }
 

@@ -1,3 +1,4 @@
+import { FromLine } from "@/ui/design/motion/FromLine";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Bell, ChevronRight, CornerLeftUp, FileText, Lightbulb, Link2, ListTodo, MoreHorizontal, Pencil, SquareArrowOutUpRight, SquareKanban, Trash2, Archive, ChartNoAxesColumn, SearchCheck } from "lucide-react";
@@ -252,31 +253,31 @@ export function TicketHalves(props: TicketHalvesProps) {
       onField={() => setView({ id: item.id, side: "details" })} />,
     Notes: <>
       {props.notes}
-      {refused?.id === item.id ? <TicketStrip tone="stop" role="alert">Not saved: {refused.text}</TicketStrip> : null}
+      <FromLine key={`refused ${item.id}`}>{refused?.id === item.id ? <TicketStrip tone="stop" role="alert">Not saved: {refused.text}</TicketStrip> : null}</FromLine>
       {ask === "owner" ? <AskLine label="Owner" ask="Whose is it?" button="Give it" onCancel={() => setAsking(null)}
         onSay={async (name) => { owner.assign?.(name); setAsking(null); }} /> : null}
       {ask === "archive" ? <AskLine label="Archive" ask="Why? For example, the same as another one" button="Archive" busy={props.archive.busy} error={props.archive.error}
         onCancel={() => setAsking(null)} onSay={async (reason) => { if (await props.archive.run(reason)) setAsking(null); }} /> : null}
-      {ask === "delete" ? <TicketStrip tone="stop" actions={<>
+      <FromLine key={`delete ${item.id}`}>{ask === "delete" ? <TicketStrip tone="stop" actions={<>
         <Button size="sm" variant="destructive" autoFocus onClick={() => { setAsking(null); props.onDelete?.(); }}>Delete</Button>
         <Button size="sm" variant="ghost" onClick={() => setAsking(null)}>Cancel</Button>
-      </>}>{inWords(item.egregoreProjectId, "Delete this ticket? This cannot be undone.")}</TicketStrip> : null}
-      {report && (report.busy || report.failed || report.result) ? <TicketStrip>
+      </>}>{inWords(item.egregoreProjectId, "Delete this ticket? This cannot be undone.")}</TicketStrip> : null}</FromLine>
+      <FromLine key={`report ${item.id}`}>{report && (report.busy || report.failed || report.result) ? <TicketStrip>
         {report.busy ? "Lens writes the report…" : report.failed ? "Lens could not write the report." : <ReportSaved {...report.result!} />}
-      </TicketStrip> : null}
-      {item.archivedAt ? <TicketStrip face={item.archivedBy ? <TicketFace id={item.archivedBy} name={person(item.archivedBy)} projectId={project} /> : undefined}
+      </TicketStrip> : null}</FromLine>
+      <FromLine key={`archived ${item.id}`}>{item.archivedAt ? <TicketStrip face={item.archivedBy ? <TicketFace id={item.archivedBy} name={person(item.archivedBy)} projectId={project} /> : undefined}
         actions={<Button size="sm" variant="ghost" disabled={props.archive.busy} onClick={props.archive.restore}>{props.archive.busy ? "Restoring…" : "Restore"}</Button>}>
         <b>Archived{item.archivedBy ? ` by ${person(item.archivedBy)}` : ""}{item.archiveReason ? ":" : ""}</b> {item.archiveReason}
         {item.canonicalItemRef ? <> <ReferenceText text={item.canonicalItemRef} projectId={project} /></> : null}
         {props.archive.error && ask !== "archive" ? ` ${props.archive.error}` : ""}
-      </TicketStrip> : null}
-      {waits ? <button type="button" className="ticket-strip" data-tone="stop" disabled={!waitsFor} {...(waitsFor ? open(waitsFor) : {})}>
+      </TicketStrip> : null}</FromLine>
+      <FromLine key={`waits ${item.id}`}>{waits ? <button type="button" className="ticket-strip" data-tone="stop" disabled={!waitsFor} {...(waitsFor ? open(waitsFor) : {})}>
         <StatusRing status="blocked" /><span><b>Waits for {waits}{waitsFor || waitingWord ? ":" : ""}</b> {waitingWord || (waitsFor ? actionDisplayTitle(waitsFor) : "")}</span><ChevronRight aria-hidden="true" />
-      </button> : waitingWord && live ? <TicketStrip tone="stop" face={<StatusRing status="blocked" />}><b>Waits for</b> {waitingWord}</TicketStrip> : null}
-      {back && live ? <button type="button" className="ticket-strip" data-tone="stop" onClick={goToReview}>
+      </button> : waitingWord && live ? <TicketStrip tone="stop" face={<StatusRing status="blocked" />}><b>Waits for</b> {waitingWord}</TicketStrip> : null}</FromLine>
+      <FromLine key={`back ${item.id}`}>{back && live ? <button type="button" className="ticket-strip" data-tone="stop" onClick={goToReview}>
         <span className="ticket-face"><TaskOwnerMark id={back.who} /></span>
         <span data-cut="" data-coming={!back.text && happened.loading ? "" : undefined}><b>{person(back.who) || "A review"} sent it back{back.text ? ":" : ""}</b> {back.text.split("\n")[0]}</span><ChevronRight aria-hidden="true" />
-      </button> : null}
+      </button> : null}</FromLine>
     </>,
     About: <>
       {editing ? <TaskTextField label="Description" placeholder="Say what it is about" value={edit.draft.description}
@@ -425,12 +426,12 @@ function Standing(props: TicketHalvesProps & {
       {due && !Number.isNaN(due.getTime()) ? word(`Due ${due.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}`, onField) : null}
       <TicketStart item={item} lifecycle={lifecycle} onRefused={setRefused} />
     </div>
-    {lifecycle?.other ? <TicketStrip actions={<>
+    <FromLine>{lifecycle?.other ? <TicketStrip actions={<>
       <Button size="sm" variant="ghost" onClick={lifecycle.other.switchTo}>Pause {lifecycle.other.ref} and start this</Button>
       <Button size="sm" variant="ghost" onClick={lifecycle.other.leave}>Leave it</Button>
-    </>}>{lifecycle.agentName} is working on {lifecycle.other.ref} now.</TicketStrip> : null}
-    {refused && refused === lifecycle?.blocked ? <TicketStrip>{refused}</TicketStrip> : null}
-    {lifecycle?.error ? <TicketStrip tone="stop" role="alert">{lifecycle.error}</TicketStrip> : null}
+    </>}>{lifecycle.agentName} is working on {lifecycle.other.ref} now.</TicketStrip> : null}</FromLine>
+    <FromLine>{refused && refused === lifecycle?.blocked ? <TicketStrip>{refused}</TicketStrip> : null}</FromLine>
+    <FromLine>{lifecycle?.error ? <TicketStrip tone="stop" role="alert">{lifecycle.error}</TicketStrip> : null}</FromLine>
   </>;
 }
 

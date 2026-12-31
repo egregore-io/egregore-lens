@@ -6,6 +6,8 @@ import { moving } from "./moving";
 export type Places = Map<Element, DOMRect>;
 export type Axis = "x" | "y";
 
+/** What comes nearer than this to both ends of the page is the ground of the page and not a thing on it. */
+const EDGE = 12;
 /** Enough to find what stands where on any page, without reading a long one to its end. */
 const MOST = 900;
 
@@ -33,14 +35,27 @@ export function partsOf(plate: Element, into: Places = new Map()): Places {
   return into;
 }
 
+/** A colour that is not seen. */
+export const CLEAR = /^(transparent|rgba\(0, 0, 0, 0\)|)$/;
+/** It has an edge or a ground of its own, or a mark beside its words: what stands in it may not leave it behind. */
+function isDrawn(element: Element): boolean {
+  const look = getComputedStyle(element);
+  return look.display === "list-item" || !CLEAR.test(look.backgroundColor) || /gradient|url/.test(look.backgroundImage) ||
+    (look.boxShadow !== "none" && look.boxShadow !== "") ||
+    ([["Left", look.borderLeftColor], ["Right", look.borderRightColor]] as const).some(([side, color]) =>
+      parseFloat(look[`border${side}Width`]) > 0 && look[`border${side}Style`] !== "none" && !CLEAR.test(color));
+}
+
 type Room = { left: number; right: number };
 const within = (room: Room, box: DOMRect): Room => ({ left: Math.max(room.left, box.left), right: Math.min(room.right, box.right) });
 
-type Restyled = "marginLeft" | "marginRight" | "flex" | "overflow" | "overflowX" | "visibility" | "position" | "contain";
+type Restyled = "marginLeft" | "marginRight" | "flex" | "overflow" | "overflowX" | "visibility" | "position" | "contain" | "isolation" | "width" | "paddingRight" | "zIndex";
 
 export class LaidOnce {
   readonly moves: Animation[] = [];
   private undo: (() => void)[] = [];
+  /** How much further than its place something reaches for so long. */
+  private further = new Map<Element, number>();
 
   /** Undone together with everything else, the last change first. */
   onSettle(back: () => void) {
@@ -70,13 +85,15 @@ export class LaidOnce {
     this.moves.length = 0;
     for (const back of this.undo) back();
     this.undo = [];
+    this.further.clear();
   }
 
   /** `box` is where the plate stands now: measuring here again would lay the page out again.
    * How far from its new place each piece of a page stood. What keeps its size is a piece, and so is
    * what stands side by side and would move at different speeds: nothing may cross anything.
+   * Until something covers it a page can be seen further than it reaches, up to `seenTo`.
    * Held, a piece starts no further away than what surrounds it shows: it is never cut off. */
-  partWays(box: DOMRect, plate: Element, parts: Places, stands: Places, axis: Axis = "x", held = false): Map<Element, number> {
+  partWays(box: DOMRect, plate: Element, parts: Places, stands: Places, axis: Axis = "x", held = false, seenTo = box.right): Map<Element, number> {
     const ways = new Map<Element, number>();
     const { start, size } = along(axis);
     const across = along(axis === "x" ? "y" : "x");
@@ -84,7 +101,9 @@ export class LaidOnce {
     const tall = box.height;
     const look = (parent: Element, room: Room) => {
       const stood = stands.get(parent);
-      if (axis === "x" && stood && this.makeRoom(parent, stood.height > 0.9 * tall)) room = within(room, stood);
+      if (axis === "x" && stood && this.makeRoom(parent, stood.height > 0.9 * tall)) {
+        room = within(room, new DOMRect(stood.left, stood.top, stood.width + (this.further.get(parent) ?? 0), stood.height));
+      }
       for (const element of heldBy(parent)) {
         const [from, to] = [parts.get(element), stands.get(element)];
         if (!from || !to) continue;
@@ -97,13 +116,28 @@ export class LaidOnce {
         }));
         // A long page is carried by what is seen of it: as one piece all of it would be painted.
         const says = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
-        const whole = says || (Math.abs(size(from) - size(to)) < 1 && to.height <= 2 * tall);
+        const whole = says || (Math.abs(size(from) - size(to)) < 1 && to.height <= 2 * tall) ||
+          (axis === "x" && to.width < box.width - 2 * EDGE && to.height <= tall && isDrawn(element));
         if (inner.length && !whole && !beside) look(element, room);
         else ways.set(element, held ? Math.min(Math.max(away(element), Math.min(0, room.left - to.left)), Math.max(0, room.right - to.right)) : away(element));
       }
     };
-    look(plate, within({ left: -Infinity, right: Infinity }, box));
+    look(plate, { left: box.left, right: seenTo });
     return ways;
+  }
+
+  /** A page that scrolls cuts off at its own end. It reaches further to the right for so long, and what it holds keeps
+   * clear of that room: nothing in it gets another place or another width. */
+  reachFurther(plate: Element, stands: Places, by: number) {
+    const end = place(plate).right;
+    for (const [element, box] of stands) {
+      if (!(element instanceof HTMLElement) || Math.abs(box.right - end) > 2 || element.scrollHeight <= element.clientHeight + 1) continue;
+      const { overflowY, paddingRight, marginRight, position } = getComputedStyle(element);
+      if (!/auto|scroll/.test(overflowY) || /absolute|fixed/.test(position)) continue;
+      this.restyle(element, "paddingRight", `${(parseFloat(paddingRight) || 0) + by}px`);
+      this.restyle(element, "marginRight", `${(parseFloat(marginRight) || 0) - by}px`);
+      this.further.set(element, by);
+    }
   }
 
   /** What is carried past the end of a scrolling place would give it a bar and push the rest up, and
@@ -112,7 +146,12 @@ export class LaidOnce {
     if (!(parent instanceof HTMLElement)) return false;
     const { overflowX: overflow, overflowY, contain } = getComputedStyle(parent);
     if (/paint|content|strict/.test(contain)) this.restyle(parent, "contain", "layout style");
-    if (/auto|scroll/.test(overflow)) this.restyle(parent, "overflowX", "hidden");
+    if (/auto|scroll/.test(overflow) && !(tall && parent.scrollHeight <= parent.clientHeight + 1 && parent.scrollWidth <= parent.clientWidth + 1)) this.restyle(parent, "overflowX", "hidden");
+    // It could scroll and has nothing to: then it has no place to forget either.
+    else if (/auto|scroll/.test(overflowY) && tall && parent.scrollHeight <= parent.clientHeight + 1) {
+      this.restyle(parent, "overflow", "visible");
+      return false;
+    }
     // Without its bar a page that scrolls would forget where it was.
     else if (/auto|scroll/.test(overflowY)) return true;
     else if (/hidden|clip/.test(overflow) && tall) {

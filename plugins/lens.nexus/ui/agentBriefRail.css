@@ -610,7 +610,8 @@
 .nx-brief-tab {
   position: absolute;
   z-index: 1;
-  inset-block-start: var(--nx-brief-tab-top, 0.5rem);
+  inset-block-start: 0;
+  translate: 0 var(--nx-brief-tab-top, 0.5rem);
   inset-inline-end: 0.375rem;
   /* It reaches over the edge of the panel, so that no line stands between the two. */
   width: var(--nx-brief-column);
@@ -621,7 +622,7 @@
   border-radius: 0 var(--lens-brief-tile-corner) var(--lens-brief-tile-corner) 0;
   background: var(--nx-brief-bubble);
   box-shadow: calc(var(--lens-border-width) * -1) 0 0 var(--nx-brief-bubble);
-  transition: inset-block-start var(--lens-duration-slow) var(--lens-easing-emphasized),
+  transition: translate var(--lens-duration-slow) var(--lens-easing-emphasized),
     height var(--lens-duration-fast) var(--lens-easing-standard);
 }
 
@@ -1208,7 +1209,7 @@
   height: 1.125rem;
   border-radius: var(--lens-radius-full);
   background: var(--lens-switch-knob);
-  transition: transform var(--lens-duration-fast) var(--lens-easing-standard),
+  transition: transform var(--lens-duration-settle) var(--lens-easing-weight),
     background var(--lens-duration-fast) var(--lens-easing-standard);
 }
 

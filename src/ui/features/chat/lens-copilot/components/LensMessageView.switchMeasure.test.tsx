@@ -237,6 +237,34 @@ describe("LensMessageView switch measurement bounds", () => {
     view.unmount();
   });
 
+  it.each([["another width is made up for at once", true], ["a growing answer glides in", false]])("at the end of a chat: %s", async (_name, rewrapped) => {
+    const chatId = `rewrap-${rewrapped}`;
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    let now = 10_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    roDeliverSizes = true;
+    const view = render(<LensMessageView viewModel={makeViewModel(chatId, makeRows(chatId, 80))} />);
+    const list = view.container.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    const column = view.container.querySelector<HTMLElement>(".lens-copilot__column")!;
+    const tell = (target: Element, width: number) => act(() => {
+      for (const one of [...roCallbacks]) {
+        if (one.target === target) one.cb([{ target, contentRect: new DOMRect(0, 0, width, 6400) } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      }
+    });
+    // Long after it was opened: nothing about it is settling any more.
+    now = 60_000;
+    if (rewrapped) {
+      tell(column, 500);
+      // The new width is drawn after the layout and before the paint.
+      await act(async () => {});
+    }
+    list.scrollTop = 100;
+    tell(column, rewrapped ? 500 : 688);
+    expect(list.scrollTop).toBe(rewrapped ? 6400 : 100);
+    view.unmount();
+    vi.unstubAllGlobals();
+  });
+
   it("keeps arranged exchange identity stable with primitive flags keys", () => {
     const arrange = createArranger();
     const rows = makeRows("arr-keys", 6);

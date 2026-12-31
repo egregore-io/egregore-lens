@@ -370,6 +370,9 @@ export function useImageAttachment({
         ? firstDataTransferFile(event.clipboardData)
         : firstClipboardImageFile(event.clipboardData);
       if (!file) return;
+      // Chromium can expose an image alongside copied text. Leave that paste
+      // to the textarea so it inserts the text without saving a second format.
+      if (file.type.startsWith("image/") && event.clipboardData.getData?.("text/plain")) return;
       event.preventDefault();
       void attachImageFile(file);
     },

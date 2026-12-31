@@ -9,6 +9,9 @@
  * and invokes separated commands from `agentBriefCommands`.
  */
 
+import { Rings } from "@/ui/design/motion/Rings";
+import { Swaps } from "@/ui/design/motion/Swaps";
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { type ComponentPropsWithoutRef, type CSSProperties, forwardRef, Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -748,8 +751,8 @@ export function AgentBriefRail({
         <ChevronRight aria-hidden="true" />
       </button>
       <span className="nx-brief-status" data-tone={agent.status.tone}>
-        <i className="nx-brief-status-dot" aria-hidden="true" />
-        {summary.statusLine}
+        <i className="nx-brief-status-dot" aria-hidden="true"><Rings when={agent.status.tone} of={agent.name} /></i>
+        <Swaps name={agent.status.tone} way="flies">{summary.statusLine}</Swaps>
       </span>
       <small className="nx-brief-subtitle">{summary.subtitleLine}</small>
     </div>,
@@ -1355,7 +1358,7 @@ export function AgentBriefRail({
             name="Number of the session"
             action={agent.sessionId ? (
               <button type="button" className="nx-brief-notice-btn" onClick={handleCopySessionId}>
-                {copiedSession ? "Copied" : "Copy"}
+                <CopyWord copied={copiedSession} />
               </button>
             ) : null}
           >

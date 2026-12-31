@@ -2,6 +2,7 @@
 // (done out of not-dropped) as a bar and a count, the subtasks folded inside
 // the card, each opening its own detail, and Add subtask on any top-level
 // card. Display only: progress never completes the story.
+import { BarFill } from "@/ui/design/motion/Rolls";
 import { useState, type KeyboardEvent } from "react";
 import { ChevronRight, Plus } from "lucide-react";
 import { Input } from "@/ui/design/primitives";
@@ -66,7 +67,7 @@ export function StorySubtasks({ story, subtasks, onOpen, onCreate, defaultOpen =
               aria-valuemax={progress.total}
               aria-valuenow={progress.done}
             >
-              <span style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "0%" }} />
+              <BarFill percent={progress.total ? (progress.done / progress.total) * 100 : 0} />
             </span>
             <span className="lens-board-story-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
           </button>

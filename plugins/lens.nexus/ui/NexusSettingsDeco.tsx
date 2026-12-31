@@ -9,6 +9,7 @@
  * standalone `Wizard` dialog directly without redirecting to the old dashboard.
  */
 
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { Picture } from "@/ui/theme-views/Picture";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
@@ -285,6 +286,11 @@ export function NexusSettingsDeco({
               ) : null}
             </section>
 
+            {state.ownerNotice && (
+              <div className="nx-ns-notice" role="status">
+                {state.ownerNotice}
+              </div>
+            )}
             {state.generalNotice ? (
               <div
                 className="nx-ns-notice"
@@ -575,7 +581,7 @@ export function NexusSettingsDeco({
                           disabled={state.savingLimits || Boolean(ram.limitsError)}
                           onClick={() => void actions.saveLimits()}
                         >
-                          {state.savingLimits ? "Saving…" : "Save"}
+                          <WorkWord busy={state.savingLimits} failed={state.ramNotice?.tone === "error"} words={["Save", "Saving…", "Saved"]} />
                         </button>
                       </div>
                     ) : null}
@@ -763,7 +769,7 @@ export function NexusSettingsDeco({
                     disabled={!connection.canSave || state.savingConnection}
                     onClick={() => void actions.saveConnection()}
                   >
-                    {state.savingConnection ? "Saving…" : "Save"}
+                    <WorkWord busy={state.savingConnection} failed={state.connectionNotice?.tone === "error"} words={["Save", "Saving…", "Saved"]} />
                   </button>
                 </div>
               ) : null}
@@ -1055,7 +1061,7 @@ export function NexusSettingsDeco({
                             disabled={state.savingRecordingRoot}
                             onClick={() => void actions.saveRecordingRoot()}
                           >
-                            {state.savingRecordingRoot ? "Saving…" : "Save"}
+                            <WorkWord busy={state.savingRecordingRoot} failed={state.recordsNotice?.tone === "error"} words={["Save", "Saving…", "Saved"]} />
                           </button>
                           {records.recordingsConfigured ? (
                             <button

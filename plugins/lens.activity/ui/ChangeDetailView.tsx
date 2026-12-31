@@ -1,3 +1,4 @@
+import { TrackMotion } from "./TrackMotion";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
 import { PageComing } from "@/ui/design/patterns/layout";
@@ -689,6 +690,7 @@ function ExplainedPane({
     return map;
   }, [detail.agents, detail.gate, detail.reviewerName, detail.reviewerAvatarSeed]);
 
+  const track = useRef<HTMLOListElement>(null);
   const hasKnownMaker = detail.makers.some((name) => name && name !== "?");
 
   const gateIndex = detail.gate
@@ -879,7 +881,8 @@ function ExplainedPane({
 
           return (
             <div className="chg-track-wrap">
-              <ol className="chg-track" aria-label="Where it stands">
+              <TrackMotion within={track} at={detail.gates[gateIndex]?.kind === "done" ? gateIndex + 1 : gateIndex} of={detail.changeKey} />
+              <ol ref={track} className="chg-track" aria-label="Where it stands">
                 {detail.gates.map((gate, idx) => {
                   const isDone = idx < gateIndex || (idx === gateIndex && gate.kind === "done");
                   const isNow = idx === gateIndex && gate.kind !== "done";
@@ -897,7 +900,7 @@ function ExplainedPane({
                       key={gate.id}
                       className={`${isDone ? "is-ok" : isNow ? "is-now" : ""}${isStopped ? " is-stop" : ""}`}
                     >
-                      <i aria-hidden="true" />
+                      <i aria-hidden="true">{isDone ? <Check /> : null}</i>
                       {isInteractive ? (
                         <button
                           type="button"

@@ -4,8 +4,10 @@
     --lens-duration-fast: 120ms; /* Something answers the hand. */
     --lens-duration-standard: 180ms; /* Something opens. */
     --lens-duration-slow: 240ms; /* A whole view comes in. */
+    --lens-duration-settle: 320ms; /* Something with weight goes to its place and settles. */
     --lens-easing-standard: cubic-bezier(0.2, 0, 0, 1); /* How movement slows down. */
     --lens-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1); /* The same, for something that arrives. */
+    --lens-easing-weight: cubic-bezier(0.3, 1.45, 0.5, 1); /* Goes a little too far and settles, as the knob of a switch. */
   }
 }
 
@@ -14,6 +16,7 @@
     --lens-duration-fast: 1ms;
     --lens-duration-standard: 1ms;
     --lens-duration-slow: 1ms;
+    --lens-duration-settle: 1ms;
   }
 }
 /* End of what is written. */

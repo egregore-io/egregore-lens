@@ -652,14 +652,14 @@ button.nx-list-row:disabled {
   height: 0.9375rem;
   border-radius: var(--lens-radius-full);
   background: var(--lens-text-muted);
-  transition: left var(--lens-duration-fast) var(--lens-easing-standard);
+  transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
 }
 .nx-switch[aria-checked="true"] {
   border-color: var(--lens-text-primary);
   background: var(--lens-text-primary);
 }
 .nx-switch[aria-checked="true"] > i {
-  left: 1.0625rem;
+  translate: 0.9375rem 0;
   background: var(--lens-bg-primary);
 }
 .nx-switch:disabled {

@@ -186,7 +186,7 @@ describe("exact-session ACP model projection", () => {
     expect(profile().presentation?.catalogWarning).toBeUndefined();
     store.settleNativeSwitch(target, request.id, "unknown");
     expect(store.getSnapshot(target).nativeSwitch?.status).toBe("unknown");
-    expect(profile().presentation).toMatchObject({ label: "Opus", readOnly: true });
+    expect(profile().presentation).toMatchObject({ label: "Opus 4.1", readOnly: true });
     expect(profile().presentation?.catalogWarning).toBeUndefined();
     expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
   });
@@ -570,6 +570,25 @@ describe("composer model options (T3-style effort column)", () => {
     expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "gemini-3-pro" }), "low");
   });
 
+  it("keeps a running older model distinct from a newer offer under the same alias", async () => {
+    const configureNative = vi.fn(async () => {});
+    const { profile } = profileFor({
+      ...r8aFixture,
+      modelCatalog: { source: "claude.cli.initialize", options: [
+        { modelId: "opus", name: "Opus", alias: true, resolvedModelId: "claude-opus-5-6", efforts: [] },
+      ] },
+      reportedActive: { ...r8aFixture.reportedActive, source: "claude.statusline", modelId: "claude-opus-5-5", choiceId: "opus" },
+    }, { configureNative });
+    expect(profile.presentation?.label).toBe("Opus 5.5");
+    const checked = profile.activeChoiceId ?? profile.activeModel?.provider;
+    const rows = (await profile.listModelGroups!()).flatMap(group => group.models);
+    expect(rows.filter(row => row.id === checked)).toMatchObject([{ id: "claude-opus-5-5", label: "Opus 5.5, running now" }]);
+    const offer = rows.find(row => row.version === "claude-opus-5-6")!;
+    await profile.setModel({ provider: offer.id, reasoningEffort: "auto", catalogOffer: offer.catalogOffer });
+    expect(configureNative).toHaveBeenCalledTimes(1);
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "opus", resolvedModelId: offer.version }), undefined);
+  });
+
   it("resolves headed alias current choice and attaches reported version to its model row", async () => {
     const claudeHeaded = {
       ...r8aFixture,
@@ -578,7 +597,7 @@ describe("composer model options (T3-style effort column)", () => {
         options: [
           { modelId: "opus", name: "Opus", alias: true, efforts: [] },
           { modelId: "sonnet", name: "Sonnet", alias: true, efforts: [] },
-          { modelId: "fable", name: "Fable", alias: true, efforts: [] },
+          { modelId: "fable", name: "Fable", alias: true, resolvedModelId: "claude-fable-5-2", efforts: [] },
         ],
       },
       reportedActive: {

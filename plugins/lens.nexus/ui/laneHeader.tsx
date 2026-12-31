@@ -1,3 +1,5 @@
+import { Rings } from "@/ui/design/motion/Rings";
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { resolveAgentActivity } from "./agentActivity";
 import { openMachineInSettingsCommand } from "./nexusSettingsCommands";
 import { usePhoneLayout } from "@lens/plugin";
@@ -31,7 +33,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Copy, Eraser, Gauge, Play, RotateCcw, Square, SquareTerminal, Unplug, XCircle } from "lucide-react";
+import { ArrowLeft, Eraser, Gauge, Play, RotateCcw, Square, SquareTerminal, Unplug, XCircle } from "lucide-react";
 import { Identicon } from "@lens/plugin";
 import { Button, ModalDialog } from "@lens/plugin";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
@@ -194,8 +196,8 @@ function memberHarnessLabel(member: NexusMember | null): string | null {
   return harness && harness !== "human" ? harnessLabel(harness) : null;
 }
 
-function StateDot() {
-  return <span className="nx-lane-state-dot" aria-hidden="true" />;
+function StateDot({ state, of }: { state: string; of?: string }) {
+  return <span className="nx-lane-state-dot" aria-hidden="true"><Rings when={state} of={of} /></span>;
 }
 
 /** The lane's header declaration (pure: tested without a store). */
@@ -363,7 +365,7 @@ export function buildLaneHeader({
     tone: state.tone,
     // story 2 (main design "Sender ●"): the chat tab shows this same dot.
     tab: true,
-    icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
+    icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot state={state.id} of={member?.name} />,
   });
   if (
     !gatewayOffline &&
@@ -516,7 +518,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
           void navigator.clipboard?.writeText(value).then(() => setCopied(true), () => undefined);
         }}
       >
-        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <CopySign copied={copied} />
       </button>
     </div>
   );

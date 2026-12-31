@@ -1125,6 +1125,61 @@ describe("bridgeHistory", () => {
     }
   });
 
+  it("keeps a busy restored loopback tab on local history across reveal, disconnect and reconnect", async () => {
+    const lane = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: "http://127.0.0.1:4100" };
+    const position = { bootId: "boot_local", liveSeq: 1 };
+    let reads = 0;
+    const mock = createMockTransport({ onRequest: async (_, params) => {
+      if (params?.method === "whoami") return { name: "person", project: "main", nodeId: "node_local" };
+      if (params?.method === "agents.roster") return { livePosition: position, agents: [{
+        ...lane, name: "worker", harness: "agy", mode: "headed", presence: "busy", turnActive: true,
+      }] };
+      if (params?.method !== "session.history") return {};
+      if (++reads === 2) throw new Error("daemon restarting");
+      return { ...lane, livePosition: position, recordingSource: "pact", hasMore: false,
+        turns: [{ turnId: "saved", startedAt: 1000, finalizedAt: 1001, complete: true,
+          messages: [{ id: "answer", ordinal: 0, role: "assistant",
+            blocks: [{ blockId: "body", type: "text", text: "Still here", finished: true, createdAt: 1000 }] }] }] };
+    } });
+    const invoke = vi.fn(async (verb: string) => verb === "status" ? {
+      configured: true, connected: true, gatewayUrl: lane.gatewayUrl, localGatewayUrl: lane.gatewayUrl,
+      nodeId: "node_local", recordingMode: "bridge", localOperatorName: "person", localOperatorProject: "main",
+    } : {});
+    const prev = window.lensElectron;
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: mock.transport } });
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
+    const ui = new NexusUi({ nexus: rosterFixture(), backend: { invoke },
+      storage: { get: (_: string, v: unknown) => v, set: () => {} },
+      events: { on: () => () => {} }, fail: vi.fn() } as unknown as PluginContext);
+    try {
+      await ui.store.refresh();
+      mock.connect(position.bootId);
+      await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+      const close = ui.subscribeBridgeLiveSession(lane.agentId, lane.sessionId, () => {});
+      const release = ui.retainSessionObserver("worker", lane.sessionId, lane);
+      await ui.bootstrapSession("worker", lane.sessionId, true, lane);
+      ui.refreshSessionOnReveal("worker", lane);
+      mock.emitRef.current?.({ type: "status", status: { available: false, reason: "connecting" } });
+      await ui.bootstrapSession("worker", lane.sessionId, true, lane);
+      await ui.refreshSessionDelta("worker", lane);
+      await ui.loadEarlierSessionPage("worker", lane);
+      mock.connect(position.bootId);
+      const state = () => ui.bridgeSessionHistoryState(lane.agentId, lane.sessionId);
+      await vi.waitFor(() => expect(state()?.retrying).toBe(true));
+      expect(state()?.error).toBeNull();
+      expect(ui.sessionConversationRows("worker", "person", lane).map(r => r.body)).toContain("Still here");
+      await vi.waitFor(() => expect(reads).toBeGreaterThanOrEqual(3));
+      expect(state()?.error).toBeNull();
+      expect(invoke.mock.calls.filter(([v]) => v === "session_transcript" || v === "session_transcript_recording")).toEqual([]);
+      release();
+      close();
+    } finally {
+      ui.dispose();
+      window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+      Object.defineProperty(window, "lensElectron", { configurable: true, value: prev });
+    }
+  });
+
   it("prunes live steps from the reader once their saved finished blocks arrive in session.history", async () => {
     let call = 0;
     const mock = createMockTransport({
@@ -1282,7 +1337,7 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("does not auto-load earlier pages again after a failure until retried explicitly", async () => {
+  it("retries an earlier page quietly once and waits for explicit retry if it still fails", async () => {
     let earlierAttempts = 0;
     const mock = createMockTransport({
       onRequest: async (_method, params) => {
@@ -1334,7 +1389,7 @@ describe("bridgeHistory", () => {
           };
         }
         earlierAttempts += 1;
-        if (earlierAttempts === 1) {
+        if (earlierAttempts <= 2) {
           throw new Error("storage busy");
         }
         return {
@@ -1395,15 +1450,14 @@ describe("bridgeHistory", () => {
 
     await history.loadEarlier("a_worker", "s_worker");
     expect(earlierAttempts).toBe(1);
-    expect(history.sessionState("a_worker", "s_worker")?.olderError).toContain("storage busy");
-
-    // Repeated automatic loadEarlier calls do nothing while failed.
+    expect(history.sessionState("a_worker", "s_worker")?.olderError).toBeNull();
     await history.loadEarlier("a_worker", "s_worker");
     expect(earlierAttempts).toBe(1);
-
-    // Explicit retry succeeds and clears olderError.
-    await history.retryEarlier("a_worker", "s_worker");
+    await vi.waitFor(() => expect(history.sessionState("a_worker", "s_worker")?.olderError).toContain("storage busy"), { timeout: 2500 });
+    await history.loadEarlier("a_worker", "s_worker");
     expect(earlierAttempts).toBe(2);
+    await history.retryEarlier("a_worker", "s_worker");
+    expect(earlierAttempts).toBe(3);
     expect(history.sessionState("a_worker", "s_worker")?.olderError).toBeNull();
     expect(
       history.rowsForSession("a_worker", "s_worker", { author: "worker", me: "operator" })?.map((r) => r.body),
@@ -4683,7 +4737,7 @@ describe("bridgeHistory", () => {
     hub.stop();
   });
 
-  it("refuses non-PACT bridge history (sqlite or omitted recordingSource): takes Gateway when online and errors clearly when Gateway is off", async () => {
+  it("refuses non-PACT bridge history (sqlite or omitted recordingSource): reports the local source problem with Gateway on or off", async () => {
     for (const mode of ["sqlite", "omitted"] as const) {
       let gatewayOnline = true;
       let bootId = `boot_no_rec_${mode}`;
@@ -4851,15 +4905,12 @@ describe("bridgeHistory", () => {
           gatewayUrl,
         };
         const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
-        await ui.bootstrapSession("worker", "s_worker", true, authority);
-
-        // 1. Gateway ON + daemon without PACT: takes Gateway for history with no silent hole and no bridge error banner.
+        await expect(ui.bootstrapSession("worker", "s_worker", true, authority)).rejects.toThrow(/PACT history/i);
         expect(historyCalls).toBeGreaterThanOrEqual(1);
-        expect(invoke.mock.calls.some(([v]) => v === "session_transcript")).toBe(true);
-        const gatewayRows = ui.sessionConversationRows("worker", "person", authority);
-        expect(gatewayRows.map((r) => r.body)).toEqual(["Complete PACT history from Gateway"]);
-        expect(gatewayRows.map((r) => r.body)).not.toContain("Incomplete sqlite-only history");
-        expect(ui.bridgeSessionHistoryState("a_worker", "s_worker")).toBeNull();
+        expect(invoke.mock.calls.some(([v]) => v === "session_transcript")).toBe(false);
+        expect(ui.sessionConversationRows("worker", "person", authority).map(r => r.body))
+          .not.toContain("Incomplete sqlite-only history");
+        expect(ui.bridgeSessionHistoryState("a_worker", "s_worker")?.pactSourceUnavailable).toBe(true);
         unsub();
 
         // 2. Gateway OFF + daemon without PACT: refuses partial bridge history and surfaces plain error.
@@ -5065,19 +5116,10 @@ describe("bridgeHistory", () => {
     expect(orderConversationRows(rows).map((r) => r.body)).toEqual(["before", "after"]);
   });
 
-  it("switches an open chat from bridge to Gateway on mid-chat non-PACT page 2 without blanking while replacement loads", async () => {
+  it("keeps the validated first page when a later local page has no authoritative recording", async () => {
     for (const mode of ["sqlite", "omitted"] as const) {
       const bootId = `boot_mid_${mode}`;
       let historyCalls = 0;
-      let releaseTranscript!: () => void;
-      const transcriptGate = new Promise<void>((resolve) => {
-        releaseTranscript = resolve;
-      });
-      let transcriptStartedResolve!: () => void;
-      const transcriptStarted = new Promise<void>((resolve) => {
-        transcriptStartedResolve = resolve;
-      });
-
       const mock = createMockTransport({
         capabilities: ["agents", "history", "live_wal", "send"],
         onRequest: async (_method, params) => {
@@ -5191,8 +5233,6 @@ describe("bridgeHistory", () => {
         if (verb === "inbox" || verb === "hook_requests_global") return { items: [] };
         if (verb === "observe_tail") return { events: [] };
         if (verb === "session_transcript") {
-          transcriptStartedResolve();
-          await transcriptGate;
           return {
             events: [
               { id: "gw_1", role: "agent", when: 5000, text: "Complete PACT history from Gateway" },
@@ -5236,19 +5276,10 @@ describe("bridgeHistory", () => {
         ]);
 
         invoke.mockClear();
-        const loadingEarlier = ui.loadEarlierSessionPage("worker", authority);
-        await transcriptStarted;
-        // While Gateway replacement is in flight, previously validated PACT rows stay visible (never blank).
-        expect(ui.sessionConversationRows("worker", "person", authority).map((r) => r.body)).toEqual([
-          "First page",
-        ]);
-        releaseTranscript();
-        await loadingEarlier;
-
-        expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(1);
-        expect(ui.sessionConversationRows("worker", "person", authority).map((r) => r.body)).toEqual([
-          "Complete PACT history from Gateway",
-        ]);
+        await ui.loadEarlierSessionPage("worker", authority);
+        expect(invoke.mock.calls.filter(([v]) => v === "session_transcript")).toHaveLength(0);
+        expect(ui.sessionConversationRows("worker", "person", authority).map(r => r.body)).toEqual(["First page"]);
+        expect(ui.bridgeSessionHistoryState("a_worker", "s_worker")?.pactSourceUnavailable).toBe(true);
         unsub();
       } finally {
         ui.dispose();
@@ -5563,7 +5594,7 @@ describe("bridgeHistory", () => {
     }
   });
 
-  it("loads full history over local Gateway and drops stale leftover WAL when bridge status reports proven-alive localGatewayUrl and daemon omits recordingSource", async () => {
+  it("refuses a missing recording source and stale WAL even with the local Gateway available", async () => {
     const bootId = "boot_bridge_local_gw";
     const localGatewayUrl = "http://127.0.0.1:4100";
     const staleWalFrame = {
@@ -5753,22 +5784,9 @@ describe("bridgeHistory", () => {
       const gatewayUrl = ui.store.getSnapshot().status?.gatewayUrl ?? "bridge://local";
       const authority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl };
       const unsub = ui.subscribeBridgeLiveSession("a_worker", "s_worker", () => {});
-      await ui.bootstrapSession("worker", "s_worker", true, authority);
-
-      const latestRows = ui.sessionConversationRows("worker", "operator", authority);
-      expect(latestRows.map((r) => r.body)).toEqual(["Latest question", "Latest saved answer"]);
-      expect(latestRows.some((r) => Boolean((r as { bridgeUnsaved?: boolean }).bridgeUnsaved))).toBe(false);
-
-      // Earlier pages must also load over Gateway when bridge history fell back.
+      await expect(ui.bootstrapSession("worker", "s_worker", true, authority)).rejects.toThrow(/PACT history/i);
       await ui.loadEarlierSessionPage("worker", authority);
-      const fullRows = ui.sessionConversationRows("worker", "operator", authority);
-      expect(fullRows.map((r) => r.body)).toEqual([
-        "Older page question",
-        "Older page answer",
-        "Latest question",
-        "Latest saved answer",
-      ]);
-      expect(fullRows.some((r) => Boolean((r as { bridgeUnsaved?: boolean }).bridgeUnsaved))).toBe(false);
+      expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript")).toBe(false);
 
       // Without `recordingSource`, the bridge is not used for this chat at all:
       // a live piece emitted on bridgeLive must NOT mix into Gateway history rows.
@@ -5794,12 +5812,7 @@ describe("bridgeHistory", () => {
         },
       });
       const withLive = ui.sessionConversationRows("worker", "operator", authority);
-      expect(withLive.map((r) => r.body)).toEqual([
-        "Older page question",
-        "Older page answer",
-        "Latest question",
-        "Latest saved answer",
-      ]);
+      expect(withLive).toEqual([]);
       unsub();
     } finally {
       ui.dispose();
@@ -5930,7 +5943,7 @@ describe("bridgeHistory", () => {
     }
   });
 
-  it("probes status on cold boot when bridge roster arrives before status and falls back to proven-alive localGatewayUrl", async () => {
+  it("keeps a cold local read on the bridge when Gateway status arrives after roster", async () => {
     const bootId = "boot_cold_race";
     const localGatewayUrl = "http://127.0.0.1:4100";
     const mock = createMockTransport({
@@ -6046,14 +6059,8 @@ describe("bridgeHistory", () => {
       };
       const bootPromise = ui.bootstrapSession("worker", "s_worker", true, initialAuthority);
       releaseStatus();
-      await bootPromise;
-
-      const liveGateway = ui.store.getSnapshot().status?.gatewayUrl ?? localGatewayUrl;
-      const liveAuthority = { agentId: "a_worker", sessionId: "s_worker", gatewayUrl: liveGateway };
-      expect(ui.store.isGatewayHistoryAvailable()).toBe(true);
-      expect(ui.sessionConversationRows("worker", "operator", liveAuthority).map((r) => r.body)).toEqual([
-        "Recovered via Gateway after cold-boot status probe",
-      ]);
+      await expect(bootPromise).rejects.toThrow(/PACT history/i);
+      expect(invoke.mock.calls.some(([verb]) => verb === "session_transcript")).toBe(false);
     } finally {
       ui.dispose();
       window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
@@ -6919,7 +6926,7 @@ describe("bridgeHistory", () => {
     expect(afterComplete[0]!.bridgeUnsaved).toBeUndefined();
   });
 
-  it("settles Gateway fallback history despite hung observe_tail and serializes overlapping earlier paging in bridge mode", async () => {
+  it("settles Gateway history despite hung observe_tail and serializes paging when bridge history is disabled", async () => {
     const bootId = "boot_delayed_observe";
     const localGatewayUrl = "http://127.0.0.1:4100";
     let releasePage1!: () => void;
@@ -7043,7 +7050,7 @@ describe("bridgeHistory", () => {
       value: { bridgeLive: mock.transport },
     });
     window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {
@@ -7187,7 +7194,7 @@ describe("bridgeHistory", () => {
       value: { bridgeLive: mock.transport },
     });
     window.localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
-    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
+    window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "0");
     window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.send);
 
     const ctx = {

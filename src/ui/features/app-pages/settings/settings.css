@@ -301,7 +301,7 @@
     height: 1.25rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     background: white;
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+    transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
     transform: translateX(0.125rem);
   }
 

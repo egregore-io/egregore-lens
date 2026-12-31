@@ -30,6 +30,9 @@ const ALLOWED_CORE_QUERIES = new Set([
   "session.history",
   "session.history.block",
   "local.sessionQueue.read",
+  "local.sessionQueue.mutate",
+  "local.daemon.sendNowCapability",
+  "send_now",
   "questions.pending",
   "agent.acp.state",
   "agent.doctor",
@@ -124,6 +127,32 @@ function asStr(value) {
 
 function asObj(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function validQueueMutation(request) {
+  const id = value => Boolean(asStr(value)) && value === asStr(value);
+  const revision = value => Number.isSafeInteger(value) && value >= 0;
+  if (!asObj(request) || !id(request.agentId) || !id(request.expectedSessionId) ||
+      !id(request.clientMutationId)) return false;
+  const fields = ["agentId", "expectedSessionId", "clientMutationId", "action"];
+  if (request.action === "reorder") {
+    const ids = request.commandIds, expected = request.expectedRevisions;
+    if (!Array.isArray(ids) || !ids.length || !ids.every(id) || new Set(ids).size !== ids.length ||
+        !Array.isArray(expected) || expected.length !== ids.length ||
+        !expected.every(row => asObj(row) && Object.keys(row).length === 2 &&
+          ids.includes(row.commandId) && revision(row.revision)) ||
+        new Set(expected.map(row => row.commandId)).size !== ids.length) return false;
+    fields.push("commandIds", "expectedRevisions");
+  } else {
+    if (!["edit", "cancel", "redirect_now"].includes(request.action) ||
+        !id(request.commandId) || !revision(request.expectedRevision)) return false;
+    fields.push("commandId", "expectedRevision");
+    if (request.action === "edit") {
+      if (!asStr(request.text)) return false;
+      fields.push("text");
+    }
+  }
+  return Object.keys(request).every(key => fields.includes(key));
 }
 
 function isCompleteTurnReceipt(frame) {
@@ -840,6 +869,16 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
         }
       }
       let requestOptions;
+      if (method === "core.query" && params.method === "send_now") {
+        // Nexus spells this as a query, but it presses a key. Never queue or retry it.
+        const target = params.params;
+        if (!target || !["agentId", "expectedSessionId", "name"].every(key =>
+          typeof target[key] === "string" && target[key].trim() && target[key].trim() === target[key]) ||
+          Object.keys(target).length !== 3) {
+          return { ok: false, error: "Send now requires one exact session", kind: "forbidden" };
+        }
+        requestOptions = { command: true };
+      }
       if (method === "live.command") {
         const innerMethod = typeof params.method === "string" ? params.method : "";
         if (!ALLOWED_LIVE_COMMANDS.has(innerMethod)) {
@@ -854,6 +893,22 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
         return { ok: false, error: lastStatus?.reason || "bridge_unavailable", kind: "unavailable" };
       }
       try {
+        if (method === "core.query" && params.method === "local.sessionQueue.mutate") {
+          const request = params.params?.request;
+          if (!validQueueMutation(request)) {
+            return { ok: false, error: "Invalid queue action or session", kind: "forbidden" };
+          }
+          const connection = lastStatus;
+          const subscription = subscribers.get(event.sender);
+          const viewer = await client.request("core.query", { method: "whoami", params: {} });
+          const project = asStr(viewer?.localOperatorProject) || asStr(viewer?.project);
+          if (!project || !connection.available || connection !== lastStatus ||
+              !subscription || subscription !== subscribers.get(event.sender)) {
+            return { ok: false, error: "Local queue connection changed", kind: "not_sent" };
+          }
+          params = { method: params.method, params: { project, now: Date.now(), request } };
+          requestOptions = { command: true };
+        }
         const result = requestOptions
           ? await client.request(method, params, requestOptions)
           : await client.request(method, params);

@@ -20,6 +20,7 @@ import { listRegisteredChips, registeredExtensionsRevision, subscribeRegisteredE
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { StopFeedbackPhase } from "./composerStopContext";
+import { watchBoxMoves } from "./boxMoves";
 import "./composerFrame.css";
 
 /** The framed composer belongs to Obsidian Deco. Every other theme and the phone keep today's. */
@@ -121,11 +122,18 @@ function useBarRoom() {
       chat?.toggleAttribute("data-bar-room", !holds);
     };
     look();
-    const watch = new MutationObserver(look);
+    const moves = watchBoxMoves(frame);
+    const watch = new MutationObserver((records) => {
+      look();
+      moves.changed(records);
+    });
     for (const place of frame.querySelectorAll(":scope > .lens-composer-strip, :scope > .lens-composer-frame-above")) {
       watch.observe(place, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-empty"] });
     }
+    // Only what comes and goes in the drawer and beside the line one writes on, not what is written.
+    for (const place of frame.querySelectorAll(":scope > .lens-composer-drawer, :scope > .lens-composer-shell")) watch.observe(place, { childList: true, subtree: true });
     return () => {
+      moves.stop();
       watch.disconnect();
       chat?.removeAttribute("data-bar-room");
     };

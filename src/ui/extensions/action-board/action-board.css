@@ -1290,7 +1290,7 @@
     background: color-mix(in srgb, var(--lens-text-faint) 30%, transparent);
   }
 
-  .lens-board-story-bar > span {
+  .lens-board-story-bar > i {
     position: absolute;
     inset: 0 auto 0 0;
     border-radius: inherit;

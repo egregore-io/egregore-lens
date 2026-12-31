@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getRailShellState, resetRailShellForTests, setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import { followEdge } from "@/ui/workbench/layout/edgeMoves";
@@ -33,7 +33,7 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "getClientRects");
 });
 
-function Lens() {
+function Lens({ side }: { side?: ReactNode }) {
   const folded = useRailShell().mode === "spine";
   const rail = useRef<HTMLElement | null>(null);
   return (
@@ -47,6 +47,7 @@ function Lens() {
       <div className="lens-tiled-main" data-left={folded ? 62 : 262} data-width={folded ? 938 : 738}>
         <div className="page" data-left={folded ? 62 : 262} data-width={folded ? 938 : 738}><p className="column" data-left={folded ? 331 : 431} data-width={400} /></div>
       </div>
+      {side}
     </div>
   );
 }
@@ -74,6 +75,24 @@ it("the words go first, then the edges, and the new words come last", () => {
   expect(move("word").timing).toMatchObject({ delay: 200, duration: 90, fill: "backwards" });
   act(() => move("picture").onfinish!());
   expect(container.querySelector("[data-plate-picture], [data-plate-moves]")).toBeNull();
+});
+
+it("the tabs of the side go with its edge, and their tools stay at the end", () => {
+  setUp();
+  function Beside() {
+    const folded = useRailShell().mode === "spine";
+    return (
+      <>
+        <Lens side={<div className="lens-tiled-side" data-left={folded ? 700 : 760} data-width={folded ? 300 : 240} />} />
+        <div className="lens-header-side-slot"><div className="lens-header-side-tab-area"><i className="lens-header-rail-seat" /></div></div>
+      </>
+    );
+  }
+  render(<Beside />);
+  act(() => setRailShellMode("spine"));
+  act(() => { vi.advanceTimersByTime(80); });
+  expect(move("lens-header-side-tab-area")).toMatchObject({ frames: [{ translate: "60px 0px" }, { translate: "0px 0px" }], timing: { duration: 200 } });
+  expect(move("lens-header-rail-seat").frames[0].translate).toBe("-60px 0px");
 });
 
 it("the bar is drawn along with the edge, and not after it", () => {

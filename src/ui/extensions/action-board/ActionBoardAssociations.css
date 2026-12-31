@@ -88,9 +88,7 @@
   }
 
   /* ---- Open card drop highlight ---- */
-  .lens-task-open[data-file-drop="true"],
-  .ticket-aside .ticket-docs[data-drop-active="true"],
-  .lens-assoc-section[data-drop-active="true"] {
+  .lens-task-open[data-file-drop="true"] {
     outline: 2px dashed var(--lens-accent-hover);
     outline-offset: 2px;
     border-radius: var(--lens-radius-sm);

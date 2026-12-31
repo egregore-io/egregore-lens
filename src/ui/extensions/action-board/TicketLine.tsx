@@ -1,3 +1,4 @@
+import { lightsEdge } from "@/ui/design/motion/edge";
 import { memo, useEffect, useRef, useState, type FormEvent } from "react";
 import { Ban, Check } from "lucide-react";
 import { TicketPresenter } from "@/ui/design/patterns";
@@ -29,7 +30,10 @@ export function AnswerButtons({ item, answer, on }: { item: ActionItem; answer?:
   const title = actionDisplayTitle(item);
   return (
     <span className="board-answer" role="group" aria-label={`Is ${item.ref || title} done?`}>
-      <RowButton disabled={answer?.busy || answer?.refused} aria-label={`Yes, close ${title} as Done`} onClick={() => on.say("yes", item)}>
+      <RowButton disabled={answer?.busy || answer?.refused} aria-label={`Yes, close ${title} as Done`} onClick={(event) => {
+        lightsEdge(event.currentTarget.closest("[data-ticket]"));
+        on.say("yes", item);
+      }}>
         <Check aria-hidden="true" />Yes
       </RowButton>
       <RowButton kind="quiet" disabled={answer?.busy} aria-expanded={answer?.answer === "not-yet"} aria-label={`Not yet, send ${title} back`}

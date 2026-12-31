@@ -2,6 +2,7 @@
 import { cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { staysOnPlate } from "./movement";
 import { useOutOf } from "./useOutOf";
 import { useEdgeStack } from "./useEdgeStack";
 
@@ -48,7 +49,10 @@ const chip = () => {
 
 it("grows out of what was pressed", () => {
   render(<Card source={chip()} />);
-  expect(played[0]!.frames[0]!.transform).toBe("translate(-160px, -50px) scale(0.2, 0.06666666666666667)");
+  expect(played[0]!.frames[0]!.translate).toBe("-160px -50px");
+  expect(played[1]!.frames[0]!.clipPath).toContain("inset(0px 320px 280px 0px");
+  // Its words are never squeezed, and the page is never seen through it.
+  for (const { frames } of played) for (const frame of frames) expect([frame.transform, frame.opacity]).toEqual([undefined, undefined]);
 });
 
 it("goes back into it with an empty plate that disappears", () => {
@@ -100,4 +104,18 @@ it("brings a notice in from the edge, glides the others and lets one leave over 
   expect(played[0]!.element.isConnected).toBe(true);
   played[0]!.done();
   expect(played[0]!.element.isConnected).toBe(false);
+});
+
+it("what stands on a plate that grows is seen at once, but never beyond the plate", () => {
+  const words = document.createElement("div");
+  words.dataset.box = "200,100,400,300";
+  staysOnPlate(words, new DOMRect(500, 300, 100, 100), { duration: 280 });
+  expect(played[0]!.frames.map(({ clipPath }) => clipPath)).toEqual(["inset(200px -80px -80px 300px)", "inset(0px -80px -80px 0px)"]);
+});
+
+it("a plate that gets smaller hides nothing that reaches over its edge", () => {
+  const words = document.createElement("div");
+  words.dataset.box = "500,300,44,44";
+  staysOnPlate(words, new DOMRect(200, 100, 344, 244), { duration: 280 });
+  expect(played).toEqual([]);
 });

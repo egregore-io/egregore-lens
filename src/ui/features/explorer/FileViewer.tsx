@@ -1,3 +1,4 @@
+import { FromLine } from "@/ui/design/motion/FromLine";
 import { createPortal } from "react-dom";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderOpen, FolderTree, Presentation, Folders, History, List, ListTree, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
@@ -2940,11 +2941,11 @@ export function FileViewer({
           </div>
         </div>
       ))}
-      {typed !== null && fileEditing.typedRefused && !fileEditing.diskChoice ? (
+      <FromLine key={`typed ${file?.path}`}>{typed !== null && fileEditing.typedRefused && !fileEditing.diskChoice ? (
         <TypedTextStrip reason={activeOpenError} text={typed} onDiscard={discardEdits} onRetry={fileEditing.retryTyped} />
-      ) : null}
+      ) : null}</FromLine>
       {links}
-      {!versionPreview && !activeEditing && activeOpenError && typed === null && file ? (
+      <FromLine key={`error ${file?.path}`}>{!versionPreview && !activeEditing && activeOpenError && typed === null && file ? (
         <div className="file-readonly-banner" role="alert">
           <div className="file-readonly-banner-label">
             <Lock aria-hidden="true" size={13} />
@@ -2959,8 +2960,8 @@ export function FileViewer({
             Dismiss
           </Button>
         </div>
-      ) : null}
-      {!isBinarySeated && !fileEditing.editing && fileEditing.diskChoice && file ? (
+      ) : null}</FromLine>
+      <FromLine key={`disk ${file?.path}`}>{!isBinarySeated && !fileEditing.editing && fileEditing.diskChoice && file ? (
         <div className="file-edit-bar" role="status">
           <div className="file-edit-label">
             <Pencil aria-hidden="true" size={13} />
@@ -2980,7 +2981,7 @@ export function FileViewer({
             </Button>
           </div>
         </div>
-      ) : null}
+      ) : null}</FromLine>
       {isBinarySeated && binaryEditing.editing && file && (!bar || needsAnswer) ? (
         <FileEditBar
           confirmingSave={binaryEditing.confirmingSave}

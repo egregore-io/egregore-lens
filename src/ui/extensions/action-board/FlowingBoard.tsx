@@ -23,6 +23,7 @@ import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { TicketCardSeats } from "./ticketSeats";
 import { takesMove } from "./manualMove";
 import { CLOSED_STAGE, openStages, STAGE_ADD, useStagesThatFit } from "./stageRoom";
+import { CardsMotion } from "./CardsMotion";
 import { StagesMotion } from "./StagesMotion";
 import { AnswerButtons, AnswerNote, type AnswerHandlers } from "./TicketLine";
 import { useTicketAnswers, type TicketAnswerState } from "./ticketAnswers";
@@ -182,7 +183,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     if (!target) return setError(`${actionDisplayTitle(item)}: its board has no stage like ${stageWords(statusLabel(status))}.`);
     setError(null);
     reportBoardGesture(started, Promise.resolve(latest.current.onMove(item.id, target, started)), setError, backendRefusalText);
-  });
+  }, true);
   const inHand = drag.draggedId ? parents.get(drag.draggedId) : undefined;
   /** The stage where the card in hand is can take it back; the others only what may be moved by hand. */
   const refuses = (status: string, tickets: readonly ActionItem[]) => Boolean(inHand && !tickets.includes(inHand) &&
@@ -198,6 +199,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
     });
     return { from: 0, parts };
   };
+  const cards = useMemo(() => columns.map(({ status, items: tickets }) => [status, ...tickets.map(({ id }) => id)].join(" ")).join("\n"), [columns]);
   const pictures = usePictures();
   const opened = wanted.length;
   return (
@@ -246,6 +248,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
           );
         })}
         {editable ? <div className="board-stage-add"><AddColumn admin={board.admin} state={admin} /></div> : null}
+        <CardsMotion within={grid} hand={drag.landed} stamp={cards} />
         <StagesMotion ref={moving} within={grid} ribbon={drawRibbon} stamp={fit === null ? "" : columns.map(({ status }) => `${status}:${isOpen(status)}`).join()} />
       </div>
       {close.dialog}

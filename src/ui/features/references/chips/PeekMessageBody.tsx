@@ -1,6 +1,7 @@
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import { withoutLookedAt } from "@/lib/lookedAt";
 import { useState, type ReactNode } from "react";
-import { Check, Copy, Image as ImageIcon, Paperclip } from "lucide-react";
+import { Image as ImageIcon, Paperclip } from "lucide-react";
 import {
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
@@ -182,7 +183,7 @@ export function PeekMessageBody({
                 title={copied ? "Copied" : "Copy message"}
                 onClick={handleCopy}
               >
-                {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                <CopySign copied={copied} />
               </button>
             ) : null}
           </div>

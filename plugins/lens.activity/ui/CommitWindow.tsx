@@ -1,7 +1,8 @@
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
-import { ArrowLeft, Check, ChevronRight, Copy, GitMerge, PanelRightOpen, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, GitMerge, PanelRightOpen, X } from "lucide-react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -480,12 +481,8 @@ export function CommitWindow({
                     aria-label={copied ? "Copied" : `Copy full commit number ${detail.shortOid}`}
                     onClick={handleCopySha}
                   >
-                    <span>{copied ? "Copied" : detail.shortOid}</span>
-                    {copied ? (
-                      <Check className="cwin-ico-xs" aria-hidden="true" />
-                    ) : (
-                      <Copy className="cwin-ico-xs" aria-hidden="true" />
-                    )}
+                    <CopyWord copied={copied} before={detail.shortOid} />
+                    <CopySign copied={copied} className="cwin-ico-xs" />
                   </button>
                 </div>
               ) : null}

@@ -263,7 +263,7 @@
   height: 14px;
   border-radius: var(--lens-radius-md);
   background: var(--lens-text-primary);
-  transition: translate 0.15s;
+  transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
 }
 .agent-setup-row[aria-checked="true"] > i { background: var(--lens-text-primary); }
 .agent-setup-row[aria-checked="true"] > i::after { translate: 12px; background: var(--lens-bg-primary); }

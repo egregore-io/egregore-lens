@@ -117,21 +117,8 @@
   right: var(--lens-space-1);
   box-shadow: 0 0 0 2px var(--lens-bg-secondary);
 }
-/* Only a new message pulses: twice, then still. */
-.nx-inbox-pulse {
-  position: absolute;
-  inset: calc(var(--lens-border-width) * -1);
-  border-radius: inherit;
-  pointer-events: none;
-  animation: nx-inbox-pulse 1.5s var(--lens-easing-standard) 2 forwards;
-}
-@keyframes nx-inbox-pulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--lens-text-primary) 45%, transparent); }
-  100% { box-shadow: 0 0 0 var(--lens-space-3) color-mix(in srgb, var(--lens-text-primary) 0%, transparent); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .nx-inbox-pulse { animation: none; }
-}
+/* What a new message rings from (Rings.tsx). */
+.nx-inbox-pulse { position: absolute; inset: calc(var(--lens-border-width) * -1); border-radius: inherit; pointer-events: none; }
 
 /* -- rows, shared by the peek and the panel -------------------------------- */
 .nx-inbox-row-wrap {

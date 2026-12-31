@@ -1,3 +1,5 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { CompanionContent } from "@/ui/workbench/RailCompanion";
 // One Control Center document as Lens reads it: the header, the rendered
@@ -1014,8 +1016,8 @@ export function ProjectDocumentView({
                 }
                 onClick={toggleRead}
               >
-                {readState === "read" ? <Check aria-hidden size={17} /> : <BookOpenCheck aria-hidden size={17} />}
-                <span>{readState === "read" ? "Read" : "Mark as read"}</span>
+                <Swaps name={readState === "read" ? "read" : "unread"} way="drawn">{readState === "read" ? <Check aria-hidden size={17} /> : <BookOpenCheck aria-hidden size={17} />}</Swaps>
+                <CopyWord copied={readState === "read"} before="Mark as read" after="Read" />
               </button>
             ) : null}
             {pageWriter && (editing ? (

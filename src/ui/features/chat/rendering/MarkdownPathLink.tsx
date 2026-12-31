@@ -1,5 +1,6 @@
 // The web link's and the path peek's styles ship with the link, so a surface
 // that draws it outside chat (ticket text) gets chat's look too.
+import { CopySign } from "@/ui/design/motion/CopyWords";
 import "./rendering.css";
 import {
   Children,
@@ -11,7 +12,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Check, Copy, ExternalLink, Globe, PanelRight, ChartColumn, FileText, ListChecks } from "lucide-react";
+import { ExternalLink, Globe, PanelRight, ChartColumn, FileText, ListChecks } from "lucide-react";
 import {
   Button,
   HoverCard,
@@ -463,11 +464,7 @@ export function MarkdownPathLink({
                 size="xs"
                 variant="outline"
               >
-                {copiedLink ? (
-                  <Check aria-hidden="true" className="lens-path-link-hovercard-icon" />
-                ) : (
-                  <Copy aria-hidden="true" className="lens-path-link-hovercard-icon" />
-                )}
+                <CopySign copied={copiedLink} className="lens-path-link-hovercard-icon" />
               </Button>
               <Button
                 className="lens-path-link-hovercard-action-icon"

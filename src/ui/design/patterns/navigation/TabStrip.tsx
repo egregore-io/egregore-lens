@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { TabMotion } from "@/ui/design/motion/TabMotion";
 import { Button } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "./tabShortcuts";
@@ -33,9 +34,11 @@ export function TabStrip({
   onSelect,
   trailingAction,
 }: TabStripProps) {
+  const strip = useRef<HTMLDivElement>(null);
   const selectedTab = items.find((item) => item.id === activeId);
   return (
     <div
+      ref={strip}
       aria-label={ariaLabel}
       className={cn("lens-tab-strip", className)}
       role="tablist"
@@ -69,6 +72,7 @@ export function TabStrip({
         return item.wrap ? item.wrap(node) : node;
       })}
       {trailingAction}
+      <TabMotion within={strip} stamp={items.map(({ id }) => id).join("\n")} />
     </div>
   );
 }

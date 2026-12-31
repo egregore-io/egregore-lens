@@ -726,7 +726,7 @@
     height: 0.75rem;
     border-radius: 50%;
     background: var(--lens-text-muted);
-    transition: transform 0.15s, background 0.15s;
+    transition: transform var(--lens-duration-settle) var(--lens-easing-weight), background 0.15s;
   }
 
   .lens-composer-model-switch[data-on="true"] {
@@ -1969,7 +1969,6 @@
   }
 
   .lens-composer-auxbar-field-switch[aria-checked="true"] {
-    justify-content: flex-end;
     background: var(--lens-text-primary);
     color: var(--lens-bg-primary);
   }
@@ -1981,6 +1980,10 @@
     margin-inline: calc(var(--lens-space-1) / 2);
     border-radius: var(--lens-radius-full);
     background: currentColor;
+    transition: translate var(--lens-duration-settle) var(--lens-easing-weight);
+  }
+  .lens-composer-auxbar-field-switch[aria-checked="true"]::after {
+    translate: calc(var(--lens-space-8) - var(--lens-text-xs) - var(--lens-space-1)) 0;
   }
 
   .lens-composer-auxbar-write-in {

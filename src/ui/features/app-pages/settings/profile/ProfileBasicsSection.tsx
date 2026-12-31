@@ -1,3 +1,4 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { Copy, RotateCcw, Upload } from "lucide-react";
 import type {
   ProfileBundle,
@@ -89,7 +90,7 @@ export function ProfileBasicsSection({
           icon={<Copy className="lens-settings-icon-action-glyph" />}
           onClick={onCopyProfile}
         >
-          {copiedProfile ? "Copied" : "Copy profile"}
+          <CopyWord copied={copiedProfile} before="Copy profile" />
         </IconAction>
         {viewingPreset ? (
           <IconAction

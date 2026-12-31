@@ -1,7 +1,7 @@
 import { moving } from "./moving";
 import { Component, createRef, type HTMLAttributes, type ReactNode } from "react";
 import { LaidOnce } from "./laidOnce";
-import { canMove, GOES } from "./movement";
+import { canMove, GOES, LANDS } from "./movement";
 import { tellUnfolding } from "./unfolding";
 
 export const UNFOLDS = 180;
@@ -16,8 +16,13 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, "hidden"> & {
   stays?: boolean;
   /** It is shown or hidden for another reason than a press on its heading. */
   still?: boolean;
+  /** It opens from a bright line in its middle and closes into one. */
+  line?: boolean;
 };
 type State = { kept: boolean };
+/** The line comes when the text below has begun to make room, and the text comes back when only the line is left. */
+const LINE_COMES = 40;
+const LINE_LEFT = 100;
 type Before = { parts: Map<HTMLElement, DOMRect>; home: number };
 
 /** The way of the folding part itself. When the page scrolls along, it has to go with its heading:
@@ -112,17 +117,49 @@ export class Unfolds extends Component<Props, State> {
     const home = before.home - place.parentElement!.getBoundingClientRect().top;
     const box = body.getBoundingClientRect();
     const unseen = unseenOf(Math.min(box.top, box.top + home), box.height);
-    glideAround(this.laid, before.parts, this.props.open, home, unseen, timing);
+    glideAround(this.laid, before.parts, this.props.open, home, unseen, this.props.line && !this.props.open ? { ...timing, delay: LINE_LEFT } : timing);
+    if (this.props.line) {
+      this.line(body, home).onfinish = this.ends;
+      return;
+    }
     const move = body.animate(covered(this.props.open, home, unseen), { ...timing, fill: "both" });
     this.laid.moves.push(moving(move));
-    move.onfinish = () => {
-      this.laid.settle();
-      if (!this.props.open) this.setState({ kept: false });
-    };
+    move.onfinish = this.ends;
+  }
+
+  private ends = () => {
+    this.laid.settle();
+    if (!this.props.open) this.setState({ kept: false });
+  };
+
+  private line(body: HTMLElement, home: number): Animation {
+    const { open } = this.props;
+    if (open) this.laid.restyle(body, "position", "relative");
+    // The middle of what is seen: a notice can keep a distance from what stands above.
+    const [whole, notice] = [body.getBoundingClientRect(), (body.firstElementChild ?? body).getBoundingClientRect()];
+    const middle = notice.top - whole.top + notice.height / 2;
+    const slit = (sides: string) => `inset(${middle - 1}px ${sides} ${whole.height - middle - 1}px ${sides})`;
+    const line = document.createElement("i");
+    line.setAttribute("aria-hidden", "true");
+    // In front of the words and higher than the slit, which would show crumbs of them.
+    Object.assign(line.style, { position: "absolute", insetInline: "0", top: `${middle - 2}px`, height: "4px", background: "var(--lens-text-secondary)", pointerEvents: "none" });
+    body.append(line);
+    this.laid.onSettle(() => line.remove());
+    if (home) this.laid.carry(body, [0, home], [0, 0], { duration: UNFOLDS, delay: open ? 0 : LINE_LEFT, easing: GOES });
+    const all = UNFOLDS + LINE_LEFT;
+    const [lit, shape] = open ? [
+      line.animate([{ opacity: 1 }, { opacity: 1, offset: 0.2 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }], { duration: all, delay: LINE_COMES, fill: "both" }),
+      body.animate([{ clipPath: slit("0px"), opacity: 0 }, { clipPath: slit("0px"), opacity: 1, offset: 0.06 }, { clipPath: slit("0px"), opacity: 1, offset: 0.22, easing: LANDS }, { clipPath: "inset(0px 0px 0px 0px)", opacity: 1 }], { duration: all, delay: LINE_COMES, fill: "both" }),
+    ] : [
+      line.animate([{ opacity: 0 }, { opacity: 0, offset: 0.2 }, { opacity: 1, offset: 0.32 }, { opacity: 1 }], { duration: all, fill: "both" }),
+      body.animate([{ clipPath: "inset(0px 0px 0px 0px)", easing: GOES }, { clipPath: slit("0px"), offset: 0.36 }, { clipPath: slit("50%"), offset: 0.5 }, { clipPath: slit("50%") }], { duration: all, fill: "both" }),
+    ];
+    this.laid.moves.push(moving(lit), moving(shape));
+    return shape;
   }
 
   render() {
-    const { open, children, stays, still: _still, style, ...rest } = this.props;
+    const { open, children, stays, still: _still, line: _line, style, ...rest } = this.props;
     // Going: it takes no room any more, and is seen until it is covered.
     const goes = !open && this.state.kept;
     return (

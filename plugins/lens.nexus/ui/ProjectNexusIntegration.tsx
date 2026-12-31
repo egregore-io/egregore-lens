@@ -1,3 +1,4 @@
+import { NewsRings } from "@/ui/design/motion/Rings";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { humanDisplayName } from "@/lib/humanLabels";
@@ -2814,7 +2815,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
         <>
           <span className="nx-agent-ident-wrap">
             <Identicon name={label} className="nx-project-avatar" />
-            {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
+            <NewsRings count={waitingOnYou ? 1 : 0}>{waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}</NewsRings>
           </span>
           <span className="nx-project-link-name">{label}</span>
         </>
@@ -2975,11 +2976,12 @@ function unreadWords(mark: RailUnreadMark | null): { name: string; detail: strin
 /** A small count pill or a dot; the row's accessible name carries the words. */
 function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   const words = unreadWords(mark);
-  if (!mark || !words) return null;
   return (
-    <span className="nx-project-unread" data-kind={mark.kind} aria-hidden="true" title={words.detail}>
-      {mark.kind === "count" ? mark.count : null}
-    </span>
+    <NewsRings count={!mark ? 0 : mark.kind === "count" ? mark.count : mark.atLeast ?? 1}>
+      {mark && words ? <span className="nx-project-unread" data-kind={mark.kind} aria-hidden="true" title={words.detail}>
+        {mark.kind === "count" ? mark.count : null}
+      </span> : null}
+    </NewsRings>
   );
 }
 

@@ -1,8 +1,11 @@
 // The work of an exchange. Sleek tells it as one line that opens into the course of it,
 // Detailed as a quiet line for each run of steps, whose rows open to their output.
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { ChevronRight, CircleAlert, CircleCheck, CircleHelp } from "lucide-react";
 import type { ToolCallChip } from "@/lib/types";
+import { Light } from "@/ui/design/motion/Light";
+import { Rises } from "@/ui/design/motion/Rises";
+import { Swaps } from "@/ui/design/motion/Swaps";
 import type { CodexTurn, CodexTurnItem, ToolGroupItem } from "../history/types";
 import { chatEventsOf } from "../rendering/chatRenderRegistry";
 import type { ChatEvent } from "../rendering/chatEvents";
@@ -20,11 +23,15 @@ function callsOf(items: readonly CodexTurnItem[]): ToolCallChip[] {
 
 const eventsOf = (item: CodexTurnItem): readonly ChatEvent[] => (item.kind === "thinking" ? [] : chatEventsOf(item.item) ?? []);
 
-/** What the agent is at, in a few words. */
-function doing(items: readonly CodexTurnItem[]): string {
+/** The step the agent is at. */
+function stepNow(items: readonly CodexTurnItem[]): ToolCallChip | undefined {
   const last = items.at(-1);
-  const call = last?.kind === "tool-call-group"
+  return last?.kind === "tool-call-group"
     ? last.item.calls.findLast((one) => one.status === "running") ?? last.item.calls.at(-1) : undefined;
+}
+
+/** What the agent is at, in a few words. */
+function doing(call: ToolCallChip | undefined): string {
   if (!call) return "Thinking";
   if (call.words) return call.words.title;
   const text = stepText(call);
@@ -45,6 +52,7 @@ export const WorkLine = memo(function WorkLine({ turn, open, onOpenChange, onIns
   onOpenChange(id: string, open: boolean): void;
   onInspect(session: string): void;
 }) {
+  const steps = useRef<HTMLOListElement>(null);
   const { items } = turn;
   const { failed } = turn;
   const { id, live, startedAt, endedAt } = turn.work!;
@@ -52,7 +60,8 @@ export const WorkLine = memo(function WorkLine({ turn, open, onOpenChange, onIns
   const events = items.flatMap(eventsOf);
   const bad = failures(calls, events);
   const did = [summarize(calls, true), tellEvents(events)].filter(Boolean).join(", ");
-  const now = live ? doing(items) : "";
+  const step = live ? stepNow(items) : undefined;
+  const now = live ? doing(step) : "";
   const time = startedAt && endedAt && endedAt - startedAt >= 1000 ? lasted(endedAt - startedAt) : "";
   const stopped = calls.some((call) => call.status === "stopped") ? "stopped" : "";
   const unknown = calls.some((call) => call.status === "unknown") ? "result unavailable" : "";
@@ -60,13 +69,17 @@ export const WorkLine = memo(function WorkLine({ turn, open, onOpenChange, onIns
     <div className="lens-chat-work" data-open={open || undefined}
       data-chat-row-ids={items.flatMap((item) => (item.kind === "message" ? [item.item.id] : [])).join(" ") || undefined}>
       <button type="button" className="lens-chat-work-line" data-chat-fold="" aria-expanded={open} onClick={() => onOpenChange(id, !open)}>
-        {live ? <i className="lens-chat-pulse" aria-hidden /> : <ChevronRight aria-hidden className="lens-chat-chevron" />}
-        <span key={now} className="lens-chat-work-words" data-live={live || undefined}>{live ? now : did ? did.charAt(0).toUpperCase() + did.slice(1) : "Thought"}</span>
+        <Swaps name={live ? step?.id ?? "thinks" : "ended"} way="flies" className="lens-chat-work-now">
+          {live ? <i className="lens-chat-pulse" aria-hidden /> : <ChevronRight aria-hidden className="lens-chat-chevron" />}
+          {live ? <Light key={now} className="lens-chat-work-words" data-live="">{now}</Light>
+            : <span className="lens-chat-work-words">{did ? did.charAt(0).toUpperCase() + did.slice(1) : "Thought"}</span>}
+        </Swaps>
         {bad ? <em data-failed="">{bad}</em> : stopped ? <em>{stopped}</em> : unknown ? <em>{unknown}</em> : null}
         {!live && time ? <em>{time}</em> : null}
       </button>
       <DisclosureBody open={open}>
-        <ol className="lens-chat-steps">{items.map((item) => <WorkItem key={item.key} item={item} onInspect={onInspect} />)}</ol>
+        <ol ref={steps} className="lens-chat-steps">{items.map((item) => <WorkItem key={item.key} item={item} onInspect={onInspect} />)}</ol>
+        <Rises within={steps} open={open} />
       </DisclosureBody>
       {failed && !open ? <Result chip={failed} /> : failed ? <Reason chip={failed} /> : null}
     </div>
@@ -107,6 +120,7 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
   onCallOpenChange(id: string, open: boolean): void;
   onCallRawChange(id: string, raw: boolean): void;
 }) {
+  const steps = useRef<HTMLOListElement>(null);
   const { calls } = group;
   const bad = failures(calls);
   const running = calls.some((call) => call.status === "running");
@@ -120,8 +134,8 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
   return (
     <div className="lens-chat-tools" data-failed={bad ? "" : undefined}>
       <button type="button" className="lens-chat-work-line" data-chat-fold="" aria-expanded={open} onClick={() => onOpenChange(group.id, !open)}>
-        {running ? <i className="lens-chat-pulse" aria-hidden /> : <Icon aria-hidden className="lens-chat-tools-icon" />}
-        <span className="lens-chat-work-words">{summarize(calls)}</span>
+        <Swaps name={running ? "runs" : "ended"} way="drawn">{running ? <i className="lens-chat-pulse" aria-hidden /> : <Icon aria-hidden className="lens-chat-tools-icon" />}</Swaps>
+        {running ? <Light className="lens-chat-work-words">{summarize(calls)}</Light> : <span className="lens-chat-work-words">{summarize(calls)}</span>}
         <span className="lens-chat-tools-names">{names}</span>
         {bad ? <em data-failed="">{bad}</em> : stopped ? <em>stopped</em> : unknown ? <em>result unavailable</em> : lines ? <em><Lines lines={lines} /></em> : null}
         <ChevronRight aria-hidden className="lens-chat-chevron" />
@@ -130,9 +144,10 @@ export const ToolLine = memo(function ToolLine({ group, failed, open, openCalls,
         <button type="button" className="lens-chat-quiet-button lens-chat-tools-all" onClick={() => onToggleAll(group)}>{allOpen ? "Collapse all" : "Expand all"}</button>
       ) : null}
       <DisclosureBody open={open}>
-        <ol className="lens-chat-steps" aria-label={plural(calls.length, "step")}>
+        <ol ref={steps} className="lens-chat-steps" aria-label={plural(calls.length, "step")}>
           {calls.map((call) => <OpenStep key={call.id} chip={call} open={opened.has(call.id)} raw={raw.has(call.id)} onOpenChange={onCallOpenChange} onRawChange={onCallRawChange} />)}
         </ol>
+        <Rises within={steps} open={open} />
       </DisclosureBody>
       {failed && !open ? <Result chip={failed} /> : null}
     </div>

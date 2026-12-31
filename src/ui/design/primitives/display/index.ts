@@ -14,4 +14,5 @@ export { StatusRingGlyph } from "./StatusRing";
 export { ProjectMark } from "./ProjectMark";
 export { EngravedFigure } from "./EngravedFigure";
 export { LineFigure, type LineSheet } from "./LineFigure";
+export { drawWhileSeen, pictureDue } from "./lineMotion";
 export { Ribbon, type RibbonPart, type RibbonPlan } from "./Ribbon";

@@ -1,5 +1,6 @@
 // rail pages and sheets: Filter agents, channel actions, and linked
 // machine actions. Real rail state (shared prefs), real thread and link ops.
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useState } from "react";
 import {
   Archive,
@@ -325,7 +326,7 @@ export function ChannelActionsSheet({
           {error && <p role="alert">{error}</p>}
           <div className="nx-page-actions">
             <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? "Saving…" : "Save"}
+              <WorkWord busy={busy} failed={error} words={["Save", "Saving…", "Saved"]} />
             </Button>
           </div>
         </form>

@@ -3,7 +3,7 @@ import { usePictures } from "@/ui/theme-views/Picture";
 import { flushSync } from "react-dom";
 import { onceRailStill } from "@/stores/workbench/railShell";
 import { isLayoutResizeActive, subscribeLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
-import { followEdge, isDrawingHeld } from "./edgeMoves";
+import { cutOf, followEdge, isDrawingHeld } from "./edgeMoves";
 import { heldAway } from "./heldPanes";
 import { barLines, lineStrength, paneOutline, type Box } from "./sharedBarShape";
 import "./sharedBar.css";
@@ -24,6 +24,8 @@ const STATE_AT_MOST = 40;
 const BESIDE_NAME = 14;
 const LINES_WIDTH = 1200;
 const RUNS_OUT = 26;
+/** Less of a tab has no outline of its own. */
+const LEAST = 20;
 
 type Part = { key: "main" | "side"; outline: string; tab: Box | null; here: boolean };
 type Picture = {
@@ -106,12 +108,14 @@ function pictureOf({ row, plates, height }: Things): Picture | null {
     const named = name ? local(name) : null;
     const state = dot ? local(dot) : null;
     const end = named ? (state && state.w <= STATE_AT_MOST ? state.x + state.w : named.x + named.w) : 0;
-    const at = open ? local(open)
+    const [left, right] = open ? cutOf(open) : [0, 0];
+    const whole = open ? local(open) : null;
+    const at = whole ? { ...whole, x: whole.x + left, w: whole.w - left - right }
       : named?.w ? { ...named, x: box.x, w: end + BESIDE_NAME - box.x } : null;
     // Half a pixel in: a line of one pixel then stands on whole pixels.
     const top = strip ? height : box.y;
     const pane = { x: box.x + 0.5, y: top + 0.5, w: box.w - 1, h: box.y + box.h - top };
-    const tab = at && at.w ? { x: at.x + 0.5, y: 4.5, w: at.w - 1, h: height - 4 } : null;
+    const tab = at && at.w > LEAST ? { x: at.x + 0.5, y: 4.5, w: at.w - 1, h: height - 4 } : null;
     return { key, tab, here, outline: paneOutline(pane, tab, { left: false, right: index === plates.length - 1 }) };
   });
   const barred = boxes.filter((_box, index) => plates[index].strip);

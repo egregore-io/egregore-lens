@@ -248,7 +248,7 @@ export function ProjectsHomeNeeds({
       </div>}
       {!portfolio && !collapsed && (all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface variant="flush" className="project-need-panel">
         {all.length ? (
-          <NeedDiscussions rows={shown}><NeedCards keys={shown.map(({ key }) => key)} open={ctx.open}>
+          <NeedDiscussions rows={shown}><NeedCards keys={shown.map(({ key }) => key)} answered={ctx.receipts.map(({ row }) => row.key)} open={ctx.open}>
             {shown.map((row) => (
               <NeedRow key={row.key} row={row} scope={scope} />
             ))}

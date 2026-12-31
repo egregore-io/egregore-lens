@@ -6,7 +6,7 @@
 // - A small tab floats at the top right of the lane, over the conversation,
 //   clear of the composer and the scroll bar, taking no width: new messages
 //   (bold), new notifications (quieter), held messages (amber) and a steady
-//   red dot for a failed delivery. Only a new message pulses (twice). Nothing
+//   red dot for a failed delivery. Only a new message sends out a ring. Nothing
 //   new: a dim icon, still a door to look back.
 // - Hover (or focus) peeks at the newest messages; looking marks nothing.
 // - Click or Alt+I opens a panel over the dimmed conversation that stops
@@ -18,6 +18,7 @@
 //
 // Rendered inside the chat panel's overlay slot; positions itself from the
 // panel's own top occlusion and docked composer, measured, never assumed.
+import { Rings } from "@/ui/design/motion/Rings";
 import { createPortal } from "react-dom";
 import { registerInboxOpener, useInboxHeaderSlot } from "./inboxHeaderSlot";
 import { useChatSenders } from "@/lib/lensTheme";
@@ -817,7 +818,7 @@ export function LaneInbox({
   const [peek, setPeek] = useState(false);
   const peekTimer = useRef<number | null>(null);
 
-  // Only a NEW message pulses the tab: twice, then still.
+  // Only a NEW message rings: once, then still.
   const [pulse, setPulse] = useState(0);
   const lastMessages = useRef<number | null>(null);
   useEffect(() => {
@@ -1129,7 +1130,7 @@ export function LaneInbox({
         }}
       >
         {effectiveTabContent}
-        {pulse ? <span key={pulse} className="nx-inbox-pulse" aria-hidden="true" /> : null}
+        {pulse ? <span key={pulse} className="nx-inbox-pulse" aria-hidden="true"><Rings when={pulse} now /></span> : null}
       </button>,
       )}
       {peek && !open ? (

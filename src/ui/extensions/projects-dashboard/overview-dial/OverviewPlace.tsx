@@ -2,7 +2,6 @@ import { createContext, useContext, type ReactNode, type RefObject } from "react
 import { Identicon } from "@/ui/design/primitives";
 import { namedParts, ThemeView } from "@/ui/theme-views/ThemeView";
 import { StageSign, type Part, type Stage } from "./parts";
-import { RoomMotion } from "./RoomMotion";
 
 const PARTS = namedParts("Headline", "Keys", "Dial", "Needs", "Tickets", "Changes", "Agents", "Pages", "Threads");
 export type OverviewParts = Record<keyof typeof PARTS, ReactNode>;
@@ -14,7 +13,6 @@ export function Room({ children }: { children?: ReactNode }) {
   const { within, waits, opened } = useContext(RoomOf)!;
   return <div ref={within} className="od-room" data-open={opened ?? undefined} data-waits={waits ? "" : undefined}>
     {children}
-    <RoomMotion within={within} waits={waits} open={opened !== null} />
   </div>;
 }
 const COMPONENTS = { ...PARTS, Room, Face: ({ of }: { of: string }) => <Identicon seed={of} />, Sign: ({ of }: { of: Stage }) => <StageSign stage={of} /> };

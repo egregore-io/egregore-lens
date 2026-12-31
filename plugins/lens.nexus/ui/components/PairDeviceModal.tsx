@@ -1,8 +1,9 @@
 // Pair a device (pair + pair-confirm): a centred step page. Issues a
 // pairing code once remote access can reach this machine, waits for the
 // device, then compares codes and approves it with the chosen access.
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, Keyboard, Link2, Monitor, ScanLine, Smartphone } from "lucide-react";
+import { Check, Keyboard, Link2, Monitor, ScanLine, Smartphone } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import {
   formatDeviceError,
@@ -782,12 +783,8 @@ export function PairDevicePage({
               aria-label="Copy code"
               onClick={() => void copyValue(issued.pairingCode, "code")}
             >
-              {copied === "code" ? (
-                <Check size={14} aria-hidden="true" />
-              ) : (
-                <Copy size={14} aria-hidden="true" />
-              )}
-              {copied === "code" ? "Copied" : "Copy code"}
+              <CopySign copied={copied === "code"} size={14} />
+              <CopyWord copied={copied === "code"} before="Copy code" />
             </Button>
             {pairingUrl ? (
               <Button
@@ -801,7 +798,7 @@ export function PairDevicePage({
                 ) : (
                   <Link2 size={14} aria-hidden="true" />
                 )}
-                {copied === "url" ? "Link copied" : "Copy link for a browser"}
+                <CopyWord copied={copied === "url"} before="Copy link for a browser" after="Link copied" />
               </Button>
             ) : null}
           </InsetBox>

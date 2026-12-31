@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { useMovingBackgrounds } from "@/lib/lensTheme";
+import { pictureDue } from "@/ui/design/primitives";
 import type { LaunchableHarness } from "../model";
 
 const shapes: Record<LaunchableHarness, number[]> = {
@@ -133,7 +134,7 @@ export function Rosette({ kind, duration, flow, typing = false, progress = 1 }: 
       frame = 0;
       if (!layer || !visible || document.hidden || still()) return;
       const gap = now - last;
-      if (gap >= 32) {
+      if (pictureDue(now, last)) {
         last = now;
         const dt = Math.min(gap, 60) / 1000;
         const u = duration ? Math.min(1, (now - start) / duration) : 1;

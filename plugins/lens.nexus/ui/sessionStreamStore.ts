@@ -536,6 +536,8 @@ export type NexusNativeQueueState = Readonly<{
   sessionId: string;
   owner?: string;
   revision: number;
+  /** An observed tray departure removes a waiting row, never proves delivery. */
+  departedCommands?: ReadonlySet<string>;
   trayObservable: boolean;
   trayCount: number;
   trayMessageCount: number;
@@ -739,6 +741,29 @@ function sameNativeQueueState(
     }
   }
   return true;
+}
+
+function withTrayDepartures(
+  previous: NexusNativeQueueState | null,
+  next: NexusNativeQueueState | null,
+): NexusNativeQueueState | null {
+  if (!previous?.owner || !next || previous === next || previous.owner !== next.owner ||
+      previous.sessionId !== next.sessionId) return next;
+  const departed = new Set(previous.departedCommands);
+  // Only a newer, complete observation can retire a previously identified row.
+  if (previous.trayObservable && next.trayObservable && !next.sending && next.revision > previous.revision &&
+      next.trayCount === next.tray.length && next.overflowCount === next.overflow.length &&
+      next.trayMessageCount === next.tray.reduce((n, row) => n + row.messageCount, 0) &&
+      next.tray.every(row => row.origin === "bus" || row.commandId)) {
+    for (const row of previous.tray) {
+      if (row.origin !== "operator" || !row.commandId || !row.clientMessageId) continue;
+      if (next.tray.some(item => item.commandId === row.commandId || item.clientMessageId === row.clientMessageId) ||
+          next.overflow.some(item => item.id === row.commandId || item.clientMessageId === row.clientMessageId)) continue;
+      departed.add(row.commandId);
+      if (departed.size > SESSION_QUEUE_COMMAND_LIMIT) departed.delete(departed.values().next().value!);
+    }
+  }
+  return departed.size ? { ...next, departedCommands: departed } : next;
 }
 
 function acceptNativeQueueUpdate(
@@ -974,6 +999,7 @@ export type NexusSessionStreamMutation = {
   commands?: readonly NexusQueueCommand[];
   command?: NexusQueueCommand;
   nativeQueue?: NexusNativeQueueState;
+  bridgeTrayRead?: boolean;
   nativeQueueRevoked?: boolean;
   sendNowEvent?: NexusNativeQueueSendNowEvent;
   owner?: string;
@@ -5202,12 +5228,13 @@ export class NexusSessionStreamStore {
               current.nativeQueue.owner !== obsOwner)))
           ? null
           : current.nativeQueue;
-      const nextNativeQueue = acceptNativeQueueUpdate(
+      let nextNativeQueue = acceptNativeQueueUpdate(
         baseNativeQueue,
         incomingNativeQueue,
         obsOwner,
         true,
       );
+      if (mutation.bridgeTrayRead) nextNativeQueue = withTrayDepartures(baseNativeQueue, nextNativeQueue);
       noteNativeQueueSendNowState(ordering, nextNativeQueue);
       if (
         nextRuntimeSessionId === current.runtimeSessionId &&

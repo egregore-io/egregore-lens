@@ -1,3 +1,4 @@
+import { MovingList } from "@/ui/design/motion/MovingList";
 import "./comment-cards.css";
 import { useState, type ReactNode } from "react";
 import { MoreHorizontal } from "lucide-react";
@@ -36,12 +37,12 @@ export function CommentThreadPlate({
       aria-label={`Comment thread ${thread.alias}`}>
       {earlier}
       <CommentThreadScope thread={thread}>
-        <ol className="lens-comments-card-entries">
+        <MovingList as="ol" className="lens-comments-card-entries" keys={entries.map(({ id }) => id)} news="last">
           {entries.map((entry) => (
             <CommentCardEntry key={entry.id} entry={entry} when={dayClock(entry.createdAt)}
               delivery={delivery && entry.provenance === "local" ? delivery(entry) : undefined} />
           ))}
-        </ol>
+        </MovingList>
       </CommentThreadScope>
       {error}
       <footer className="lens-comments-plate-foot">

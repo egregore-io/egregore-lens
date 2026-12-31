@@ -679,7 +679,7 @@
     height: var(--lens-space-4);
     border-radius: var(--lens-radius-full);
     background: white;
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+    transition: transform var(--lens-duration-settle) var(--lens-easing-weight);
   }
 
   .lens-market-toggle[data-checked="true"] .lens-market-toggle-thumb {

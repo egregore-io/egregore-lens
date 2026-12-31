@@ -1,3 +1,5 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
+import { Choices } from "@/ui/design/motion/Choices";
 import { humanDisplayName } from "@/lib/humanLabels";
 import "./ask-user.css";
 import { QuestionReference } from "../../references/chips/QuestionReference";
@@ -221,7 +223,7 @@ function QuestionSection({
           {answer === undefined ? <span className="lens-ask-muted">Not answered</span> : answerText(answer)}
         </p>
       ) : (
-        <div
+        <Choices
           role={question.multiSelect ? "group" : "radiogroup"}
           aria-labelledby={questionId}
           className="lens-ask-options"
@@ -286,7 +288,7 @@ function QuestionSection({
               })}
             />
           </div>
-        </div>
+        </Choices>
       )}
       {discussing && expanded ? discussion : null}
     </section>
@@ -428,7 +430,7 @@ function AskUserBody({ instance }: InteractiveElementRenderProps<AskUserElementP
                 disabled={answered === 0 || sending}
                 onClick={send}
               >
-                {sending ? "Sending…" : "Send answers"}
+                <WorkWord busy={sending} failed={failed} words={["Send answers", "Sending…", "Sent"]} />
               </Button>
             ) : null}
           </div>

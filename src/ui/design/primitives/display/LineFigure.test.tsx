@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearPanelDrags, setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 import { LineFigure } from "./LineFigure";
+import { drawWhileSeen } from "./lineMotion";
 
 let frames: FrameRequestCallback[] = [];
 const picture = () => act(() => frames.splice(0).forEach((run) => run(performance.now())));
@@ -74,4 +75,22 @@ it("stands still while an edge is dragged, and is painted once when it is let go
   // The panes are told one after the other, a picture each.
   for (let n = 0; n < 4; n += 1) picture();
   expect(other).toHaveBeenCalledTimes(1);
+});
+
+it("does not begin again when the browser tells late that a drawing was seen", () => {
+  let tell = (_seen: boolean) => {};
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(told: (entries: { isIntersecting: boolean }[]) => void) { tell = (seen) => told([{ isIntersecting: seen }]); }
+    observe() {}
+    disconnect() {}
+  });
+  const paint = vi.fn();
+  const stop = drawWhileSeen(document.createElement("canvas"), paint);
+  tell(true);
+  picture();
+  expect(paint).toHaveBeenCalledOnce();
+  stop();
+  frames = [];
+  tell(true);
+  expect(frames).toHaveLength(0);
 });

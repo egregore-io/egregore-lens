@@ -1296,6 +1296,8 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       onSignIn={accountSignIn && signInHost && canSignInHere() ? () => setLogin({ source: key, harness: "opencode" }) : undefined}
       onDone={connected} />}
       model={model} noModels={noModels} keys={kind === "opencode" ? keys : undefined} localStarting={localStarting} localFirstStart={localFirstStart}
+      ownerNotice={!isRemoteLensClient() && isLocalGateway(gateway ?? snapshot.status?.offlineGatewayUrl)
+        ? snapshot.localOwnerNotice : null}
       olderDaemon={localOlderDaemon ? {
         detectedVersion: localOlderDaemon.detectedVersion,
         expectedVersion: localOlderDaemon.expectedVersion,

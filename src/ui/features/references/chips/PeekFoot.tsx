@@ -1,4 +1,5 @@
-import { Check, Copy, ArrowRight, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight, X } from "lucide-react";
+import { CopySign } from "@/ui/design/motion/CopyWords";
+import { Check, ArrowRight, ArrowUpRight, Hash, Maximize2, MessageSquare, Minimize2, SquareArrowOutUpRight, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { PeekActions } from "./ReferencePeek";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -61,7 +62,7 @@ export function CopyPeekRef({ value, inline = false }: { value: string; inline?:
   </button>;
   return <button type="button" className="lens-peek-action lens-peek-copy" aria-label={`Copy ${value}`}
     title={feedback || `Copy ${value}`} onClick={copy} onBlur={() => setFeedback("")} onMouseLeave={() => setFeedback("")}>
-    <Copy aria-hidden="true" />
+    <CopySign copied={feedback === "Copied"} />
     {feedback && <span role="status">{feedback}</span>}
   </button>;
 }

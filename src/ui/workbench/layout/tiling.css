@@ -229,11 +229,11 @@
   background: var(--lens-text-faint);
   opacity: 0.55;
   pointer-events: none;
-  transition: height 0.15s, opacity 0.15s;
+  transition: scale var(--lens-duration-fast) var(--lens-easing-standard), opacity var(--lens-duration-fast) var(--lens-easing-standard);
 }
 
 :is(.lens-tile-split-handle[data-grip], .lens-grown-pane-edge):is(:hover, :focus-visible, :active)::after {
-  height: 84px;
+  scale: 1 1.5;
   opacity: 1;
 }
 

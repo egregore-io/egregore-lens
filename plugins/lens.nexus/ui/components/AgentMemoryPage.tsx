@@ -1,6 +1,7 @@
 // Agent memory page: one agent's memory limits and restarts. Replaces
 // the old Details/Memory dialog. Memory in use, today's peak and restart
 // history come from the Gateway admin memory route.
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, SlidersHorizontal } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
@@ -366,7 +367,7 @@ function AgentMemory({ ui, member }: { ui: NexusUi; member: NexusMember }) {
             </Button>
             <Button variant="primary" disabled={limits.disabled} onClick={() => void limits.save()}>
               <Check size={15} aria-hidden="true" />
-              {mem.saving ? "Saving…" : "Save limits"}
+              <WorkWord busy={mem.saving} failed={limits.error} words={["Save limits", "Saving…", "Saved"]} />
             </Button>
             {lifecycleDisplay ? (
               <StatusPill title={lifecycleDisplay.detailLabel}>

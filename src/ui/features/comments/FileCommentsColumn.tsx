@@ -1,6 +1,7 @@
 // A file's comments as one column of cards, in the order of the file: what was
 // said, on which words, and what is not sent yet. The picked one opens in its
 // place, with its whole conversation and the field to answer in.
+import { MovingList } from "@/ui/design/motion/MovingList";
 import "./file-comments-column.css";
 import { useEffect, useRef, type ReactNode } from "react";
 import { TriangleAlert, X } from "lucide-react";
@@ -72,6 +73,7 @@ export function FileCommentsColumn({ marks, waiting, notSent, unfinished, isShow
     if (pickedResolved) show();
   }, [pickedResolved, show]);
   const card = useRef<HTMLLIElement>(null);
+  const cards = useRef<HTMLDivElement>(null);
   const picking = Boolean(children);
   useEffect(() => {
     if (picking) card.current?.scrollIntoView?.({ block: "nearest" });
@@ -84,7 +86,7 @@ export function FileCommentsColumn({ marks, waiting, notSent, unfinished, isShow
     const { location } = thread;
     const missed = notSent?.get(thread.id);
     return [
-      <li key={thread.id} className="file-comment-card">
+      <li key={thread.id} data-thread-id={thread.id} className="file-comment-card">
         <Card
           quote={location?.quote || location?.anchor || ""}
           by={writer(latest)}
@@ -130,7 +132,7 @@ export function FileCommentsColumn({ marks, waiting, notSent, unfinished, isShow
           <X aria-hidden="true" />
         </button>
       </header>
-      <div className="file-comments-cards" data-pane-scroll="comments">
+      <div ref={cards} className="file-comments-cards" data-pane-scroll="comments">
         {earlier}
         {unfinished.length ? (
           <ul aria-label="Not saved yet">
@@ -141,9 +143,8 @@ export function FileCommentsColumn({ marks, waiting, notSent, unfinished, isShow
             ))}
           </ul>
         ) : null}
-        {listed.some(Boolean) ? (
-          <ul aria-label="Comments on this file">{listed}</ul>
-        ) : null}
+        <MovingList as="ul" aria-label="Comments on this file" news="any" keys={listed.flatMap((one) => one ? [String(one.key)] : [])}
+          into={(piece) => resolved.some(({ thread }) => thread.id === piece.dataset.threadId) ? cards.current?.querySelector(".resolved-fold-line > span") : null}>{listed}</MovingList>
         <ResolvedFold threads={resolved.map(({ thread, latest }) => ({ id: thread.id, closedAt: thread.closedAt, entries: latest ? [latest] : [] }))}
           shown={fold.shown} onToggle={fold.toggle}>
           {resolved.map(({ thread, latest }) => (

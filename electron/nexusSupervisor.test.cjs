@@ -303,7 +303,9 @@ test("supervisor: adopts already-healthy external daemon and never kills it on s
   try {
     const dataHome = path.join(tmp, "lens-data");
     let spawned = 0;
+    const notices = [];
     const sup = createNexusSupervisor({
+      onStatusChange: status => notices.push(status.ownerNotice),
       rootDir: repoRoot,
       dataHome,
       nexusHome: path.join(tmp, "nexus-home"),
@@ -341,6 +343,27 @@ test("supervisor: adopts already-healthy external daemon and never kills it on s
     assert.equal(status.pid, 424242);
     assert.equal(spawned, 0);
     assert.equal(sup.isRunning(), false);
+
+    const home = path.join(tmp, "nexus-home");
+    await fsp.mkdir(home, { recursive: true });
+    const publish = (daemonBootId, ownerNotice) => fsp.writeFile(
+      path.join(home, "daemon-keyring-status.json"), JSON.stringify({ daemonBootId, ownerNotice }),
+    );
+    await publish("previous-boot", "file");
+    assert.equal((await sup.checkHealth()).ownerNotice, null);
+    for (const mode of ["locked", "unlocked", "relocked", "file"]) {
+      const before = notices.length;
+      await publish(status.daemonBootId, mode);
+      const current = await sup.checkHealth();
+      assert.equal(current.state, "healthy");
+      assert.ok(current.ownerNotice);
+      assert.equal(notices.at(-1), current.ownerNotice);
+      await sup.checkHealth();
+      assert.equal(notices.length, before + 1);
+    }
+    await publish(status.daemonBootId, "unknown");
+    assert.equal((await sup.checkHealth()).ownerNotice, null);
+    assert.equal(spawned, 0);
 
     // Calling restart() while adopted MUST NOT spawn a second daemon!
     const restartRes = await sup.restart({ reason: "renderer_restart" });

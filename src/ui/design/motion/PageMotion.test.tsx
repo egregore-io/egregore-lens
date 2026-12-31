@@ -40,19 +40,19 @@ it("a page deeper pushes the old one to the left, and the way back to the right"
   expect(move("Changes")!.from.translate).toBe("-500px 0px");
 });
 
-it("another view of the same page fades over", () => {
+it("another view of the same page stands there at once", () => {
   const { rerender } = render(<Pages page="Cards" />);
   rerender(<Pages page="List" />);
-  expect(move("List")!.from.opacity).toBe(0);
-  expect(move("Cards")!.to.opacity).toBe(0);
+  expect(moves).toEqual([]);
+  expect(screen.queryByText("Cards")).toBeNull();
 });
 
-it("overtaken, only the last page is left", () => {
-  const { rerender } = render(<Pages page="Cards" />);
-  rerender(<Pages page="List" />);
-  rerender(<Pages page="Map" />);
+it.each([["a page deeper", 2], ["another view on the same level", 1]])("overtaken by %s, only the last page is left", (_name, depth) => {
+  const { rerender } = render(<Pages page="Cards" depth={0} />);
+  rerender(<Pages page="One" depth={1} />);
+  rerender(<Pages page="Other" depth={depth} />);
   expect(screen.queryByText("Cards")).toBeNull();
-  act(() => moves.at(-1)!.onfinish!());
+  act(() => moves.at(-1)?.onfinish?.());
   expect(document.querySelectorAll("section")).toHaveLength(1);
 });
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import concurrent.futures
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -544,6 +545,30 @@ async def _call_daemon(
         raise
     except (OSError, EOFError, asyncio.IncompleteReadError, TimeoutError, ValueError, UnicodeDecodeError):
         raise DaemonIpcUnavailable("Local Nexus daemon IPC connection failed") from None
+
+
+async def gateway_owner_request(
+    method: str, origin: str, path_and_query: str, body: bytes, *,
+    nexus_home: Path, before_write: Callable[[], None],
+) -> tuple[int, bytes]:
+    """Send one signed owner request. A failed exchange may already have changed state."""
+    if not _desktop_backend():
+        raise DaemonIpcUnavailable("Gateway owner requests require the desktop backend")
+    name = "local.gateway.ownerRequest"
+    result = await _call_daemon(
+        {"mode": "query", "method": name, "params": {
+            "method": method, "origin": origin, "pathAndQuery": path_and_query,
+            "bodyBase64": base64.b64encode(body).decode("ascii"),
+        }},
+        label=name, nexus_home=nexus_home, timeout=17.0, before_write=before_write,
+    )
+    status, encoded = result.get("status"), result.get("bodyBase64")
+    if type(status) is not int or not (200 <= status < 300 or 400 <= status < 600) or not isinstance(encoded, str):
+        raise DaemonIpcUnavailable("Invalid Gateway owner response")
+    try:
+        return status, base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise DaemonIpcUnavailable("Invalid Gateway owner response body") from None
 
 
 async def query_agents_doctor(

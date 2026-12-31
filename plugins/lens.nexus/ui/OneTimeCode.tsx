@@ -1,3 +1,4 @@
+import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { useEffect, useRef, useState } from "react";
 
 /**
@@ -24,7 +25,7 @@ export function OneTimeCode({ label, value, copy }: { label: string; value: stri
     <div className="nx-md-once">
       <textarea ref={field} className="nx-md-once-code" readOnly rows={3} spellCheck={false} aria-label={label} value={value}
         onFocus={(event) => event.currentTarget.select()} />
-      <button type="button" className="nx-md-btn" data-tone="key" onClick={() => void press()}>{said === "Copied" ? said : copy}</button>
+      <button type="button" className="nx-md-btn" data-tone="key" onClick={() => void press()}><CopyWord copied={said === "Copied"} before={copy} /></button>
       <span className="nx-md-sheet-sub" role="status">{said === "Copied" ? "" : said}</span>
     </div>
   );

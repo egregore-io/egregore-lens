@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeHistoryController } from "./bridgeHistory";
 import { BridgeLiveHub, joinHistoryWithBridgeRows, type BridgeLiveTransport } from "./bridgeChatReader";
 import {
@@ -138,10 +138,31 @@ describe("a chat put together from what is saved and what is live", () => {
     const n = nexus(); n.connect();
     n.chat.openSession(WHERE.agentId, WHERE.sessionId);
     n.asked[0]!.answer(page([turn("t_2", [block(2, "two")])], { hasMore: true, nextBefore: "older" })); await n.settle();
-    void n.chat.loadEarlier(WHERE.agentId, WHERE.sessionId);
-    n.asked[1]!.refuse("busy"); await n.settle();
-    expect(n.state()?.error).toBeTruthy();
-    expect(n.texts()).toEqual(["two"]);
+    vi.useFakeTimers();
+    try {
+      const first = n.chat.loadEarlier(WHERE.agentId, WHERE.sessionId);
+      n.asked[1]!.refuse("busy");
+      await first;
+      expect(n.state()?.error).toBeNull();
+      expect(n.texts()).toEqual(["two"]);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(n.asked[2]!.params).toMatchObject({ before: "older" });
+      n.asked[2]!.refuse("busy");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(n.state()?.olderError).toBeTruthy();
+      expect(n.state()?.error).toBe(n.state()?.olderError);
+      expect(n.texts()).toEqual(["two"]);
+
+      const retry = n.chat.retryEarlier(WHERE.agentId, WHERE.sessionId);
+      expect(n.asked[3]!.params).toMatchObject({ before: "older" });
+      n.asked[3]!.answer(page([turn("t_1", [block(1, "one")])]));
+      await retry;
+      expect(n.state()?.error).toBeNull();
+      expect(n.texts()).toEqual(["one", "two"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not build saved rows anew for every live piece", async () => {

@@ -841,6 +841,18 @@ it("waits a minute for the bundled service before offering a manual retry", asyn
   }
 });
 
+it("shows the local keyring notice only for the local computer while offline", async () => {
+  for (const offlineGatewayUrl of ["https://remote.example", "http://127.0.0.1:4100"]) {
+    const { ui, snapshot } = fixture();
+    Object.assign(snapshot.status, { connected: false, gatewayUrl: undefined, offlineGatewayUrl });
+    Object.assign(snapshot, { localOwnerNotice: "Local owner notice" });
+    const view = render(<FirstChat ui={ui} landing />);
+    await act(async () => {});
+    expect(!!screen.queryByText("Local owner notice")).toBe(offlineGatewayUrl === "http://127.0.0.1:4100");
+    view.unmount();
+  }
+});
+
 it("shows first-start copy and waits two minutes before failing when Nexus is young, then connects on its own", async () => {
   vi.useFakeTimers();
   try {

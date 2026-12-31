@@ -1,3 +1,4 @@
+import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FileText, History, X } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives/controls";
@@ -263,7 +264,7 @@ export function SkillFilePanel({
             <span className="lens-roles-spacer" />
             <Button size="sm" variant="quiet" onClick={() => setEditing(false)} disabled={saving}>Discard</Button>
             <Button size="sm" variant="primary" onClick={() => void save()} disabled={saving}>
-              {saving ? "Saving…" : "Save"}
+              <WorkWord busy={saving} failed={saveError} words={["Save", "Saving…", "Saved"]} />
             </Button>
           </div>
         </>

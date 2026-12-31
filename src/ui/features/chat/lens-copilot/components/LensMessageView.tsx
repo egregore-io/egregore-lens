@@ -586,6 +586,10 @@ export function LensMessageView({
   // the paint. The list moves its scroll place at once, so its rows have to move in the same picture.
   const [, redraw] = useReducer((times: number) => times + 1, 0);
   const heightTold = useRef(false);
+  /** The chat has just got another width: until the next picture everything about it is drawn at once. */
+  const rewraps = useRef(false);
+  /** So long after another width its turns still get their new places. */
+  const replacesUntil = useRef(0);
   const redrawWaits = useRef(false);
   const virtualizer = useVirtualizer({
     onChange: () => {
@@ -594,7 +598,7 @@ export function LensMessageView({
       queueMicrotask(() => {
         redrawWaits.current = false;
         // Avoid synchronous flushSync during mount or active movement so tab switches never stall.
-        if (!mountedRef.current || isMovementActive()) redraw();
+        if (!mountedRef.current || (isMovementActive() && !rewraps.current)) redraw();
         else flushSync(redraw);
       });
     },
@@ -723,6 +727,9 @@ export function LensMessageView({
     sizedFor.current = heights;
     if (!virtualize || !contentRef.current) return;
     if (!pinnedRef.current) comesBack.current = true;
+    // The last turn gets another height too, but nothing has been written: whoever is at the end stays there,
+    // without the glide that a growing answer has.
+    replacesUntil.current = initialSettleUntilRef.current = performance.now() + 600;
     const capturedHeights = heights;
     let cancelled = false;
     let unsubMovement: (() => void) | null = null;
@@ -747,6 +754,8 @@ export function LensMessageView({
         }
       }
       virtualizerRef.current.measure();
+      if (!pinnedRef.current) return;
+      replacesUntil.current = initialSettleUntilRef.current = performance.now() + 600;
     };
 
     // Defer the width/version row sweep while movement is active when ResizeObserver
@@ -860,6 +869,8 @@ export function LensMessageView({
     [follow, scrollEl, activeRows.length],
   );
 
+  const drawnWidth = useRef(contentWidth);
+  drawnWidth.current = contentWidth;
   // Measure content width AND viewport height synchronously before first paint
   // (useLayoutEffect) so narrow panes/phones never flash at the 720px default
   // and the first screenful turn count matches the live viewport height.
@@ -895,7 +906,12 @@ export function LensMessageView({
             sawColumn = true;
             const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, Math.round(entry.contentRect.width));
             rememberColumnWidth(threadKey, nextWidth);
-            setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+            if (pinnedRef.current && mountedRef.current && nextWidth !== drawnWidth.current) {
+              // Told after the layout and before the paint: in this same picture the last line stands where it stood.
+              rewraps.current = true;
+              requestAnimationFrame(() => { rewraps.current = false; });
+              queueMicrotask(() => { if (mountedRef.current) flushSync(() => setContentWidth(nextWidth)); });
+            } else setContentWidth((prev) => (prev === nextWidth ? prev : nextWidth));
           } else if (entry.target === scrollEl && entry.contentRect) {
             sawScroll = true;
             const nextHeight = Math.max(0, Math.round(entry.contentRect.height));
@@ -1547,7 +1563,14 @@ export function LensMessageView({
     if (!virtualize || !pinnedRef.current || !hasRows) return;
     if (start === before.start && virtualTotalSize >= before.total && performance.now() >= initialSettleUntilRef.current) return;
     scrollToBottom();
-  }, [hasRows, scrollToBottom, virtualTotalSize, virtualize, visibleTurns]);
+    // With another width the end is far from where it was. The list would hear of that only after the paint, and have
+    // no rows there. A pane that is hidden or not laid out yet has no end: the list would draw its oldest rows.
+    const list = virtualizerRef.current;
+    if (!scrollEl || performance.now() >= replacesUntil.current || scrollEl.scrollHeight <= scrollEl.clientHeight) return;
+    if (Math.abs(scrollEl.scrollTop - (list.scrollOffset ?? 0)) <= scrollEl.clientHeight) return;
+    list.scrollOffset = scrollEl.scrollTop;
+    redraw();
+  }, [hasRows, scrollEl, scrollToBottom, virtualTotalSize, virtualize, visibleTurns]);
 
   // Hydrated transcripts can replace an entire virtual window at the same
   // row count, and Markdown/tool renderers can expand after the first ref

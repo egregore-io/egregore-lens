@@ -60,7 +60,7 @@ export function GrownPaneEdge({ onLeave }: {
       }
       pane.style.width = "";
       delete content.dataset.sideMotion;
-      if (!isCalm()) pane.animate?.([{ width: `${width}px` }, { width: `${all}px` }], { duration: GROW_MS / 2, easing: GROW_EASING });
+      if (!isCalm()) pane.animate?.([{ translate: `${all - width}px 0` }, { translate: "0 0" }], { duration: GROW_MS / 2, easing: GROW_EASING });
     };
     letGo.current = () => {
       stop();

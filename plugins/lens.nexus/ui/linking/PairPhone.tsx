@@ -1,6 +1,7 @@
 // Pairing a phone from start to end in one place: scan, compare the number, done.
+import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check } from "lucide-react";
 import { QrTile } from "../components/access/AccessKit";
 import { pairingUrlFor } from "../components/PairDeviceModal";
 import type { DeviceScope, IssuedEnrollment } from "../devicesApi";
@@ -184,7 +185,7 @@ export function PairPhone({ ui, model, busyKey, actions, onBack, onClose }: {
       <p className="nx-md-sheet-sub nx-md-waits" role="status">Waiting for your phone<small>Works once, until {clock(issued.expiresAt)}</small></p>
       {error ? <p className="nx-md-sheet-sub" role="alert">{error}</p> : null}
       <div className="nx-md-actions">
-        <button type="button" className="nx-md-btn" onClick={() => void copy()}><Copy size={15} aria-hidden="true" />{copied ? "Copied" : "Copy link for a browser"}</button>
+        <button type="button" className="nx-md-btn" onClick={() => void copy()}><CopySign copied={copied} size={15} /><CopyWord copied={copied} before="Copy link for a browser" /></button>
         <button type="button" className="nx-md-btn" data-tone="quiet" onClick={() => setTyping(!typing)}>
           {typing ? "Show the picture to scan" : "Use a code instead"}
         </button>

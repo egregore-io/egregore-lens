@@ -7,6 +7,7 @@ import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { createDefaultLayout, createIdFactory, leafTabIds, mainPaneLeaf, openTab, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { getPreviewPlacement, setPreviewPlacement } from "@/stores/workbench/explorer/previewPlacement";
+import { followEdge } from "./edgeMoves";
 import { TAB_DROP_DWELL_MS } from "./paneTabStripModel";
 import { TiledLayout } from "./TiledLayout";
 
@@ -35,7 +36,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  document.querySelectorAll(".lens-tab-in-hand, .lens-tab-lands").forEach((element) => element.remove());
+  document.querySelectorAll(".lens-tab-in-hand, .lens-lands").forEach((element) => element.remove());
   vi.runOnlyPendingTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -109,8 +110,13 @@ it("Escape puts it back", async () => {
   const lens = mount();
   take(lens.board, 150);
   send("pointermove", 20, 20);
+  const drawn = vi.fn();
+  const forget = followEdge("draw", drawn);
   act(() => { fireEvent.keyDown(document.body, { key: "Escape" }); });
   await act(async () => {});
+  // The others are back too, and the outline of the open one with them.
+  expect(drawn).toHaveBeenCalled();
+  forget();
   send("pointerup", 20, 20);
   expect(lens.main()).toEqual([lens.chat, lens.board]);
   expect(inHand()).toBeNull();
@@ -121,11 +127,11 @@ it("at the right end it opens the closed side", async () => {
   const lens = mount();
   take(lens.board, 150);
   send("pointermove", 650, 300);
-  expect(document.querySelector(".lens-tab-lands")).not.toBeNull();
+  expect(document.querySelector(".lens-lands")).not.toBeNull();
   send("pointerup", 650, 300);
   await act(async () => {});
   expect(lens.side()).toEqual([lens.board]);
-  expect(document.querySelector(".lens-tab-lands")).toBeNull();
+  expect(document.querySelector(".lens-lands")).toBeNull();
 });
 
 it("over the side it is taken once the pointer rests there; in passing nothing changes", async () => {

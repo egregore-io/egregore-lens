@@ -14,7 +14,7 @@ const WHY: Readonly<Record<string, string>> = {
 };
 /** What is engraved on the parts. All of it are names from the code. */
 export const ENGRAVED = {
-  front: ["canonicalJson", "signOperatorRequest", "encodeFrame", "recordWalOffset", "broadcast", "addLiveFrame"],
+  front: ["canonicalJson", "createOperatorSigner", "sdkDesktopProof", "recordLiveEvent", "broadcast", "addLiveFrame"],
   iris: ["ALLOWED_REQUEST_METHODS", "ALLOWED_CORE_QUERIES", "ALLOWED_LIVE_COMMANDS"],
   mount: ["lens-bridge.sock", "live.subscribe", "live.command"],
   plugins: ["accounts", "Action Board", "proxy", "video", "identities", "changes", "mcp-hub", "slides"],

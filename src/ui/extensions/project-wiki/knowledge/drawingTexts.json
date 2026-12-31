@@ -15,20 +15,20 @@
   "list": {
    "name": "IPC allowlist",
    "note": "List of allowed requests",
-   "says": "A window should only be able to ask for actions that belong in the user interface, never attach its own proof of identity. Before forwarding anything, this layer checks the request against fixed lists of allowed actions and deletes any proof sent by the window (ALLOWED_LIVE_COMMANDS). Anything not listed is refused immediately.",
-   "file": "electron/bridgeLiveHost.cjs"
+   "says": "Electron checks which window sent the request, whether its grant (a temporary permission) is current, and whether the action is allowed. For a prompt it also checks the agent and session against the list of agents Nexus supplied for that grant.",
+   "file": "electron/nexusPort.cjs"
   },
   "main": {
    "name": "Main process",
    "note": "Runs windows and signing",
-   "says": "The window cannot open sockets or hold private keys, and multiple open windows should share one connection to the Lens bridge instead of opening their own. Electron's main process manages the windows, hosts the mobile server, and owns the bridge connection (createBridgeLiveHost). The Python host has its own daemon socket connection (daemon_ipc.py), while the signing key exists only in the main process.",
+   "says": "Electron’s main process manages the windows and shares one connection to the Lens bridge across them. The main process and the Python backend each register their own key with Nexus. Neither shares its private key with the window.",
    "file": "electron/main.cjs"
   },
   "key": {
    "name": "Request signer",
-   "note": "Signs every outgoing command",
-   "says": "Agents run on the same computer and can reach the same local socket, so Nexus needs proof that a command came from you and was not altered on the way. At startup, the main process creates a fresh Ed25519 key pair in memory and registers the public key with Nexus. For each command it calculates a SHA-256 digest, which is a fixed fingerprint of the content, adds a single use random value called a nonce, and signs them (signOperatorRequest).",
-   "file": "src/host/bridgeLive.ts"
+   "note": "Signs requests you make",
+   "says": "Lens signs every request it makes on your behalf, including reads and subscriptions. For a chat prompt, Electron signs the command first and then the whole call. Each signature uses a fresh random value so Nexus can spot a replay.",
+   "file": "src/host/operatorProof.ts"
   },
   "host": {
    "name": "TypeScript host",
@@ -45,13 +45,13 @@
   "line": {
    "name": "Bridge socket",
    "note": "Open line to bridge",
-   "says": "Sending requests and live output over one shared socket mixes messages together unless both sides agree where each one begins and ends. This client puts a four byte length number in front of every JSON message, up to 16 MiB, and keeps the connection to lens-bridge.sock open (encodeFrame). It also remembers how far it read in each open turn so a reconnect continues without missing text.",
+   "says": "Sending requests and live output over one shared socket mixes messages together unless both sides agree where each one begins and ends. This client puts a four byte length number in front of every JSON message, up to 16 MiB, and keeps the connection to lens-bridge.sock open (encodeFrame). When Lens reconnects, the bridge sends a snapshot of the open turns and then streams new pieces.",
    "file": "src/host/bridgeLive.ts"
   },
   "bridge": {
    "name": "Lens bridge",
    "note": "Helper plugin next to Nexus",
-   "says": "Desktop windows can reload or restart while an agent is still writing an answer, and their requests must stay in order without trusting a middleman with your signing key. This small Rust plugin sits next to the Nexus daemon, keeps one queue per agent, writes live answer pieces to disk before forwarding them, and manages lens.db. It holds no signing key and passes signed commands to Nexus unchanged.",
+   "says": "The bridge streams live replies to Lens and manages lens.db. Electron sends your signed prompt directly to Nexus so the daemon can check which process sent it.",
    "file": null
   },
   "sock": {
@@ -62,26 +62,26 @@
   },
   "lanes": {
    "name": "Command lanes",
-   "note": "One queue per agent",
-   "says": "Two messages to the same agent must arrive in the order you sent them, but a slow agent should not hold up the others. The bridge therefore keeps a separate queue for each agent and works through each one strictly in order (extract_command_lane). Questions such as loading a history do not wait in these queues.",
+   "note": "Keeps forwarded commands in order",
+   "says": "Commands that go through the bridge wait in a queue for their target, such as one agent, so a slow one does not hold up the others (extract_command_lane). Your prompts go directly to Nexus and do not use these queues.",
    "file": "plugins/nexus-lens/src/socket_server.rs"
   },
   "pass": {
    "name": "Forwarder",
-   "note": "Sends signed commands unchanged",
-   "says": "If the bridge edited a command before sending it to Nexus, the signature made in Lens would no longer match. It therefore forwards each signed command to the Nexus daemon exactly as it arrived (forward_call). Because it has no private key and makes no permission checks, Lens never has to trust the bridge with message integrity.",
+   "note": "Forwards requests to Nexus",
+   "says": "The bridge has Nexus check the signature on each desktop request it receives. It can forward requests to the daemon, but it cannot sign a command on your behalf.",
    "file": "plugins/nexus-lens/src/socket_server.rs"
   },
   "wal": {
    "name": "Turn log",
-   "note": "Saves live pieces on disk",
-   "says": "While an agent is still replying, its newest words are not in the finished history yet, so closing or restarting Lens could lose them. This log appends each incoming piece to a small file for that open turn and ignores duplicate piece numbers before Lens sees it (live_wal.rs). It deletes the turn file only after recording that the turn is complete in completed-turns.log.",
+   "note": "Holds the running reply in memory",
+   "says": "While an agent is still replying, its newest words are not in the finished history yet. This log keeps the pieces of the open turn in memory and ignores duplicates, so a window that reconnects gets them again. It drops them once PACT has recorded the turn.",
    "file": "plugins/nexus-lens/src/live_wal.rs"
   },
   "live": {
    "name": "Event stream",
    "note": "Receives live daemon events",
-   "says": "Asking Nexus repeatedly whether an agent has written new words would waste work and add delay. Instead, this reader keeps a long lived subscription open to the Nexus daemon socket and reconnects if the daemon restarts (ingest_core_frame). As each new piece arrives, it hands it to the turn log to save on disk and then wakes waiting Lens windows.",
+   "says": "Asking Nexus repeatedly whether an agent has written new words would waste work and add delay. Instead, this reader keeps a long lived subscription open to the Nexus daemon socket and reconnects if the daemon restarts (ingest_core_frame). As each new piece arrives, it hands it to the turn log and then wakes waiting Lens windows.",
    "file": "plugins/nexus-lens/src/live_stream.rs"
   },
   "db": {
@@ -99,7 +99,7 @@
   "check": {
    "name": "Proof check",
    "note": "Checks your signature",
-   "says": "Agents run on the same computer and can reach the same socket, so Nexus has to make sure that a command really comes from you. It first refuses callers identified as agents or running inside a managed agent process tree, then calculates the SHA-256 digest of the command again and checks your signature against it (verify_proof). A command that was changed on the way, is older than 60 seconds, or reuses a nonce is refused.",
+   "says": "Nexus checks which process sent the request and verifies the signature on the whole call. For a chat prompt it also checks the signature on the command inside it. Nexus refuses altered requests and reused signatures.",
    "file": "daemon/daemon_ipc/live_command.rs"
   },
   "once": {
@@ -238,32 +238,12 @@
     },
     {
      "id": "key",
-     "says": "creates a SHA-256 digest (a fingerprint of the command) and signs it with a single use nonce, proving it came from you.",
+     "says": "signs the command, signs the whole call with a fresh nonce and sends it directly to Nexus.",
      "carries": "prompt command"
     },
     {
-     "id": "line",
-     "says": "puts a four byte length header in front of the message so the receiver knows where it ends, then sends it over the open socket.",
-     "carries": "signed command"
-    },
-    {
-     "id": "sock",
-     "says": "takes the framed message off the shared local socket that serves every open Lens window.",
-     "carries": "signed command"
-    },
-    {
-     "id": "lanes",
-     "says": "places the message in this agent's own queue, so its messages stay in order without holding up other agents.",
-     "carries": "signed command"
-    },
-    {
-     "id": "pass",
-     "says": "forwards the signed command untouched to the daemon, because any change would break the signature.",
-     "carries": "signed command"
-    },
-    {
      "id": "check",
-     "says": "refuses agent callers, recalculates the digest, and checks the signature, boot ID, age, and unused nonce before letting the command in.",
+     "says": "checks the sending process and both signatures before accepting the command.",
      "carries": "signed command"
     },
     {
@@ -313,7 +293,7 @@
     },
     {
      "id": "wal",
-     "says": "drops duplicates and writes the piece to this turn's file on disk before forwarding, so restarting Lens loses nothing.",
+     "says": "drops duplicates and keeps the piece in memory, so Lens can catch up when you reopen it.",
      "carries": "live piece"
     },
     {
@@ -323,7 +303,7 @@
     },
     {
      "id": "line",
-     "says": "records how far it read in this turn's file, so a reconnect picks up right after this piece.",
+     "says": "passes the piece to Electron, which keeps it in memory so a reloaded window can catch up.",
      "carries": "live piece"
     },
     {
@@ -631,12 +611,12 @@
  },
  "closed": {
   "mainbox": [
-   "checks that the window may ask and signs the command before sending it out.",
+   "checks the window’s request, signs the command and the whole call, and sends it directly to Nexus.",
    "tracks where reading stopped and shares each new live piece with every open window."
   ],
   "bridge": [
-   "puts the signed command in this agent's queue and passes it to Nexus unchanged.",
-   "saves the live piece to disk first, then sends it ahead of normal replies."
+   "streams live replies from Nexus to Lens.",
+   "sends live updates ahead of ordinary replies."
   ],
   "daemon": [
    "checks your signature, skips duplicates, saves the message in its database, and routes it to the agent.",
@@ -659,7 +639,7 @@
    "also": "Losing the relay destroys no data because it only forwards encrypted streams and stores no conversations or agent state."
   },
   "the bridge": {
-   "stops": "Lens cannot load chat history, stream live replies, or send new chat messages, because those run over the bridge socket. A message you try to send is refused with a clear error instead of disappearing. Shared comments also pause because the bridge plugin stores them in lens.db.",
+   "stops": "Lens needs the bridge for chat history and live replies. While it is disconnected, Lens also pauses new prompts so you can see the answer when you send one. Shared comments depend on the bridge plugin’s storage.",
    "stays": "Running agents keep working and Nexus keeps recording their output, because agents are owned by the daemon and not by the bridge.",
    "also": "Lens reconnects automatically, first after 250 ms and then at growing intervals of up to 60 s. Once back, it sends the last position it read for each open turn and receives only the missing pieces."
   },

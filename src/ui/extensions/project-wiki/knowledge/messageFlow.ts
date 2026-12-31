@@ -20,7 +20,7 @@ export type Flow = Readonly<{ id: "out" | "back"; name: string; steps: readonly 
 const UI = "plugins/lens.nexus/ui/", HOST = "src/host/bridgeLive.ts", MAIN = "electron/bridgeLiveHost.cjs", RUST = "plugins/nexus-lens/src/", CORE = "core/crates/nexus/src/daemon/";
 const CALL = "m-41", AGENT = "a-ada", SESSION = "s-7";
 export const commandOf = (text: string) => ({ callId: CALL, method: "chat.prompt", params: { name: "Ada", text, clientMessageId: CALL, agentId: AGENT, expectedSessionId: SESSION } });
-const proofOf = (digest: string) => ({ daemonBootId: "boot-9", action: "live.command", targetDigest: digest, nonce: "once-only", issuedAtMs: "now", attestation: "this key belongs to the person here", sig: "Ed25519 signature" });
+const proofOf = (digest: string) => ({ daemonBootId: "boot-9", action: "live.command", targetDigest: digest, nonce: "once-only", issuedAtMs: "now", attestation: "Nexus registered this key for this process", sig: "Ed25519 signature" });
 const signed = ({ text, digest }: Example) => ({ ...commandOf(text), operatorProof: proofOf(digest) });
 const lens = (step: Omit<FlowStep, "repository">): FlowStep => ({ ...step, repository: "Lens" });
 const nexus = (step: Omit<FlowStep, "repository">): FlowStep => ({ ...step, repository: "Nexus" });
@@ -46,75 +46,46 @@ const send = lens({ id: "send", place: "window", fn: "NexusUi.send", file: `${UI
   agentId: lane.args.agentId,
   expectedSessionId: lane.args.sessionId,
 });`, carries: ({ text }) => commandOf(text).params });
-const run = lens({ id: "command", place: "window", fn: "BridgeCommandsClient.runLiveCommand", file: `${UI}bridgeCommands.ts`,
-  does: "Wraps the prompt in a live.command request, reusing clientMessageId as the command's callId.",
-  why: "Routing every command through this one helper guarantees every call ends in one known outcome: done, checking, rejected, not_sent, or unknown.",
-  code: `const raw = await this.hub.request("live.command", {
-  callId,
-  method: innerMethod,
-  params: innerParams,
-});
-return parseBridgeCommandOutcome(callId, raw);`, carries: ({ text }) => commandOf(text) });
-const preload = lens({ id: "preload", place: "window", fn: "bridgeLive.request", file: "electron/preload.cjs",
-  does: "Forwards the request from the isolated window into the Electron main process over the lens:bridge-live-request IPC channel.",
-  why: "The window has no direct access to files, sockets, or keys, so it can request only the actions exposed here.",
-  code: `request: (method, params) => ipcRenderer.invoke("lens:bridge-live-request", { method, params }),`, carries: ({ text }) => ({ method: "live.command", params: commandOf(text) }) });
-const allow = lens({ id: "allow", place: "main", fn: "createBridgeLiveHost.connect", file: MAIN,
-  does: "Checks the outer method and inner command against ALLOWED_REQUEST_METHODS and ALLOWED_LIVE_COMMANDS, refusing anything unlisted, and deletes any operatorProof supplied by the window.",
-  why: "Only the main process may prove your identity; any proof sent from rendered window code is discarded before signing.",
-  code: `if (!ALLOWED_REQUEST_METHODS.has(method)) {
-  return { ok: false, error: \`Unsupported bridge method: \${method}\`, kind: "forbidden" };
-}
+const run = lens({ id: "command", place: "window", fn: "BridgeCommandsClient.promptChat", file: `${UI}bridgeCommands.ts`,
+  does: "Lens gives the Nexus SDK your text, the agent and session IDs, and the message ID. The SDK uses the message ID as the callId for chat.prompt.",
+  why: "The session ID keeps the message tied to the conversation you chose.",
+  code: `const callId = input.clientMessageId.trim();
 …
-// Never accept an operatorProof from renderer IPC; only the main process signs commands.
+return this.tellArrival(input, callId, () => this.agentCall(callId, false, binding =>
+  new Agent(binding, { agentId, name, sessionId }).send(text, callId)));`, carries: ({ text }) => commandOf(text) });
+const preload = lens({ id: "preload", place: "window", fn: "openNexus", file: "electron/preload.cjs",
+  does: "When a window connects, Electron gives it a grant, a temporary permission with its own ID. The window sends that ID with each request over the lens:nexus channel.",
+  why: "Electron can tell whether the request belongs to this window and whether the grant is still valid.",
+  code: `openNexus: (generation, bytes) => ipcRenderer.invoke("lens:nexus", generation, bytes),`, carries: ({ text }) => ({ mode: "query", method: "live.command", params: commandOf(text) }) });
+const allow = lens({ id: "allow", place: "main", fn: "nexusWindows.dispatch", file: "electron/nexusPort.cjs",
+  does: "Electron checks the window and its grant. For a prompt it checks the agent and session against the roster Nexus supplied for that grant.",
+  why: "A name alone cannot tell Electron which session should receive your message.",
+  code: `if (call.method === "live.command" && roster !== scope.rows.get("Agent")) return false;
 …
-if (!ALLOWED_LIVE_COMMANDS.has(innerMethod)) {`, carries: ({ text }) => commandOf(text) });
-const sign = lens({ id: "sign", place: "main", fn: "signOperatorRequest", file: HOST,
-  does: "Computes the canonical JSON SHA-256 digest of the command via canonicalTargetDigest, adds a random one-time nonce, timestamp, and daemonBootId, and signs those bytes with the main process Ed25519 key.",
-  why: "The key is generated in memory when Lens starts and never leaves the main process, so every byte of the command is tied to you and cannot be replayed.",
-  code: `const targetDigest = canonicalTargetDigest(signedTarget);
+return sdk.permits(call, { capabilities: scope.nexus.capabilities, lookup }) &&
+  (call.method !== "live.command" || bound);`, carries: ({ text }) => commandOf(text) });
+const sign = lens({ id: "sign", place: "main", fn: "createOperatorSigner.proof", file: "src/host/operatorProof.ts",
+  does: "Lens signs every request it makes on your behalf, including reads and subscriptions. For a chat prompt, it first signs the command itself.",
+  why: "The signature covers a SHA-256 fingerprint of the command, the action, the ID of the running daemon and the time. A fresh random value called a nonce lets Nexus reject a reused signature.",
+  code: `const targetDigest = canonicalTargetDigest(target);
 const nonce = randomUUID();
 const issuedAtMs = Date.now();
-const signingBytes = Buffer.from(
-  \`nexus-operator-proof-v1\\n\${att.daemonBootId}\\n\${proofAction}\\n\${targetDigest}\\n\${nonce}\\n\${issuedAtMs}\`,
-  "utf8",
-);
-const sig = cryptoSign(null, signingBytes, att.privateKey).toString("base64");`, carries: signed });
-const frame = lens({ id: "frame", place: "main", fn: "encodeFrame", file: HOST,
-  does: "Prepends a four byte big endian length header to the JSON payload (refusing anything over 16 MiB) and writes it to lens-bridge.sock.",
-  why: "A socket carries one continuous byte stream, so the length header tells the bridge exactly where each message ends.",
-  code: `const header = Buffer.alloc(4);
-header.writeUInt32BE(body.length);
-return Buffer.concat([header, body]);`, carries: example => ({ id: "request-1", method: "live.command", params: signed(example) }) });
-const laneStep = lens({ id: "lane", place: "bridge", fn: "classify_request", file: `${RUST}socket_server.rs`,
-  does: "Classifies mutating commands as ordered and places this prompt into the lane named after its stable target (agent:<id> or session:<id>) via extract_command_lane.",
-  why: "Two messages to the same agent stay strictly in order, while other agents and read queries proceed without waiting behind them.",
-  code: `"core.query" | "live.command.status" => DispatchKind::ConcurrentQuery,
-"live.command" | "core.command" | "session.compact" => DispatchKind::OrderedCommand {
-    lane: extract_command_lane(method, &req["params"]),
-},`, carries: example => ({ lane: `agent:${AGENT}`, method: "live.command", params: signed(example) }) });
-const forward = lens({ id: "forward", place: "bridge", fn: "BridgeService.handle_request", file: `${RUST}socket_server.rs`,
-  does: "Passes the live.command payload straight to the Nexus daemon via self.authority.forward_call without changing a field.",
-  why: "The bridge holds no signing key and cannot edit the command without invalidating its SHA-256 digest and Ed25519 signature.",
-  code: `// Pass-through unchanged so Nexus verifies the client's signed
-// operatorProof and deduplicates by callId directly.
-let call = json!({
-    "mode": "query",
-    "method": method,
-    "params": params,
-});
-return match self.authority.forward_call(identity, call) {`, carries: example => ({ mode: "query", method: "live.command", params: signed(example) }) });
-const verify = nexus({ id: "verify", place: "daemon", fn: "handle_live_command", file: `${CORE}daemon_ipc/live_command.rs`,
-  does: "Rejects any caller identified as an agent or running inside a managed agent process tree, recomputes canonical_target_digest, and calls verify_proof on the signature, boot ID, 60 second age window, and unused nonce.",
-  why: "Agents run on the same computer and can reach the same socket, so cryptographic verification separates your commands from theirs.",
-  code: `let expected_digest = canonical_target_digest(&signed_payload);
-if let Err(err) =
-    state
-        .operator_proofs
-        .verify_proof(&proof, "live.command", &expected_digest, now())
-{
-    return proof_failure(request_id, err);
-}`, carries: ({ text, digest }) => ({ ...commandOf(text), digest: { signed: digest, worked_out_again: digest } }) });
+const bytes = ["nexus-operator-proof-v1", daemonBootId, action, targetDigest, nonce, issuedAtMs].join("\\n");
+const sig = sign(null, Buffer.from(bytes), pair.privateKey).toString("base64");`, carries: signed });
+const frame = lens({ id: "frame", place: "main", fn: "sdkDesktopProof", file: "src/host/nexusSocket.ts",
+  does: "The SDK asks Electron to sign the whole call, including the signed command, with a fresh nonce. It sends the call directly to Nexus.",
+  why: "Electron checks that the same daemon is still running. Nexus checks that the sending process registered the signing key.",
+  code: `const endpoint = await nexusEndpoint(home);
+if (endpoint.daemonBootId !== daemonBootId) throw unreached();
+const att = await enrollDesktop(endpoint);
+return desktopSigner.proof(att, action, target);`,
+  carries: example => ({ call: { mode: "query", method: "live.command", params: signed(example) },
+    operatorProof: { action: "daemon.ipc", targetDigest: "fingerprint of the entire call", nonce: "another nonce", sig: "Ed25519 signature" } }) });
+const verify = nexus({ id: "verify", place: "daemon", fn: "verified_proof", file: `${CORE}daemon_ipc/live_command.rs`,
+  does: "After checking the sending process and the signature on the whole call, Nexus checks the command inside it.",
+  why: "Nexus calculates the fingerprint again. Changing even one word makes the signature fail.",
+  code: `let digest = canonical_target_digest(target);
+state.operator_proofs.verify_proof(&proof, action, &digest, now())?;`, carries: ({ text, digest }) => ({ ...commandOf(text), digest: { signed: digest, worked_out_again: digest } }) });
 const once = nexus({ id: "once", place: "daemon", fn: "OperatorProofService.begin_command", file: `${CORE}operator_proof.rs`,
   does: "Checks whether callId is already completed, running, or new, claiming ownership as CommandSlot::Owner for this new command (also cross-checked against persisted outcomes in LiveCommandOutcomes).",
   why: "A duplicate retry returns the first answer or waits for the running call instead of executing the prompt twice.",
@@ -134,10 +105,10 @@ const prompt = nexus({ id: "prompt", place: "agent", fn: "submit_prompt_for_acce
   does: "Hands the prompt text to the session's active harness implementation (Codex app server, managed terminal paste, or headless ACP).",
   why: "Every harness implements this single contract port, so earlier layers never need program-specific delivery logic.",
   carries: ({ text }) => ({ session: SESSION, text }) });
-const OUT = [send, run, preload, allow, sign, frame, laneStep, forward, verify, once, queue, prompt];
+const OUT = [send, run, preload, allow, sign, frame, verify, once, queue, prompt];
 
 const piece = (more: object = {}) => ({ event: "live.piece", sessionId: SESSION, turnId: "t-3", pieceSeq: 5, pieceKind: "text", text: "Hel", ...more });
-const seen = { bootId: "boot-9", liveSeq: 812 }, stored = { ...seen, bridgeSeq: 640, walKey: `${SESSION}:t-3`, walOffset: 1184 };
+const seen = { bootId: "boot-9", liveSeq: 812 }, stored = { ...seen, bridgeSeq: 640, walKey: "37b1f92c6d1dd35600222e03" };
 const emit = nexus({ id: "emit", place: "agent", fn: "WsSink.emit", file: `${CORE}services/ws_sink.rs`,
   does: "Converts each output chunk produced by the agent harness into a normalized event inside the daemon.",
   why: "Text, reasoning, and tool calls from every supported program travel through this single event format.", carries: () => piece() });
@@ -167,11 +138,13 @@ const fan = lens({ id: "fan", place: "bridge", fn: "ClientQueue.pop_next", file:
     return QueueItem::Frame(frame);
 }
 if let Some(entry) = st.responses.pop_front() {`, carries: () => piece(stored) });
-const offset = lens({ id: "offset", place: "main", fn: "recordWalOffset", file: HOST,
-  does: "Records the highest walOffset byte position received for each open walKey.",
-  why: "After a temporary disconnect, Lens sends those offsets so the bridge replays only frames that arrived after them.",
-  code: `const prev = walOffsets.get(walKey) ?? 0;
-if (walOffset > prev) walOffsets.set(walKey, walOffset);`, carries: () => piece(stored) });
+const cache = lens({ id: "cache", place: "main", fn: "createBridgeLiveHost.recordLiveEvent", file: MAIN,
+  does: "Electron adds this piece to the open turn it keeps in memory.",
+  why: "When you reload a window, Electron can show the reply so far while the agent keeps working.",
+  code: `if (eventName === "live.piece") {
+  ingestOpenTurnFrame(data, undefined);
+  return;
+}`, carries: () => piece(stored) });
 const broadcast = lens({ id: "broadcast", place: "main", fn: "createBridgeLiveHost.broadcast", file: MAIN,
   does: "Forwards the cached open turn frame over lens:bridge-live-event to every subscribed window.",
   why: "All open Lens windows share one connection to the bridge.",
@@ -202,38 +175,29 @@ const unlink = lens({ id: "unlink", place: "bridge", fn: "LiveWal.remove_turn", 
     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
     st.turns.remove(&key).is_some()
 }`, carries: () => ({ "live_wal": "removed t-3" }) });
-const BACK = [emit, publish, serve, append, fan, offset, broadcast, hub, table, recorded, unlink];
+const BACK = [emit, publish, serve, append, fan, cache, broadcast, hub, table, recorded, unlink];
 
-const status = lens({ id: "status", place: "window", fn: "BridgeCommandsClient.commandStatus", file: `${UI}bridgeCommands.ts`, end: "good",
-  does: "Once the connection is back, Lens asks live.command.status about the original callId instead of sending the prompt again.",
-  why: "Nexus keeps the outcome of every command it accepted, in memory and in its database, so Lens learns what happened instead of guessing.",
+const status = lens({ id: "status", place: "window", fn: "withConfirmation.confirmed", file: "src/plugin/lensTransport.ts", end: "good",
+  does: "Lens asks Nexus what happened to the original callId. In this example Nexus confirms delivery.",
+  why: "If the answer is still uncertain, Lens lets you decide whether to resend.",
+  code: `const status = await bridgeLive.request?.("live.command.status", { callId }).catch(() => undefined);`,
   carries: () => ({ method: "live.command.status", params: { callId: CALL }, answer: { found: true, status: "done" } }) });
 const before = (steps: readonly FlowStep[], id: string) => steps.slice(0, steps.findIndex(step => step.id === id));
 
 export const FLOWS: readonly Flow[] = [
   { id: "out", name: "The message goes out", steps: OUT, troubles: [
     { id: "changed", name: "Modified in transit", says: "A fault or another program between Lens and Nexus changes one word in the command.", steps: [...before(OUT, "verify"), { ...verify, id: "verify-refused", end: "refused",
-      does: "verify_proof compares the recomputed digest with the signed digest, finds a mismatch, and rejects the command with target_digest_mismatch before the agent ever sees it.", why: "Nexus verifies every command itself, so a faulty or compromised bridge cannot silently change your prompt.",
+      does: "verify_proof compares the recomputed digest with the signed digest, finds a mismatch, and rejects the command with target_digest_mismatch before the agent ever sees it.", why: "Nexus checks the contents before passing your message to the agent.",
       carries: ({ text, digest }) => ({ ...commandOf(`${text} And delete the rest.`), digest: { signed: digest, worked_out_again: "another one" }, refused: "target_digest_mismatch" }) }] },
-    { id: "twice", name: "Sent twice", says: "The same command arrives a second time carrying the same callId.", steps: [...before(OUT, "once"), { ...once, id: "once-again", end: "good",
-      does: "begin_command finds the recorded outcome for that callId with a matching digest and returns the original result immediately without running the command again.", why: "Retries never duplicate work for the agent, regardless of how many times the same command is replayed.",
+    { id: "twice", name: "Sent twice", says: "Lens signs a retry with a fresh nonce and the original callId.", steps: [...before(OUT, "once"), { ...once, id: "once-again", end: "good",
+      does: "begin_command finds the recorded outcome for that callId with a matching digest and returns the original result immediately without running the command again.", why: "The callId identifies the same message even though the retry has a fresh signature.",
       carries: () => ({ slot: "Completed", ok: true, callId: CALL, status: "done" }) }] },
-    { id: "cut-before", name: "Connection lost before sending", says: "The bridge socket is already down before Lens writes the command.", steps: [...before(OUT, "sign"), lens({ id: "not-sent", place: "main", fn: "createBridgeLiveClient.request", file: HOST, end: "refused",
-      does: "createBridgeLiveClient.request sees no open socket and throws not_sent immediately without writing anything.", why: "Lens knows for certain Nexus never received the message, so you can safely send it again.",
-      code: `if ((isCommand || needsOperatorProof) && (!liveSocket || liveSocket.destroyed)) {
-  throw new BridgeRequestError(
-    "The bridge is not connected; the command was not sent",
-    "not_sent",
-  );
-}`, carries: () => ({ status: "not_sent", callId: CALL }) })] },
-    { id: "cut-after", name: "Connection lost after sending", says: "The bridge socket drops after Lens writes the command and before a reply arrives.", steps: [...before(OUT, "verify"), lens({ id: "unknown", place: "main", fn: "clearPending", file: HOST,
-      does: "clearPending rejects the waiting call with unknown rather than claiming it failed.", why: "Treating an uncertain delivery as failed could cause a resend that runs the work twice; instead, Lens checks what happened next.",
-      code: `req.reject(
-  new BridgeRequestError(
-    "Outcome is not known: the bridge connection closed before Nexus answered",
-    "unknown",
-  ),
-);`, carries: () => ({ status: "unknown", callId: CALL }) }), status] },
+    { id: "cut-before", name: "Connection lost before sending", says: "The window loses its grant before Electron can send the prompt.", steps: [...before(OUT, "allow"), lens({ id: "not-sent", place: "main", fn: "nexusWindows.dispatch", file: "electron/nexusPort.cjs", end: "refused",
+      does: "Electron refuses the old grant before writing to Nexus.", why: "Lens needs a fresh roster on the new grant to check the agent and session again.",
+      code: `if (!current() || !(bytes instanceof Uint8Array) || bytes.length > 65536) return "not_reached";`, carries: () => ({ status: "not_sent", callId: CALL }) })] },
+    { id: "cut-after", name: "Connection lost after sending", says: "The connection to Nexus drops after Lens sends the command but before it receives a reply.", steps: [...before(OUT, "verify"), lens({ id: "unknown", place: "window", fn: "withConfirmation", file: "src/plugin/lensTransport.ts",
+      does: "Lens marks the outcome as unknown.", why: "Nexus may already have accepted the prompt. Lens checks the original callId before trying again.",
+      code: `const reply = await openNexus(generation, bytes).catch(() => "unknown" as const);`, carries: () => ({ status: "unknown", callId: CALL }) }), status] },
   ] },
   { id: "back", name: "The answer comes back", steps: BACK, troubles: [
     { id: "reload", name: "Reload the window", says: "You reload the Lens window while an agent is mid-reply.", steps: [...before(BACK, "hub"), lens({ id: "catchup", place: "main", fn: "buildSubscriberCatchup", file: MAIN,
@@ -248,12 +212,20 @@ export const FLOWS: readonly Flow[] = [
   frames: [...entry.frames],
 });`, carries: () => ({ type: "subscribed", snapshot: { data: { openTurns: [{ sessionId: SESSION, turnId: "t-3", ended: false, frames: ["1", "2", "3", "4", "5"] }] } } }) }), { ...table, end: "good" }] },
     { id: "restart", name: "Restart Lens", says: "You close Lens completely while an agent is mid-reply and reopen it.", steps: [...before(BACK, "fan"), lens({ id: "subscribe", place: "main", fn: "runSession", file: HOST,
-      does: "Lens sends live.subscribe without any offsets, because it has not read anything yet. LiveBridge.subscribe_client then replays every saved frame of the open turns and continues with the live ones.", why: "If only the connection had dropped, Lens would send the offsets it remembers and receive just the frames after them.",
-      code: `const fromOffsets: Record<string, number> = {};
-for (const [k, v] of walOffsets.entries()) fromOffsets[k] = v;`, carries: () => ({ method: "live.subscribe", params: {} }) }),
+      does: "Lens signs a new live.subscribe request and sends it to the running bridge.",
+      why: "After a restart, Lens needs the current state of each open turn.",
+      code: `const body = { method: "live.subscribe", params };
+void proof("bridge.connect", body).then(signed => {`, carries: () => ({ method: "live.subscribe", params: {} }) }),
       lens({ id: "replay", place: "bridge", fn: "LiveBridge.subscribe_client", file: `${RUST}live_stream.rs`,
-        does: "Fixes a cutoff number, replays every saved .wal frame of the open turns up to it, and continues with live frames from the next number.", why: "The agent kept working while Lens was closed. The shared cutoff makes sure that no piece is missing and none arrives twice.",
-        carries: () => ({ subscribed: true, cutoffSeq: 640, replay: [{ walKey: `${SESSION}:t-3`, frames: ["1", "2", "3", "4", "5"], nextOffset: 1184 }] }) }), { ...table, end: "good" }] },
+        does: "The bridge takes a snapshot of the open turns it holds in memory. It includes the same frames in replay for older readers.",
+        why: "One sequence number marks where the snapshot ends and new live updates begin. If a turn grew too large to keep in full, the bridge marks it as truncated.",
+        code: `let cutoff_seq = self.bridge_seq.load(Ordering::SeqCst);
+let open_turns = self.wal.snapshot_all();
+…
+let sub_id = self.hub.register_live(queue, cutoff_seq + 1);`,
+        carries: () => ({ subscribed: true, cutoffSeq: 640,
+          snapshot: { data: { openTurns: [{ sessionId: SESSION, turnId: "t-3", ended: false, frames: [piece(stored)] }] } },
+          replay: [{ walKey: stored.walKey, turnId: "t-3", frames: [piece(stored)] }] }) }), { ...table, end: "good" }] },
   ] },
 ];
 

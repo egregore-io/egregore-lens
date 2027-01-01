@@ -446,8 +446,7 @@ describe("answering an agent's list item by item", () => {
   it("review: CRLF lists offer the same replies as LF lists",async()=>{
     const {Surface}=await harness({threads:{Nexus:[entry("m_crlf","listAuthor",AT,LIST.replaceAll("\n","\r\n"))]}});
     render(<Surface params={{mode:"thread",target:"Nexus"}} active updateParams={()=>{}}/>);
-    const row=await rowWith("Three options for the build:");
-    expect(within(row).queryAllByRole("button",{name:/^Reply to item /})).toHaveLength(3);
+    expect(await itemButtons(await rowWith("Three options for the build:"))).toHaveLength(3);
   });
   it("review: accepting an old post cannot clear an answer removed and re-added during the post", async () => {
     const gate=deferred();

@@ -225,7 +225,13 @@ export function ProjectDocumentView({
   const frameRef = useRef<HTMLElement | null>(null);
   const markdownRef = useRef<HTMLDivElement | null>(null);
   // References in this document resolve against ITS project (and its links).
-  const referenceScope = useProjectReferenceScope(projectId);
+  // Agent @mentions may also look up non-human agents known to the local Nexus
+  // store for chips and hover cards only, without granting any project rights.
+  const projectReferenceScope = useProjectReferenceScope(projectId);
+  const referenceScope = useMemo(
+    () => (projectReferenceScope ? { ...projectReferenceScope, allowAgentRosterLookup: true } : null),
+    [projectReferenceScope],
+  );
   const [pendingSelection, setPendingSelection] =
     useState<PendingCommentSelection | null>(null);
   const [commentDraft, setCommentDraft] = useState("");

@@ -242,6 +242,13 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): {
     return scope.gateway === gateway ? { gateway, members: roster, collisionPool: roster } : null;
   }
 
+  // A document's lookup-only roster opt-in: show chips and hover peeks for
+  // every non-human agent known to the local Nexus store (bridge or connected
+  // Gateway), without granting project authority, writes, channels, or messages.
+  if (scope.allowAgentRosterLookup === true && Boolean(scope.projectId) && !scope.agentLinks) {
+    return { gateway, members: roster, collisionPool: roster };
+  }
+
   // A projectless surface's lookup-only agent links: agents only.
   const lookup = !scope.projectId && scope.agentLinks ? scope.agentLinks : null;
   const projectId = scope.projectId ?? lookup?.projectId;
@@ -357,6 +364,7 @@ function scopeKey(scope: ReferenceScope): string {
     scope.gateway ?? null,
     scope.projectId ?? null,
     scope.allowPeerAgentLookup === true,
+    scope.allowAgentRosterLookup === true,
     (scope.links ?? []).map((link) => [link.kind, link.source, link.targetId, link.provider]),
     scope.agentLinks
       ? [scope.agentLinks.projectId, scope.agentLinks.links.map((link) => [link.kind, link.source, link.targetId, link.provider])]

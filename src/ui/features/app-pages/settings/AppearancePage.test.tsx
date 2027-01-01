@@ -89,6 +89,14 @@ describe("the layers of the look", () => {
     expect(side()).toBe("dark");
   });
 
+  it("gives the others back the side that an older Lens kept for them, also when Paper was on", () => {
+    localStorage.setItem("lens.theming.v1", JSON.stringify({ sides: { "": "system", paper: "dark" } }));
+    fake.set({ activeThemeId: "paper", appearance: { ...DEFAULT_APPEARANCE, themeMode: "light" } });
+    render(<AppearancePage />);
+    press("identity-deco");
+    expect(fake.now.appearance.themeMode).toBe("system");
+  });
+
   it("says what is on, with the name of the day in light", () => {
     render(<AppearancePage />);
     expect([screen.getByRole("heading", { level: 1 }).textContent, screen.getByText("Default colours, Glass")]).toEqual(["Obsidian Deco", expect.anything()]);

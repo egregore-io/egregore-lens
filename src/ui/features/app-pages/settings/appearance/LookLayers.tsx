@@ -48,7 +48,7 @@ export function LookLayers({ look, open, onOpen }: { look: Look; open: PanelName
       <b>Theme</b>
       <div className="lens-look-tiles">
         <RadioSet className="lens-look-set" itemClass="lens-look-tile" label="Theme" items={TILES} value={look.other ? null : look.chosen?.id ?? null}
-          onChange={(id) => wearById(look, id)} draw={({ value, label }) => <><i data-by-day={value !== look.chosen?.id && LINEUP.some(({ id, side }) => id === value && side === "light") ? "" : undefined}><TilePicture id={value} inks={look.inks} /></i>{label}</>} />
+          onChange={(id) => wearById(look, id)} draw={({ value, label }) => <><i data-by-day={LINEUP.some(({ id, side }) => id === value && side === "light") ? "" : undefined}><TilePicture id={value} inks={look.inks} /></i>{label}</>} />
         <button type="button" className="lens-look-tile" data-testid="identity-picker" aria-label="More themes" aria-expanded={open === "more"} data-chosen={look.other ? true : undefined}
           onClick={(event) => onOpen("more", event.currentTarget)}><i><span className="lens-look-plus"><Plus aria-hidden="true" /></span></i>More</button>
       </div>

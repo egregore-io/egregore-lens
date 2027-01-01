@@ -43,6 +43,9 @@ function readRaw(): Record<string, unknown> {
 
 export function readThemingRecord(): ThemingRecord {
   const raw = readRaw();
+  // An older Lens kept a side for each theme, and under "" the one of all others.
+  const kept = raw.sides as Record<string, unknown> | null | undefined;
+  const sharedSide = (raw.sharedSide ?? kept?.[""]) as ThemeMode;
   return {
     themeId: raw.themeId === undefined ? DEFAULT_THEME_ID : typeof raw.themeId === "string" ? raw.themeId : null,
     palette: typeof raw.palette === "string" ? raw.palette : null,
@@ -50,7 +53,7 @@ export function readThemingRecord(): ThemingRecord {
       ? raw.snippets.filter((item): item is string => typeof item === "string")
       : [],
     appearance: normalizeAppearanceSettings(raw.appearance),
-    ...(MODES.has(raw.sharedSide) ? { sharedSide: raw.sharedSide as ThemeMode } : {}),
+    ...(MODES.has(sharedSide) ? { sharedSide } : {}),
   };
 }
 

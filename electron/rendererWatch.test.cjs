@@ -8,8 +8,10 @@ function fixture(shared = false, internal = true) {
   const url = "file:///fixture/index.html";
   const mainFrame = { url, collectJavaScriptCallStack: async () =>
     "at hydrate (file:///private/folder/chat.js:22:6)\nat eval (private draft)" };
+  let onHeaders;
+  const session = { webRequest: { onHeadersReceived: (_, listener) => { onHeaders = listener; } } };
   const wc = Object.assign(new EventEmitter(), {
-    mainFrame, id: 7, isDestroyed: () => false, getOSProcessId: () => 9,
+    mainFrame, session, id: 7, isDestroyed: () => false, getOSProcessId: () => 9,
     reload: () => actions.push("reload"),
     forcefullyCrashRenderer: () => actions.push("restart"),
   });
@@ -31,7 +33,12 @@ function fixture(shared = false, internal = true) {
     beat();
   }
   navigate();
-  return { diagnostics, win, wc, actions, entries, beat, unsafe, navigate, bridge,
+  const served = address => {
+    let answer;
+    onHeaders({ url: address, responseHeaders: { "Content-Type": ["text/html"] } }, value => { answer = value; });
+    return answer.responseHeaders;
+  };
+  return { served, diagnostics, win, wc, actions, entries, beat, unsafe, navigate, bridge,
     tick(n, step = 500) { for (; n > 0; n -= step) { time += step; callback(); } } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -45,6 +52,15 @@ test("a lost window says what was open in it, by kind only", () => {
     assert.deepEqual(a.entries[0].open, ["chat", "pdf", "other"]);
     assert.equal(a.entries[0].active_pane, "chat");
   });
+});
+
+test("only the Lens page is served so that a freeze names its place", () => {
+  const { served } = fixture();
+  assert.deepEqual(served("file:///fixture/index.html?lensWindow=2"), {
+    "Content-Type": ["text/html"],
+    "Document-Policy": ["include-js-call-stacks-in-crash-reports"],
+  });
+  assert.equal(served("https://example.com/"), undefined);
 });
 
 test("redacts stack at two seconds, targets only the hung window at eight", async () => {

@@ -17,7 +17,7 @@ beforeEach(() => {
   Object.defineProperty(Element.prototype, "animate", {
     configurable: true,
     value(this: Element, frames: Keyframe[]) {
-      const animation = { onfinish: null as (() => void) | null };
+      const animation = { onfinish: null as (() => void) | null, pause() {}, play() {} };
       played.push({ element: this, frames, done: () => animation.onfinish?.() });
       return animation;
     },

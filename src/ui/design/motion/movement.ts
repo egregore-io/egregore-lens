@@ -2,7 +2,7 @@
  * same tokens. Only place, scale and opacity move: a page is laid out once. */
 
 import { isLayoutResizeActive } from "@/ui/workbench/routing/panelDragSignals";
-import { moving } from "./moving";
+import { afterFirstPicture, moving } from "./moving";
 
 export const LANDS = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const GOES = "cubic-bezier(0.2, 0, 0, 1)";
@@ -70,13 +70,16 @@ export function growsOutOf(element: HTMLElement | null, source: Element | null |
   const cut = [0, Math.max(0, at.width - from.width), Math.max(0, at.height - from.height), 0].map((side) => `${side}px`).join(" ");
   const round = getComputedStyle(element).borderRadius || "0px";
   const timing = { duration: GROW, easing: LANDS };
-  moving(element.animate([{ translate: `${from.left - at.left}px ${from.top - at.top}px` }, { translate: "0px 0px" }], { ...timing, composite: "add" }));
+  const way = moving(element.animate([{ translate: `${from.left - at.left}px ${from.top - at.top}px` }, { translate: "0px 0px" }], { ...timing, composite: "add" }));
   // Its corners stay round until it has nearly its size; only then its shadow comes.
-  element.animate([
+  const shape = element.animate([
     { clipPath: `inset(${cut} round ${round})` },
     { clipPath: `inset(0px 0px 0px 0px round ${round})`, offset: 0.92 },
     { clipPath: `inset(${`-${SHADOW}px `.repeat(4)}round ${round})` },
   ], timing);
+  // Drawing it for the first time takes long, and that time would be missing from its way: it sets off once it is seen.
+  for (const move of [way, shape]) move.pause();
+  afterFirstPicture(() => { for (const move of [way, shape]) move.play(); });
 }
 
 /** Its empty plate, laid over the page where the element stands. It takes no press and holds nothing up. */

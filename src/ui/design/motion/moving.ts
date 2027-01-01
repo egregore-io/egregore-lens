@@ -1,4 +1,4 @@
-import { beginMovement } from "@/ui/workbench/routing/panelDragSignals";
+import { beginMovement, isMovementActive, subscribeMovementActive } from "@/ui/workbench/routing/panelDragSignals";
 
 /** Says that something moves until this one is over, whichever way it ends: what is heavy waits so long. */
 export function moving<Move extends Animation>(move: Move): Move {
@@ -33,6 +33,29 @@ export function afterFirstPicture(run: () => void): () => void {
   late = setTimeout(done, LATEST_MS);
   // After the second one begins the first has been seen.
   next = requestAnimationFrame(() => { next = requestAnimationFrame(done); });
+  return stop;
+}
+
+/** What is heavy waits no longer than this for a movement to end. */
+const LONGEST_WAIT_MS = 600;
+
+/** Runs at once, or when what moves now has arrived: built meanwhile, it would hold the movement up.
+ * Gives back a way to call it off. */
+export function afterMovement(run: () => void): () => void {
+  if (!isMovementActive()) {
+    run();
+    return () => {};
+  }
+  const stop = () => {
+    clearTimeout(longest);
+    unsubscribe();
+  };
+  const done = () => {
+    stop();
+    run();
+  };
+  const unsubscribe = subscribeMovementActive((active) => { if (!active) done(); });
+  const longest = setTimeout(done, LONGEST_WAIT_MS);
   return stop;
 }
 

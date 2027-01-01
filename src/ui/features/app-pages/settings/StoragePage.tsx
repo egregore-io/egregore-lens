@@ -41,7 +41,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const measured = total(top);
   const incomplete = top.some(n => n.partial);
   const disk = snapshot.disk;
-  const used = measured ?? 0;
+  const used = disk?.localBytes ?? 0;
   const [number, unit] = formatBytes(measured).split(" ");
   const diagram = useMemo(() => plates(items, box[0], box[1]), [items, box]);
   const open = (item: Item) => {
@@ -60,13 +60,13 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
           <i data-part="lens" style={{ width: used / disk.total * 100 + "%" }} />
           <i data-part="rest" style={{ width: (disk.total - disk.free - used) / disk.total * 100 + "%" }} />
         </div>
-        <p className="st-legend"><span data-part="lens">Lens, Nexus and your agents <b>{formatBytes(measured)}</b></span>
-          <span data-part="rest">Everything else <b>{formatBytes(disk.total - disk.free - used)}</b></span>
+        <p className="st-legend"><span data-part="lens">Measured Lens files here <b>{formatBytes(used)}</b></span>
+          <span data-part="rest">Other used space <b>{formatBytes(disk.total - disk.free - used)}</b></span>
           <span data-part="free">Free <b>{formatBytes(disk.free)}</b></span></p>
       </>}
     </section>
     <nav className="st-way" aria-label="Where you are">
-      {at ? <><button type="button" onClick={() => setPath([])}>All</button>
+      {at ? <><button type="button" onClick={() => { setPath([]); show(""); expand([]); highlight(""); }}>All</button>
         {path.map((n,i) => <span key={n.id}> / {n === at ? n.name : <button type="button" onClick={() => setPath(path.slice(0,i+1))}>{n.name}</button>}</span>)}
         <em>{amount(at)}</em></> : "Everything by size"}
     </nav>

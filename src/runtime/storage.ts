@@ -14,7 +14,7 @@ export interface StorageEntry {
 export interface StorageSnapshot {
   entries: StorageEntry[];
   measuredAt: number;
-  disk: { total: number; free: number } | null;
+  disk: { localBytes: number; total: number; free: number } | null;
 }
 export function readStorage(refresh = false) {
   return invokeBackend<StorageSnapshot>("storage.read", { refresh });

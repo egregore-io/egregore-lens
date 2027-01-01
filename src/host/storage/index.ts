@@ -46,10 +46,12 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   const seen = new Set<string>();
   const entries: StorageEntry[] = [];
   const remote = nexus().catch(() => null);
+  const device = await lstat(roots.data, { bigint: true }).then(stat => stat.dev).catch(() => null);
+  let localBytes = 0;
   let visits = 0;
   async function add(kind: string, key: string, label: string, paths: string[], owner: string | null = null) {
     const pending = new Set<string>();
-    let bytes = 0, files = 0, modifiedAt: number | null = null;
+    let onDevice = 0, bytes = 0, files = 0, modifiedAt: number | null = null;
     const walk = async (path: string, depth: number): Promise<void> => {
       if (++visits > 250000 || depth > 48) throw new Error("Measurement limit");
       const stat = await lstat(path, { bigint: true });
@@ -61,6 +63,7 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
         if (seen.has(identity) || pending.has(identity)) return;
         pending.add(identity);
         bytes += Number(stat.size);
+        if (stat.dev === device) onDevice += Number(stat.size);
         files++;
         modifiedAt = Math.max(modifiedAt ?? 0, Number(stat.mtimeMs));
       }
@@ -78,8 +81,10 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
         }
       } catch { known = false; }
     }
-    if (known) for (const identity of pending) seen.add(identity);
-    else modifiedAt = null;
+    if (known) {
+      localBytes += onDevice;
+      for (const identity of pending) seen.add(identity);
+    } else modifiedAt = null;
     entries.push({ key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
       files: known ? files : null, modifiedAt, inUse: null, former: false });
   }
@@ -127,7 +132,7 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   else for (const kind of ["recording","harness","search","plugin","logs"])
     await add(kind, "unavailable:" + kind, "Nexus unavailable", []);
   const disk = await statfs(roots.data).then(s => ({
-    total: s.blocks * s.bsize, free: s.bavail * s.bsize,
+    localBytes, total: s.blocks * s.bsize, free: s.bavail * s.bsize,
   })).catch(() => null);
   return { entries, disk, measuredAt: Date.now() };
 }

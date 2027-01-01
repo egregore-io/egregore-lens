@@ -2420,3 +2420,21 @@ describe("when the opened chat was refused", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 4000 });
   }
 });
+
+it("recovers the local program picker after early desktop refusal without sending", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("lensElectron", {});
+  try {
+    const { ui, invoke } = fixture();
+    invoke.mockReset().mockRejectedValueOnce(new Error("desktop_parent_not_registered"))
+      .mockResolvedValueOnce(defaults);
+    render(<FirstChat ui={ui} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    expect(screen.getByLabelText("Harness")).toBeTruthy();
+    expect(invoke.mock.calls.map(([verb]) => verb)).toEqual(["harness_availability", "harness_availability"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -340,7 +340,8 @@ class PythonBridge {
     return drain;
   }
 
-  invoke(command, args, readSignal, mobile = false) {
+  async invoke(command, args, readSignal, mobile = false) {
+    if (this.desktopStartup) await this.desktopStartup;
     if (this.shuttingDown) {
       return Promise.reject(new Error("Python bridge is shutting down"));
     }
@@ -691,6 +692,9 @@ const nexusSupervisor = createNexusSupervisor({
       sendToWindow(win, "lens:nexus-status", status);
     }
     if (status && (status.state === "running" || status.state === "healthy" || status.ready === true)) {
+      if (!bridge.desktopStartup && status.state === "healthy") {
+        void loadDiscussionsHost().registerDesktop(status.nexusHome).catch(() => undefined);
+      }
       if (coreSwitches.projects) void sharedProjects.retryPlugin?.();
       if (coreSwitches.settingsAndLook) void coreSettings.retryPlugin?.();
     }
@@ -2449,9 +2453,11 @@ function startLens() {
       });
     }
   }
-  void nexusSupervisor.start().catch((error) => {
-    console.error("Lens Nexus supervisor start error:", error?.message || error);
-  });
+  bridge.desktopStartup = require("./desktopStartup.cjs").desktopStartup(
+    nexusSupervisor,
+    home => loadDiscussionsHost().registerDesktop(home),
+    error => console.error("Lens Nexus supervisor start error:", error?.message || error),
+  ).finally(() => { bridge.desktopStartup = null; });
   // Stamp a fresh boot token for this Lens launch (kept out of process.env so external
   // processes opened by shell.openExternal stay isolated) and clear any stale core
   // projection files before starting hosts or Python so Python's one-time boot latch never
@@ -2461,17 +2467,16 @@ function startLens() {
   // Settle where comments, core projects, and core settings live BEFORE starting Python
   // (`bridge.start()`) so Python sees fresh projection files when enabled and none when off/offline.
   const pending = [
-    // The daemon verifies the Python child against its registered Electron parent.
-    // Stay usable offline. Every later local request also requires enrollment.
-    loadDiscussionsHost().registerDesktop(nexusSupervisor.getStatus().nexusHome)
-      .catch(() => undefined),
     discussions.start(),
     coreSwitches.projects ? sharedProjects.start() : null,
     coreSwitches.settingsAndLook ? coreSettings.start() : null,
   ].filter(x => x && typeof x.then === "function");
   const startBackendAndWindow = () => {
     if (quittingWorkbench) return;
-    bridge.start();
+    // Keep the window responsive while a first install prepares the service.
+    void Promise.resolve(bridge.desktopStartup).then(() => {
+      if (!quittingWorkbench) bridge.start();
+    });
     openLens(readyAt, dataHomeNotice);
   };
   if (pending.length) void Promise.all(pending).then(startBackendAndWindow);

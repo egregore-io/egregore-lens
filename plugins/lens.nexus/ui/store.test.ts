@@ -1678,3 +1678,25 @@ it("immediately surfaces failed crash-loop, older_daemon, and incompatible_store
     vi.useRealTimers();
   }
 });
+
+it("rechecks the local roster when desktop health follows an early refusal", async () => {
+  const failing = ["members"];
+  const { ctx } = contextWith({
+    status: { ...CONNECTED, gatewayUrl: "http://127.0.0.1:4100" },
+    members: { members: [] }, threads: { threads: [] },
+  }, failing);
+  const store = new NexusStore(ctx);
+  await store.refresh();
+  expect(store.getSnapshot().status?.connected).toBe(true);
+  expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(false);
+  failing.length = 0;
+  const stop = store.watchDesktopStartup({
+    onNexusStatus: () => () => {},
+    getNexusStatus: async () => ({ ownership: "adopted", state: "healthy" }),
+  } as unknown as NonNullable<Window["lensElectron"]>);
+  try {
+    await vi.waitFor(() => expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true));
+  } finally {
+    stop();
+  }
+});

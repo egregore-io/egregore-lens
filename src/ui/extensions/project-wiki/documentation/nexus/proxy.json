@@ -827,7 +827,7 @@
         ],
         [
          "Request body",
-         "Up to 64 MiB while Nexus confirms the route. Once confirmed, the proxy streams larger requests too."
+         "On a new route, the proxy refuses the first request if its body exceeds 64 MiB. Once Nexus confirms the route, the proxy sets no size limit."
         ],
         [
          "Answer",

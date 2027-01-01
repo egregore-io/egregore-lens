@@ -474,6 +474,7 @@ const invokePython = bridge.invoke.bind(bridge);
 const { createLogModeController } = require("./logMode.cjs");
 const { createLogSettingsHost } = require("./logSettingsHost.cjs");
 const logModeController = createLogModeController({
+  waitForSettings: true,
   version: typeof app.getVersion === "function" ? app.getVersion() : "0.0.0",
 });
 const logSettingsHost = createLogSettingsHost({
@@ -662,6 +663,7 @@ const pluginRegistryHost = createCoreBridgeHost({
   },
 });
 const nexusSupervisor = createNexusSupervisor({
+  logModeController,
   rootDir,
   dataHome: resolveLensDataHome(),
   env: stripManagedGraphicsEnv(dataHomeOf(process.env).env),
@@ -2461,7 +2463,11 @@ function startLens() {
   }
   bridge.desktopStartup = require("./desktopStartup.cjs").desktopStartup(
     nexusSupervisor,
-    home => loadDiscussionsHost().registerDesktop(home),
+    async home => {
+      await loadDiscussionsHost().registerDesktop(home);
+      // Also cover startup without a live event subscription.
+      if (logModeController.getState().source === "pending") void logSettingsHost.syncFromDaemon();
+    },
     error => console.error("Lens Nexus supervisor start error:", error?.message || error),
   ).finally(() => { bridge.desktopStartup = null; });
   // Stamp a fresh boot token for this Lens launch (kept out of process.env so external

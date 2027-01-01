@@ -17,6 +17,16 @@ function frames(stack) {
 
 const { isLensAppDocumentUrl } = require("./terminalIpc.cjs");
 
+// Chromium gives the place a frozen page is stuck at only to a page that was
+// served with this header. Only the Lens page itself gets it.
+function allowCallStacks(session, appEntry) {
+  session?.webRequest?.onHeadersReceived({ urls: ["<all_urls>"], types: ["mainFrame"] }, (details, respond) => {
+    if (!isLensAppDocumentUrl(details.url, appEntry)) return respond({});
+    respond({ responseHeaders: { ...details.responseHeaders,
+      "Document-Policy": ["include-js-call-stacks-in-crash-reports"] } });
+  });
+}
+
 function watchRenderer(win, bridge, {
   appEntry, getContents, internal = false, quitting = () => false, gpuRecovery = null,
   now = () => performance.now(), schedule = setInterval,
@@ -59,6 +69,7 @@ function watchRenderer(win, bridge, {
   // allow a second recovery, so a bad startup cannot create a reload loop.
   let attempted = false, locked = false, healthySince = null, awaitingBeat = false;
   const wc = win.webContents;
+  allowCallStacks(wc.session, appEntry);
   let last = now(), beat = null, stalled = false, collecting = false, generation = 0;
   const report = (phase, elapsed, stack = []) => {
     if (wc.isDestroyed() || bridge.shuttingDown) return;

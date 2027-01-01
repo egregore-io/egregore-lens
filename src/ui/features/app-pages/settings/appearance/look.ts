@@ -4,20 +4,18 @@ import {
 } from "@/lib/appearance";
 import type { SideName } from "@/lib/theme/themeFile";
 import { useWornValue } from "@/lib/theme/wornLook";
-import { readThemingRecord, writeThemeSide } from "@/lib/themingStore";
+import { readThemingRecord, writeSharedSide } from "@/lib/themingStore";
 import type { ThemePresetMeta } from "@/runtime";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import bundledThemes from "../bundledThemes.json";
 import { inksFor } from "./LookFigure";
 
 export type ThemeLoader = ReturnType<typeof useThemeLoader>;
-type Entry = ThemePresetMeta & { /** Its name in light, where it has another one. */ day?: string; /** How it is first worn. */ side?: SideName };
+type Entry = ThemePresetMeta & { /** Its name in light, where it has another one. */ day?: string; /** The side it was drawn for: picked, it always starts there. */ side?: SideName };
 
 /** The themes that come with Lens. */
 export const LINEUP = (bundledThemes as { themes: Entry[] }).themes;
 const LINEUP_IDS = new Set(LINEUP.map((entry) => entry.theme_id));
-/** Themes drawn for one side each keep their own; all others share theirs. */
-const sideKey = (entry?: Entry) => entry?.side ? entry.id : "";
 export const shortName = (entry: Entry) => entry.name.replace("Obsidian ", "");
 const DEFAULT_SWATCHES = ["#e6e8ea", "#7a5cc0", "#ffc78b"]; // lens-style-allow: stands for the colours of the themes
 
@@ -70,9 +68,11 @@ export function useLook() {
   const { selectTheme } = loader;
   const wear = useCallback((entry: ThemePresetMeta) => {
     selectTheme(entry.kind === "theme" ? entry.theme_id ?? null : null);
-    if (entry.kind === "theme" && sideKey(entry) !== sideKey(chosen)) {
-      writeThemeSide(sideKey(chosen), appearance.themeMode);
-      const themeMode = readThemingRecord().sides[sideKey(entry)] ?? (entry as Entry).side;
+    if (entry.kind === "theme" && entry.id !== chosen?.id) {
+      const own = (entry as Entry).side;
+      // The side of all other themes waits until one of them is picked again.
+      if (own && !chosen?.side) writeSharedSide(appearance.themeMode);
+      const themeMode = own ?? (chosen?.side ? readThemingRecord().sharedSide : undefined);
       if (themeMode) updateAppearance({ themeMode });
     }
     if (entry.kind === "appearance") updateAppearance({ ...PLAIN_COLOURS, ...normalizePresetKnobs(entry.settings) });

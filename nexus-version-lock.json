@@ -20,7 +20,7 @@
     "checksumsSha256": "ebadd4295685bb4733d392a13ac5ebca398345fefd74fe2e738992e1eda79afb",
     "acpChecksumsSha256": "53595d10bc6cc004917b316a87f2d20f589fa4d228c206edbd52cae25e87c850",
     "acpManifestSha256": "332a92d509f0e6ab028c2bf7ee31d0818de9d89e739f9af0a9db2cbdfae48351",
-    "installerSha256": null,
+    "installerSha256": "41be76abcbab18a2430c8d591f290f4abc495b1347e010d5034479f7194af469",
     "pactreePythonAbi": "3.13",
     "pactreeContentsSha256": "aed11d7711bd38068ff1198645eecaff612c4d0ee3583fb2372f3371af3deba6",
     "binarySha256": {

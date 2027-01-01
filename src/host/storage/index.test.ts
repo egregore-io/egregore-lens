@@ -11,21 +11,26 @@ it("measures only declared roots once, caches until refresh and leaves unavailab
     const data = join(root, "data");
     const plugins = join(root, "plugins");
     const file = join(data, "attachments", "one");
-    for (const dir of [join(data,"cache"), join(data,"attachments"),join(plugins,"example"),join(data,"plugins","example")])
+    for (const dir of [join(data,"cache"), join(data,"attachments"),join(plugins,"example"),join(data,"plugins","example","data")])
       await mkdir(dir, { recursive: true });
     await writeFile(file, "hello");
     await link(file, join(data,"cache","two"));
     await writeFile(join(root,"outside"), "untouched");
     if (process.platform !== "win32") await symlink(root,join(data,"cache","outside"));
-    await writeFile(join(plugins,"example","lens-plugin.json"),JSON.stringify({ data:{ files:[{name:"state"},{name:"../../../outside"}] } }));
+    await writeFile(join(plugins,"example","lens-plugin.json"),JSON.stringify({ name:"Example", data:{ stores:[{slug:"notes"}], files:[{name:"state"},{name:"../../../outside"}] } }));
     await writeFile(join(data,"plugins","example","state"), "abc");
+    const db = join(data,"plugins","example","data","lens.plugins.example.notes.db");
+    await writeFile(db, "store");
+    await writeFile(db+"-wal", "pending");
+    await link(db,join(data,"plugins","example","notes.sqlite3"));
     const service = createStorageService({ data, plugins, runtime:join(root,"runtime"), userData:join(root,"user") });
     const read = vi.fn(async () => { throw new Error("offline"); });
     const [first, same] = await Promise.all([service.read(read,false),service.read(read,false)]);
     expect(first).toBe(same);
-    expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(8);
+    expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(20);
+    expect(first.entries.find(e=>e.label==="Example · notes")).toMatchObject({bytes:12,files:2});
     expect(first.entries.find(e=>e.kind==="recording")?.bytes).toBeNull();
-    expect(first.entries.find(e=>e.kind==="cache" && e.label==="Lens cache")?.bytes).toBe(0);
+    expect(first.entries.find(e=>e.key==="lens:cache" && e.kind==="projects")?.bytes).toBe(0);
     expect(JSON.stringify(first)).not.toContain(root);
     await writeFile(file,"updated");
     expect(await service.read(read,false)).toBe(first);

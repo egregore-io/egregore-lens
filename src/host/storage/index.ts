@@ -12,7 +12,7 @@ type NexusRead = () => Promise<{ entries: readonly StorageEntry[] }>;
 const folders = [
   ["files", "attachments", "Chat attachments"], ["files", "review-files", "Files under review"],
   ["files", "comment-files", "Files in comments"], ["cache", "review-renditions", "Review previews"],
-  ["cache", "cache", "Lens cache"], ["logs", "logs", "Lens logs"],
+  ["projects", "cache", "Local databases and cached data"], ["projects", "kernel", "Lens databases"], ["logs", "logs", "Lens logs"],
   ["backups", "backups", "Lens backups"], ["projects", "projects.db", "Projects database"],
   ["projects", "action_board.db", "Tickets"], ["projects", "review-snapshots", "Review snapshots"],
 ] as const;
@@ -34,8 +34,9 @@ async function plain(path: string) {
 async function children(path: string) {
   await plain(path);
   const names: string[] = [];
+  let visits = 0;
   for await (const entry of await opendir(path)) {
-    if (names.length >= 2000) throw new Error("Too many entries");
+    if (++visits > 2000) throw new Error("Too many entries");
     if (entry.isDirectory() && safeName(entry.name)) names.push(entry.name);
   }
   return names.sort();
@@ -47,6 +48,7 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   const remote = nexus().catch(() => null);
   let visits = 0;
   async function add(kind: string, key: string, label: string, paths: string[], owner: string | null = null) {
+    const pending = new Set<string>();
     let bytes = 0, files = 0, modifiedAt: number | null = null;
     const walk = async (path: string, depth: number): Promise<void> => {
       if (++visits > 250000 || depth > 48) throw new Error("Measurement limit");
@@ -56,8 +58,8 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
         for await (const child of await opendir(path)) await walk(join(path, child.name), depth + 1);
       } else if (stat.isFile()) {
         const identity = stat.dev + ":" + stat.ino;
-        if (seen.has(identity)) return;
-        seen.add(identity);
+        if (seen.has(identity) || pending.has(identity)) return;
+        pending.add(identity);
         bytes += Number(stat.size);
         files++;
         modifiedAt = Math.max(modifiedAt ?? 0, Number(stat.mtimeMs));
@@ -68,8 +70,16 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
       try {
         await plain(path);
         await walk(path, 0);
+        if (/\.(db|sqlite3)$/.test(path)) {
+          for (const suffix of ["-wal", "-shm", "-journal"]) {
+            try { await walk(path + suffix, 0); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+          }
+        }
       } catch { known = false; }
     }
+    if (known) for (const identity of pending) seen.add(identity);
+    else modifiedAt = null;
     entries.push({ key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
       files: known ? files : null, modifiedAt, inUse: null, former: false });
   }
@@ -78,7 +88,10 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
     const names = await children(dir).catch(() => null);
     if (!names) await add(kind, kind, kind === "versions" ? "Installed versions" : "Project files", []);
-    for (const name of names ?? []) await add(kind, kind + ":" + name, name, [join(dir, name)], name);
+    for (const [i,name] of (names ?? []).entries()) {
+      const label = kind === "projects" ? "Project " + (i + 1) : name;
+      await add(kind, kind + ":" + name, label, [join(dir, name)], name);
+    }
   }
   const plugins = await children(roots.plugins).catch(() => null);
   if (!plugins) await add("plugin", "plugins", "Plugin data", []);
@@ -88,17 +101,26 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
       await plain(manifest);
       const stat = await lstat(manifest);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid plugin manifest");
-      const { data } = JSON.parse(await readFile(manifest, "utf8"));
+      const { data, name: pluginName } = JSON.parse(await readFile(manifest, "utf8"));
       const dir = join(roots.data, "plugins", id);
+      const title = typeof pluginName === "string" ? pluginName : "Plugin";
+      const describe = (slug: string) => title + " · " + slug.replaceAll("-", " ");
       for (const { slug } of data?.stores ?? []) {
         if (!safeName(slug)) continue;
-        await add("plugin", id + ":store:" + slug, slug, [join(dir, slug + ".sqlite3")], id);
+        const paths = [join(dir, "data", "lens.plugins." + id + "." + slug + ".db"), join(dir, slug + ".sqlite3")];
+        if (slug === "read-marks") paths.push(join(dir, "rail-read-marks.sqlite3"));
+        const available: string[] = [];
+        for (const path of paths) {
+          try { await plain(path); available.push(path); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+        }
+        await add("plugin", id + ":store:" + slug, describe(slug), available, id);
       }
       for (const { name } of data?.files ?? []) {
         if (!safeName(name)) continue;
-        await add("plugin", id + ":file:" + name, name, [join(dir, name)], id);
+        await add("plugin", id + ":file:" + name, describe(name), [join(dir, name)], id);
       }
-    } catch { await add("plugin", id, id, [], id); }
+    } catch { await add("plugin", id, "Plugin data", [], id); }
   }
   const result = await remote;
   if (result) entries.push(...result.entries);

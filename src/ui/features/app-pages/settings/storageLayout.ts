@@ -41,9 +41,10 @@ export function tree(entries: StorageEntry[]): Item[] {
     if (!rows.length) continue;
     const items: Item[] = [], former: Item[] = [];
     for (const e of rows) {
-      const detail = [kind === "plugin" ? e.owner : null, e.files == null ? null : e.files + (e.files === 1 ? " file" : " files"),
+      const detail = [e.files == null ? null : e.files + (e.files === 1 ? " file" : " files"),
         e.modifiedAt ? new Date(e.modifiedAt).toLocaleString() : null].filter(Boolean).join(" · ");
-      (e.former ? former : items).push({ id: e.key, name: e.label, size: e.bytes, note: detail, group,
+      (e.former ? former : items).push({ id: e.key, name: ["recording","search"].includes(kind) && (e.label === e.owner || e.label.startsWith("nexus_"))
+        ? (e.former ? "Former agent" : "Agent") : e.label, size: e.bytes, note: detail, group,
         status: e.inUse ? "Running" : kind === "versions" || kind === "projects" ? "Kept" : undefined });
     }
     if (former.length) items.push(branch(kind + "-former", "Former agents", group, "No longer in your list", former));

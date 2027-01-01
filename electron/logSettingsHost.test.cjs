@@ -92,3 +92,43 @@ test("logSettingsHost applies live logs.settings.changed push events and notifie
   assert.equal(controller.getMode(), "everything");
   assert.equal(seen.length, 2);
 });
+
+test("cold desktop stays quiet with delayed saved settings and remains usable offline", async () => {
+  const controller = createLogModeController({ channel: "canary", waitForSettings: true });
+  let resolve;
+  const delayed = new Promise(done => { resolve = done; });
+  let online = false;
+  const host = createLogSettingsHost({
+    nexusHome: () => online ? "/test" : null,
+    load: () => ({ nexusEndpoint: async () => "test", askNexus: () => delayed }),
+    logModeController: controller,
+  });
+  assert.equal((await host.syncFromDaemon()).reachable, false);
+  assert.equal(controller.getMode(), "errors");
+  online = true;
+  const pending = host.syncFromDaemon();
+  assert.equal(controller.shouldEmitEntry({ level: "info" }), false);
+  assert.equal(controller.shouldEmitEntry({ level: "error" }), true);
+  resolve({ result: { mode: "errors", source: "saved" } });
+  await pending;
+  assert.equal(controller.getState().source, "saved");
+  assert.equal(controller.getMode(), "errors");
+  host.handleChangedEvent({ mode: "everything", source: "channel" });
+  assert.equal(controller.getMode(), "everything");
+});
+
+test("a delayed channel snapshot cannot undo a live errors-only update", async () => {
+  const controller = createLogModeController({ channel: "nightly", waitForSettings: true });
+  const host = createLogSettingsHost({
+    nexusHome: () => "/test",
+    load: () => ({
+      nexusEndpoint: async () => "test",
+      askNexus: async () => ({ result: { mode: "everything", source: "channel" } }),
+    }),
+    logModeController: controller,
+  });
+  const oldRead = host.syncFromDaemon();
+  host.handleChangedEvent({ mode: "errors", source: "saved" });
+  assert.equal((await oldRead).mode, "errors");
+  assert.equal(controller.getMode(), "errors");
+});

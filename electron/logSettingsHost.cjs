@@ -44,8 +44,10 @@ function createLogSettingsHost({
     return answer ? answer.result : undefined;
   }
 
+  let revision = 0;
   function applyModeSnapshot(remote) {
     if (remote && (remote.mode === "errors" || remote.mode === "everything")) {
+      revision++;
       logModeController.setMode(remote.mode, remote.source === "saved" ? "saved" : "channel");
       return true;
     }
@@ -54,7 +56,10 @@ function createLogSettingsHost({
 
   async function get() {
     try {
-      const remote = await callDaemon("local.logs.settings.get", {});
+      const atRead = revision;
+      let remote = await callDaemon("local.logs.settings.get", {});
+      // A push or a successful setting change can overtake a slow startup read.
+      if (atRead !== revision) remote = { ...remote, ...logModeController.getState() };
       if (remote && applyModeSnapshot(remote)) {
         const archive = remote.archive && typeof remote.archive === "object" ? remote.archive : null;
         return {

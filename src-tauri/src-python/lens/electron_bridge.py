@@ -41,6 +41,7 @@ from lens.trace_context import (
     new_trace_id,
     reset_trace_id,
     sanitize_trace_id,
+    set_bridge_log_mode,
     set_trace_id,
 )
 
@@ -1047,6 +1048,8 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
                     default_board_scheduler().delivery_ready(agent_id)
             elif message.get("type") == "boardNoticeResult":
                 app_handle.board_notice_result(message)
+            elif message.get("type") == "logMode":
+                set_bridge_log_mode(message.get("mode"))
             elif message.get("type") == "cancelRead":
                 scheduler.cancel_read(message.get("id"))
             else:
@@ -1602,6 +1605,7 @@ if __name__ == "__main__":
     # interpreter shutdown. But the exit code must reflect reality: a startup
     # failure (e.g. egregore not importable) has to be LOUD, not masked as a
     # clean "exited (0)" that leaves the Electron shell guessing.
+    set_bridge_log_mode(os.environ.get("LENS_BRIDGE_LOG_MODE", "everything"))
     _enable_crash_faulthandler()
     exit_code = 0
     try:

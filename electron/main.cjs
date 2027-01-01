@@ -230,6 +230,7 @@ class PythonBridge {
       delete env.PYTHONHOME;
       delete env.VIRTUAL_ENV;
     }
+    env.LENS_BRIDGE_LOG_MODE = logModeController.getMode();
     const child = spawn(
       python,
       ["-m", "lens.electron_bridge"],
@@ -473,6 +474,7 @@ const invokePython = bridge.invoke.bind(bridge);
 const { createLogModeController } = require("./logMode.cjs");
 const { createLogSettingsHost } = require("./logSettingsHost.cjs");
 const logModeController = createLogModeController({
+  waitForSettings: true,
   version: typeof app.getVersion === "function" ? app.getVersion() : "0.0.0",
 });
 const logSettingsHost = createLogSettingsHost({
@@ -483,6 +485,11 @@ const logSettingsHost = createLogSettingsHost({
 logModeController.subscribe((snap) => {
   for (const win of BrowserWindow.getAllWindows()) {
     sendToWindow(win, "lens:log-mode-changed", snap);
+  }
+  // Internal bridge control, never a renderer-invokable command.
+  const input = bridge.child?.stdin;
+  if (input?.writable && !bridge.shuttingDown) {
+    input.write(JSON.stringify({ type: "logMode", mode: snap.mode }) + "\n");
   }
 });
 ipcMain.handle("lens:log-mode-get", () => logModeController.getState());
@@ -669,6 +676,7 @@ const nexusSupervisor = createNexusSupervisor({
     }).catch(() => {});
   },
   rootDir,
+  logModeController,
   dataHome: resolveLensDataHome(),
   env: stripManagedGraphicsEnv(dataHomeOf(process.env).env),
   async confirmUpgradeWithActiveAgents({ workingAgents = [], unknownActivity = false }) {
@@ -2467,7 +2475,11 @@ function startLens() {
   }
   bridge.desktopStartup = require("./desktopStartup.cjs").desktopStartup(
     nexusSupervisor,
-    home => loadDiscussionsHost().registerDesktop(home),
+    async home => {
+      await loadDiscussionsHost().registerDesktop(home);
+      // Also cover startup without a live event subscription.
+      if (logModeController.getState().source === "pending") void logSettingsHost.syncFromDaemon();
+    },
     error => console.error("Lens Nexus supervisor start error:", error?.message || error),
   ).finally(() => { bridge.desktopStartup = null; });
   // Stamp a fresh boot token for this Lens launch (kept out of process.env so external

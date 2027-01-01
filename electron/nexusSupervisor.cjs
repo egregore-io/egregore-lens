@@ -697,6 +697,15 @@ function probeGatewayHttpHealth(gatewayUrl, healthPath = DEFAULT_HEALTH_PATH, ti
   });
 }
 
+// Keep unexpected failures and refusals visible even during cold startup.
+const routineSupervisorEvents = new Set([
+  "adopt_only_waiting", "adopted", "disabled", "gateway_busy", "gateway_repair",
+  "gateway_restart", "gateway_setting_up", "gateway_start", "healthy", "recovered",
+  "restart_requested", "restart_scheduled", "service_ensure", "service_healthy",
+  "service_restart", "service_restarted", "service_stopped", "service_upgrade_deferred",
+  "start", "stopped", "unbundled",
+].map(name => "lens.nexus.supervisor." + name));
+
 function createJsonlLogger(logFilePath, writeStderr) {
   let dirReady = false;
   return function logEvent(record) {
@@ -1002,8 +1011,16 @@ function createNexusSupervisor(options = {}) {
   }
 
   function emitLog(event, extra = {}) {
+    // A child can also exit on its own with code zero. Only a detached
+    // child finishing normally after shutdown is routine.
+    const cleanStop = event === "lens.nexus.supervisor.exit" &&
+      extra.reason === "detached_exit" && !extra.diagnostic &&
+      ((extra.code === 0 && !extra.signal) || (extra.code == null && extra.signal === "SIGTERM"));
+    const level = cleanStop || routineSupervisorEvents.has(event) ? "info" : "error";
+    if (options.logModeController && !options.logModeController.shouldEmitEntry({ level })) return;
     const snap = statusSnapshot();
     const record = log({
+      level,
       event,
       state: snap.state,
       ownership: snap.ownership,

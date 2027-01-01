@@ -68,7 +68,7 @@ from lens.stores.blocking import run_blocking
 from lens.stores.log_index import LogIndexStore
 
 logger = logging.getLogger(__name__)
-from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event
+from lens.trace_context import LENS_NEXUS_LOG_FILE, emit_lens_nexus_event, should_emit_log
 
 PERF_MARKS_LOG_FILE = "perf-marks.jsonl"
 _INTERACTION_STRIP_KEYS = frozenset({"text", "title"})
@@ -434,6 +434,8 @@ class LogsService(CommandService):
         path = self.logs_root / LENS_NEXUS_LOG_FILE
         appended = 0
         for entry in body.entries[:200]:
+            if not should_emit_log(entry.level):
+                continue
             emit_lens_nexus_event(
                 event=entry.event,
                 summary=entry.summary,
@@ -460,6 +462,8 @@ class LogsService(CommandService):
     ) -> LogAppendPerfMarksResult:
         """Persist client perf marks to 0600 JSONL and unified logs.db."""
         path = self.logs_root / PERF_MARKS_LOG_FILE
+        if not should_emit_log():
+            return LogAppendPerfMarksResult(appended=0, path=str(path))
         appended = _append_perf_marks_jsonl(path, body.entries)
         for entry in body.entries[:200]:
             emit_lens_nexus_event(
@@ -728,7 +732,8 @@ def _merge_facets(
 
 
 def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
-    if not _stream_appends_enabled(stream):
+    entries = [e for e in entries if should_emit_log(getattr(e, "level", None) or "info")]
+    if not entries or not _stream_appends_enabled(stream):
         return 0
     path.parent.mkdir(parents=True, exist_ok=True)
     appended = 0

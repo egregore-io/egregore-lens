@@ -1,4 +1,4 @@
-"""End-to-end trace correlation and always-on structured Lens <-> Nexus JSONL log sink."""
+"""End-to-end trace correlation and structured Lens <-> Nexus JSONL log sink."""
 
 from __future__ import annotations
 
@@ -31,6 +31,22 @@ _WRITE_LOCK = threading.Lock()
 _SPOOL_LOCK = threading.Lock()
 _SPOOL_SEQ = 0
 _HOSTNAME = socket.gethostname()
+_errors_only = False
+
+
+def set_bridge_log_mode(mode: str) -> None:
+    """Apply the parent desktop's snapshot in this bridge process only."""
+    if mode not in ("errors", "everything"):
+        return
+    import logging
+
+    global _errors_only
+    _errors_only = mode == "errors"
+    logging.disable(logging.ERROR - 1 if _errors_only else logging.NOTSET)
+
+
+def should_emit_log(level: str = "info") -> bool:
+    return not _errors_only or level.strip().lower() in ("error", "critical", "fatal")
 
 
 def resolve_nexus_home() -> Path | None:
@@ -399,8 +415,10 @@ def emit_lens_nexus_event(
     nexus_home: Path | None = None,
     nexus_gateway_url: str | None = None,
 ) -> dict[str, Any]:
-    """Append one always-on canonical revision 1 structured log record to <LOGS_ROOT>/lens-nexus.jsonl
+    """Append one canonical revision 1 structured log record to <LOGS_ROOT>/lens-nexus.jsonl
     and queue it for local `$NEXUS_HOME/logs/spool-lens.jsonl` drain (never calls HTTP Gateway)."""
+    if not should_emit_log(level):
+        return {}
     ts_ms = int(time.time() * 1000)
     ts = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z")
     norm_level = level.lower()

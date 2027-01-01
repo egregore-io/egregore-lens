@@ -45,12 +45,14 @@ function parseLogMode(raw) {
   return null;
 }
 
-function createLogModeController({ version = "0.0.0", channel = null, resourcesPath = process.resourcesPath } = {}) {
+function createLogModeController({ version = "0.0.0", channel = null, waitForSettings = false, resourcesPath = process.resourcesPath } = {}) {
   const resolvedChannel = channel !== null
     ? releaseChannelForStamp(channel)
     : readPackagedChannel({ resourcesPath });
-  let mode = defaultLogModeForChannel(resolvedChannel);
-  let source = "channel";
+  // The desktop can start offline. Keep emitting errors without guessing a
+  // saved preference or blocking the window while the first read is pending.
+  let mode = waitForSettings ? "errors" : defaultLogModeForChannel(resolvedChannel);
+  let source = waitForSettings ? "pending" : "channel";
   const listeners = new Set();
 
   return {

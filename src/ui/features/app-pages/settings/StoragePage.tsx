@@ -120,7 +120,7 @@ export function StoragePage() {
     return () => { current = false; };
   }, [attempt]);
   return <div className="st">
-    <div className="st-go" aria-live="polite">
+    <div data-settings-row="storage-overview" className="st-go" aria-live="polite">
       {pending ? "Measuring storage…" : failed ? "Could not measure storage." : snapshot && "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
       <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>Refresh</Button>
     </div>

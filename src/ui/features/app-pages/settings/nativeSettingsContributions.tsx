@@ -220,8 +220,8 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
     rail: { label: "Storage", icon: "HardDrive", glyph: "▤", order: 26 },
     dataBoundary: { kind: "local" },
     render: { componentId: "storage" },
-    sections: [],
-    rows: [],
+    sections: [{ key: "usage", title: "Disk usage" }],
+    rows: [row("Storage overview", "usage", ["disk", "space", "recordings", "cache"], "storage-overview")],
   },
   {
     id: "core.comments",

@@ -231,7 +231,8 @@ export function ChatPanel({
   // Every turn reads these actions. They ask for the composer of the moment when they are pressed, so a contract that
   // is new with each piece of an answer does not draw all turns again.
   const composerNow = useRef(contract.core.composer);
-  composerNow.current = contract.core.composer;
+  // Only what is on screen counts: a chat that is still being prepared must not receive them.
+  useLayoutEffect(() => { composerNow.current = contract.core.composer; }, [contract.core.composer]);
   const canAct = composer != null && !contract.core.composer.readonly;
   const canRetry = contract.core.composer.retryOutgoing !== undefined;
   const canDismiss = contract.core.composer.dismissOutgoing !== undefined;

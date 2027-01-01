@@ -2,6 +2,7 @@
 // Quoting from a transcript into the chat bar, through the real ChatPanel and
 // the real composer (the transcript renderer is replaced by plain marked rows).
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { startTransition, Suspense, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamRow } from "@/lib/types";
 import type { ChatContract } from "@/ui/workbench/contracts";
@@ -21,10 +22,14 @@ vi.mock("../lens-copilot", async () => {
   const { ChatRowActionsContext } = await import("./chatReplies");
   const { ChatQuoteNavigationContext } = await import("./ChatQuoteCards");
   return { LensChatHistory: ({ contract }: { contract: ChatContract }) => {
-    seen.actions.add(useContext(ChatRowActionsContext));
+    const actions = useContext(ChatRowActionsContext);
+    seen.actions.add(actions);
     seen.jumps.add(useContext(ChatQuoteNavigationContext));
     return (
     <section data-testid="transcript">
+      <button onClick={() => void actions.resendMessage?.("again")}>Row resend</button>
+      <button onClick={() => void actions.retryOutgoing?.("r1")}>Row retry</button>
+      <button onClick={() => void actions.dismissOutgoing?.("r1")}>Row dismiss</button>
       {contract.core.transcript.rows.map((row) =>
         row.kind === "message" ? (
           <div className="lens-chat-row" data-chat-row-id={row.id} key={row.id}>
@@ -138,6 +143,39 @@ it("hands the turns the same actions while an answer grows, and they send with t
   expect([seen.actions.size, seen.jumps.size]).toEqual([1, 1]);
   void ([...seen.actions][0] as ChatRowActionsContextValue).resendMessage?.("again");
   expect(sends.map((send) => send.mock.calls.length)).toEqual([0, 0, 1]);
+});
+
+it("keeps the buttons of the chat on screen while the next one is still being prepared", async () => {
+  const chats = [0, 1].map(() => ({ submit: vi.fn(), retryOutgoing: vi.fn(), dismissOutgoing: vi.fn() }));
+  const never = new Promise<never>(() => {});
+  let prepared = false;
+  let move!: (at: number) => void;
+  function Later({ at }: { at: number }) {
+    if (at) { prepared = true; throw never; }
+    return null;
+  }
+  function Chats() {
+    const [at, setAt] = useState(0);
+    move = setAt;
+    return (
+      <Suspense fallback={null}>
+        <ChatPanel
+          contract={createChatPlaneContract().buildConversation({
+            identity: { chatId: "dm:fixer", sourceKey: `gateway-${at}`, scope: "primary" },
+            transcript: { rows: ROWS, messages: [] },
+            composer: { inFlight: true, ...chats[at]! },
+          })}
+          composer={<ComposerInput />}
+        />
+        <Later at={at} />
+      </Suspense>
+    );
+  }
+  render(<Chats />);
+  await act(async () => startTransition(() => move(1)));
+  expect(prepared).toBe(true);
+  for (const name of ["Row resend", "Row retry", "Row dismiss"]) fireEvent.click(screen.getByText(name));
+  expect(chats.map((chat) => Object.values(chat).map((call) => call.mock.calls.length))).toEqual([[1, 1, 1], [0, 0, 0]]);
 });
 
 it("cannot use an open Quote menu from the old visit when a new source reuses the row ID", async () => {

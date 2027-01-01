@@ -12,7 +12,7 @@
 // another Gateway, or the same
 // Gateway after a move away and back, starts with none, and a send from one
 // visit can neither carry nor clear another visit's answers.
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatInput } from "@/ports";
 import type { ChatStreamRow } from "@/lib/types";
 import type { ChatContract } from "@/ui/workbench/contracts";
@@ -248,8 +248,9 @@ type ItemState = { owner: string | null; items: readonly ChatItemReply[] };
 function useSameEntries(found: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
   const kept = useRef(found);
   const before = kept.current;
-  if (before !== found && (before.size !== found.size || [...found].some(([key, value]) => before.get(key) !== value))) kept.current = found;
-  return kept.current;
+  const now = before.size !== found.size || [...found].some(([key, value]) => before.get(key) !== value) ? found : before;
+  useLayoutEffect(() => { kept.current = now; }, [now]);
+  return now;
 }
 
 // Every added reply is a new instance, however often the same item is added.

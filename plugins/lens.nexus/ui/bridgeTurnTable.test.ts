@@ -111,7 +111,7 @@ describe("BridgeTurnTable (standalone pure-TS reader)", () => {
     const rows = table.toConversationRows({ author: "agent", me: "operator" });
     expect(rows.map((r) => r.body)).toEqual([
       "AB",
-      "Missing piece 3 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "DE",
     ]);
     expect(rows[1]!.systemLine).toBe(true);

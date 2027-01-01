@@ -9,6 +9,8 @@ import {
 import { sayStopped, saysStopped } from "./refusal";
 import {
   BridgeTurnTable,
+  LOADING_STEPS,
+  UNSAVED_STEPS,
   addCoveredInteger,
   hasCoveredInteger,
   helperIdOf,
@@ -1721,6 +1723,8 @@ function mergeIncompleteTurnPresentation<T extends SeamJoinRow>(
   let orderHint = 0;
 
   const absorbRow = (row: T, isSaved: boolean) => {
+    // A projected gap is not a piece. Recompute it after merging both sources.
+    if (row.key.startsWith(`bridge:turn:${turnId}:hole:`)) return;
     orderHint += 1;
     if (typeof row.bridgeExpectedPieces === "number" && row.bridgeExpectedPieces >= 1) {
       expectedPieces =
@@ -1862,8 +1866,24 @@ function mergeIncompleteTurnPresentation<T extends SeamJoinRow>(
 
   const out: T[] = [];
   let i = 0;
+  let gapIndex = 0;
+  const finalized = savedTurnRows.some(row => row.bridgeFinalizedAt != null || row.recordedTurnEnded);
   while (i < items.length) {
     const item = items[i]!;
+    const anchor = item.kind === "text" ? item.template : item.row;
+    while (item.seq !== null && gapIndex < missingSeqs.length && missingSeqs[gapIndex]! < item.seq) {
+      const start = gapIndex++;
+      while (missingSeqs[gapIndex] === missingSeqs[gapIndex - 1]! + 1) gapIndex++;
+      const first = missingSeqs[start]!;
+      const notice: SeamJoinRow = {
+        key: `bridge:turn:${turnId}:hole:${first}`, rowSource: "live", order: anchor.order,
+        channel: null, author: anchor.author, authorKind: "system", sessionId: anchor.sessionId,
+        bridgeAgentId: anchor.bridgeAgentId, bridgeTurnId: turnId, bridgePieceSeq: first,
+        bridgeTurnComplete: false, bridgeMissingPieceSeqs: missingSeqs.slice(start, gapIndex),
+        mine: false, when: anchor.when, systemLine: true, body: finalized ? UNSAVED_STEPS : LOADING_STEPS,
+      };
+      out.push(notice as T);
+    }
     if (item.kind === "row") {
       out.push({
         ...item.row,
@@ -1885,6 +1905,7 @@ function mergeIncompleteTurnPresentation<T extends SeamJoinRow>(
       const next = items[j]!;
       if (
         next.kind !== "text" ||
+        next.seq !== parts[parts.length - 1]!.pieceSeq + 1 ||
         next.template.mine !== base.mine ||
         next.template.authorKind !== base.authorKind ||
         (next.template.channel ?? null) !== (base.channel ?? null)
@@ -1908,27 +1929,6 @@ function mergeIncompleteTurnPresentation<T extends SeamJoinRow>(
       ...(missingSeqs.length > 0 ? { bridgeMissingPieceSeqs: missingSeqs } : {}),
     });
     i = j;
-  }
-
-  if (missingSeqs.length > 0 && out.length > 0) {
-    const anchor = out[out.length - 1]!;
-    const label = missingSeqs.length === 1 ? `piece ${missingSeqs[0]}` : `pieces ${missingSeqs.join(", ")}`;
-    out.push({
-      ...anchor,
-      key: `bridge:turn-gap:${turnId}`,
-      rowSource: "live",
-      channel: null,
-      tool: undefined,
-      mine: false,
-      authorKind: "system",
-      systemLine: true,
-      turnFailed: false,
-      bridgeTurnId: turnId,
-      bridgeTurnComplete: false,
-      bridgeUnsaved: true,
-      bridgeMissingPieceSeqs: missingSeqs,
-      body: `Some parts of this unsaved turn could not be recovered (missing ${label}).`,
-    });
   }
 
   return out;

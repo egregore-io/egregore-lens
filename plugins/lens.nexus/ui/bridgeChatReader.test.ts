@@ -1962,7 +1962,7 @@ describe("headless bridge chat reader", () => {
     });
     expect(readerColdGap.rows().map((r) => r.body)).toEqual([
       "A",
-      "Missing piece 2 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "C",
     ]);
 
@@ -1977,7 +1977,7 @@ describe("headless bridge chat reader", () => {
     });
     expect(readerCold.rows().map((r) => r.body)).toEqual([
       "AB",
-      "Missing piece 3 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "D",
     ]);
 
@@ -2063,7 +2063,7 @@ describe("headless bridge chat reader", () => {
     });
     expect(readerRanges.rows().map((r) => r.body)).toEqual([
       "A",
-      "Missing piece 3 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "D",
     ]);
 
@@ -2100,7 +2100,7 @@ describe("headless bridge chat reader", () => {
     ]);
     expect(readerLiveFirst.rows().map((r) => r.body)).toEqual([
       "A",
-      "Missing piece 2 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "C",
     ]);
 
@@ -2177,7 +2177,7 @@ describe("headless bridge chat reader", () => {
       },
     ]);
     expect(readerNoAgg.rows().map((r) => r.body)).toEqual([
-      "Missing piece 2 of this turn.",
+      "Some steps are missing. Lens is loading them.",
       "C",
     ]);
 

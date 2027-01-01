@@ -6,6 +6,7 @@
 // drops stale answers if the chat changed meanwhile, and retains zero frames
 // or turns for closed chats.
 
+import { emitNexusPluginLog } from "./chatStreamLog";
 import type { NexusConversationRow } from "./chatContract";
 import type { NexusCompactionEpisode, NexusCompactionTrigger } from "./sessionStreamStore";
 import { sayStopped, saysStopped } from "./refusal";
@@ -643,6 +644,8 @@ export function bridgeHistoryTurnsToRows(
           ...(turn.expectedPieces ? { bridgeExpectedPieces: turn.expectedPieces } : {}),
           ...(turnComplete !== undefined ? { bridgeTurnComplete: turnComplete } : {}),
           ...(turnComplete === false && !isUser ? { bridgeUnsaved: true } : {}),
+          ...(turnComplete === false && turn.finalizedAt != null && !turn.continuesBefore && !turn.continuesAfter
+            ? { bridgeFinalizedAt: turn.finalizedAt } : {}),
           bridgeStepId: block.stepId,
           bridgePartIndex: partIndex,
           bridgeFinished: turnComplete === false ? false : block.finished,
@@ -909,7 +912,7 @@ type OpenHistorySession = {
   loadingOlder: boolean;
   olderLoadSeq: number;
   recoveryListeners?: Map<string, () => void>;
-  liveGap: ReadRetry & { turnId?: string };
+  liveGap: ReadRetry & { signature?: string; nextRead?: number; scheduled?: number };
   confirmation: ReadRetry & { turnId?: string };
   headRetry: ReadRetry;
   olderRetry: ReadRetry;
@@ -1604,7 +1607,7 @@ export class BridgeHistoryController {
     const ids = this.hub.omittedTurnIds(session.agentId, session.sessionId);
     const tail = session.turns.at(-1);
     const splitGap = tail?.continuesBefore &&
-      this.hub.openSessionReader(session.agentId, session.sessionId).turnTable.runningGapId() === tail.turnId;
+      this.hub.openSessionReader(session.agentId, session.sessionId).turnTable.unresolvedLiveGap(tail.turnId) !== undefined;
     if (!ids?.size) return splitGap ? 1 : 0;
     let count = ids.size + (splitGap && !ids.has(tail.turnId) ? 1 : 0);
     for (const turn of session.turns) {
@@ -1853,26 +1856,61 @@ export class BridgeHistoryController {
 
   // Live sequence holes need not have a snapshot or WAL omission flag.
   // Coalesce bursts before checking coverage, then retry only while still missing.
-  private checkLiveGap(session: OpenHistorySession): void {
+  private checkLiveGap(session: OpenHistorySession, delay = 1000): void {
+    if (!this.isActive() || session.status !== "ready") return;
     const retry = session.liveGap;
-    if (retry.timer !== undefined || !this.isActive() || session.status !== "ready") return;
+    const scheduled = Date.now() + delay;
+    // A new piece can reveal a different gap during a long backoff. Coalesce
+    // bursts without pulling the next read for an unchanged gap forward.
+    if (retry.timer !== undefined && (retry.scheduled ?? 0) <= scheduled) return;
+    cancelRetry(retry, false);
+    retry.scheduled = scheduled;
     const generation = session.generation;
     retry.timer = setTimeout(() => {
       retry.timer = undefined;
       if (!this.isActive() || session.generation !== generation ||
           this.sessions.get(historyKey(session.agentId, session.sessionId)) !== session ||
           session.status !== "ready" || session.error || session.headRetry.attempts ||
-          session.pactSourceUnavailable || session.inFlightLoad) return;
-      const table = this.hub.openSessionReader(session.agentId, session.sessionId).turnTable;
-      const gap = table.runningGapId();
-      if (retry.turnId !== gap) {
-        retry.turnId = gap;
-        retry.attempts = 0;
+          session.pactSourceUnavailable) return;
+      if (session.inFlightLoad || session.loadingOlder) {
+        this.checkLiveGap(session);
+        return;
       }
-      if (!gap || retry.attempts >= 3) return;
-      retry.attempts++;
+      const table = this.hub.openSessionReader(session.agentId, session.sessionId).turnTable;
+      const gap = table.unresolvedLiveGap();
+      if (!gap) {
+        cancelRetry(retry);
+        retry.signature = undefined;
+        return;
+      }
+      const signature = JSON.stringify([gap.turnId, gap.holes]);
+      if (retry.signature !== signature || !retry.attempts) {
+        retry.signature = signature;
+        retry.attempts = 0;
+        session.recoveryPages = 0;
+        emitNexusPluginLog({
+          event: "nexus.bridge_live.missing_steps", component: "nexus.bridge_live",
+          level: "warn", summary: "Fetching missing steps from recorded history",
+          agent: session.agentId, sessionId: session.sessionId,
+          data: { turnId: gap.turnId, missing: gap.holes },
+        });
+      }
+      // Let scheduled end confirmations do the reading first. Their finally
+      // block checks coverage, including the last unsuccessful confirmation.
+      if (gap.ended && session.confirmation.turnId === gap.turnId &&
+          session.confirmation.timer !== undefined) {
+        this.checkLiveGap(session);
+        return;
+      }
+      const remaining = (retry.nextRead ?? 0) - Date.now();
+      if (retry.attempts && remaining > 0) {
+        this.checkLiveGap(session, remaining);
+        return;
+      }
+      retry.attempts = Math.min(5, retry.attempts + 1);
+      retry.nextRead = Date.now() + Math.min(30000, 1000 * 2 ** retry.attempts);
       void this.loadFirstPage(session, { preserveOlderPages: true, confirmationOnly: true });
-    }, 1000 * 2 ** retry.attempts);
+    }, delay);
   }
 
   // A turn_end can precede the recorder commit. A successful early head

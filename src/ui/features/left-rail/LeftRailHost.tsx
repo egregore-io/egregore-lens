@@ -8,7 +8,6 @@ import { activeConversation } from "@/ui/features/projects/rail/WorkspaceRail";
 import { BundledMark } from "@/ui/features/app-pages/frame/BundledMark";
 import type { PluginBlockEntry } from "@/ui/features/projects/rail/PluginBlock";
 import type { ProjectRailSurfaceEntry } from "@/ui/features/projects/projectRailSlots";
-import { CompanionTarget, useRailCompanion } from "@/ui/workbench/RailCompanion";
 import {
   WholeScreenLeftTarget,
   useSurfaceLeftTabs,
@@ -78,7 +77,6 @@ export function LeftRailHost({
 }: Props) {
   const facts = useRailPageFacts();
   const agents = useWorkspaceAgentsCount();
-  const companion = useRailCompanion(surface?.id ?? null);
   const declaredLeftTabs = useSurfaceLeftTabs(surface?.id ?? null);
 
   const latest = useRef({ own, openSurface });
@@ -115,9 +113,11 @@ export function LeftRailHost({
             : undefined) ??
           FolderOpen;
     if (declaredLeftTabs.length > 0) {
+      const lists = declaredLeftTabs.find((tab) => tab.id === "lists");
+      if (lists) bringing.set(kind, lists.label);
       return declaredLeftTabs.map((tab) => ({
         id: `${surface.id}/${tab.id}`,
-        label: tab.label,
+        label: tab.id === "contents" && !wholeScreen ? surface.title || tab.label : tab.label,
         Icon: tab.Icon ?? FallbackIcon,
         content: (
           <WholeScreenLeftTarget
@@ -127,12 +127,6 @@ export function LeftRailHost({
           />
         ),
       }));
-    }
-    if (companion) {
-      const label = companion.kind === "files" ? "Files" : settingsOpen ? "Settings" : page && companion.kind === "lists" ? page.label : surface.title || "Contents";
-      if (companion.kind === "lists") bringing.set(kind, label);
-      return [{ id: `${surface.id}/${companion.kind}`, label, Icon: companion.kind === "contents" ? BookOpen : FallbackIcon,
-        content: <CompanionTarget key={surface.id} owner={surface.id} kind={companion.kind} /> }];
     }
     const coming = bringing.get(kind);
     if (coming) return [{ id: `${surface.id}/coming`, label: coming, Icon: FallbackIcon, content: null }];

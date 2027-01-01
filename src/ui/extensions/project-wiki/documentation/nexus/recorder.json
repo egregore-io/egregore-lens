@@ -1,0 +1,744 @@
+{
+ "pages": [
+  {
+   "id": "recorder",
+   "documentation": "recorder",
+   "name": "What it does",
+   "title": "The PACT recorder",
+   "lead": "Every finished turn of an agent is written into a file that belongs to you. Every app and the agents themselves read the conversation from there.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "recorder"
+      },
+      {
+       "kind": "text",
+       "words": "The recorder is a plugin and a program of its own, because writing must never hold up a chat. Nexus hands it the pieces and works on. If the recorder is slow, the pieces wait; if it crashes, it is started again and continues where it stopped."
+      }
+     ]
+    },
+    {
+     "id": "what",
+     "title": "What is written down",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "All that makes up a turn: your message, what the agent answered, what it thought, which tools it called and what they returned. Each piece has a number. With it the order is certain, also after a crash, and nobody has to compare times."
+      },
+      {
+       "kind": "text",
+       "words": "Not written down are drafts, pieces that have not finished, and sign-ins."
+      }
+     ]
+    },
+    {
+     "id": "install",
+     "title": "Install it",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins add ./nexus-pact-recorder.tar.gz\nnexus plugins status pact-recorder"
+      },
+      {
+       "kind": "text",
+       "words": "It begins with the next turn. Conversations that were kept in the plain history before stay there and can be read as before."
+      }
+     ]
+    },
+    {
+     "id": "off",
+     "title": "Without the recorder",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus writes a simpler history into its own database. Conversations stay readable. What you lose is going back to an earlier point."
+      },
+      {
+       "kind": "text",
+       "words": "A turn stays where it began. If you switch the recorder off in the middle, this turn is finished in the file, and the next one goes into the database."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Numbers and open turns",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/core_events.rs"
+          }
+         ]
+        ],
+        [
+         "Reading a conversation",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/pact_history.rs"
+          }
+         ]
+        ],
+        [
+         "What the proxy saw",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/proxy_control/raw_stream.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "recorderfile",
+   "documentation": "recorder",
+   "name": "The files",
+   "title": "The files",
+   "lead": "Each agent has a file of its own. It belongs to you, and you can read it without Nexus.",
+   "parts": [
+    {
+     "id": "file",
+     "title": "The file",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "A ",
+        {
+         "code": ".pact"
+        },
+        " file grows only at its end. What has been written is not changed any more, so a conversation can be rewound to any point and continued from there without losing the other way."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "When such a file grows large, the recorder packs it anew in the background while the agent rests. The content stays the same."
+      }
+     ]
+    },
+    {
+     "id": "read",
+     "title": "Read a conversation",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Apps and agents ask Nexus for it, and Nexus knows in which file it stands:"
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "const page = await nexus.messages.dmHistory(\"worker\", { limit: 50 });"
+      },
+      {
+       "kind": "text",
+       "words": "Reading never disturbs writing. A reader opens the file only for reading and sees everything up to the last piece that was confirmed."
+      }
+     ]
+    },
+    {
+     "id": "save",
+     "title": "Save them",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Copy the folder with the recordings. Because a file only grows at its end, a copy made while Nexus is running is whole up to a certain piece. The last turn may be missing in it."
+      }
+     ]
+    },
+    {
+     "id": "one",
+     "title": "Only one writes",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "While a recorder works in a folder, a lock lies on it. A second one, for example of another Nexus with the same folder, refuses to start. Two writers would destroy the order of the pieces."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Writing and the lock",
+         [
+          {
+           "code": "plugins/pact-recorder/src/storage.rs"
+          }
+         ]
+        ],
+        [
+         "Reading",
+         [
+          {
+           "code": "plugins/pact-recorder/src/history.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "recorderwrong",
+   "documentation": "recorder",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "The recorder says when something is missing. It never shows a turn as whole that is not.",
+   "parts": [
+    {
+     "id": "kept",
+     "title": "When a turn counts as kept",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Only when the recorder has confirmed every piece up to the last one. Until then Nexus keeps the pieces itself. This is why nothing is missing when you restart Nexus in the middle of a long answer."
+      },
+      {
+       "kind": "text",
+       "words": "If a confirmation gets lost, the same pieces are sent again, in the same bundle. The recorder recognises the bundle and does not write it twice."
+      },
+      {
+       "kind": "text",
+       "words": "If the disk is full, the turn is marked as incomplete, and Nexus says so to everybody who asks. It is never shown as if it were whole."
+      }
+     ]
+    },
+    {
+     "id": "wrong",
+     "title": "When something is wrong",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         "A turn is marked incomplete",
+         "Not every piece could be written, mostly because the disk was full",
+         "Make room. The next turn is whole again"
+        ],
+        [
+         "Older turns are missing",
+         "They were saved in another recordings folder or Nexus home",
+         "Check which folder is set in the settings of Nexus"
+        ],
+        [
+         "An answer appears live but is gone after a restart",
+         "The recorder never confirmed every piece of it",
+         [
+          {
+           "code": "nexus logs"
+          },
+          " names the reason"
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "gap",
+     "title": "A gap",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "If pieces are lost for good, for example because the disk was full, the recorder writes a mark at this place: from this number to that number something is missing. If the pieces turn up later, they are written behind it and point to the gap. The old mark stays, because nothing in the file is changed afterwards."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Gaps",
+         [
+          {
+           "code": "plugins/pact-recorder/src/gap.rs"
+          }
+         ]
+        ],
+        [
+         "Open turns",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/core_events.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "recorderdev",
+   "documentation": "recorder",
+   "name": "Change the recorder",
+   "title": "Change the recorder",
+   "lead": "It is a small program in Rust. It takes lines on one side and writes a file on the other.",
+   "parts": [
+    {
+     "id": "way",
+     "title": "How a piece gets in",
+     "blocks": [
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "Nexus hands over a bundle",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "One line of JSON with the pieces of a turn, whom they belong to, and a number for the bundle."
+          }
+         ]
+        },
+        {
+         "title": "The recorder writes it",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Into the file of this agent. Large pieces, for example the output of a tool, are cut into parts of 256 KiB, so that a reader need not load all of them."
+          }
+         ]
+        },
+        {
+         "title": "It answers",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "With the number of the bundle, and only when the pieces are on the disk. If Nexus gets no answer, it sends the same bundle again."
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "true",
+     "title": "What must stay true",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "Written pieces are never changed.",
+        "No answer before the pieces are on the disk.",
+        "The same bundle twice gives one entry.",
+        "A program that crashes leaves a file that can still be read.",
+        "The recorder does not interpret. It keeps what the agent program has sent, also fields it does not know."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "small",
+     "title": "Keep the files small",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Over time a file holds much twice. While an agent rests, the recorder packs its file anew and puts it in the place of the old one only when both hold the same pieces."
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "cargo test -p nexus-pact-recorder"
+      },
+      {
+       "kind": "text",
+       "words": "The most important tests end the program in the middle of writing and then compare: every piece that was confirmed has to be there."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Taking in bundles",
+         [
+          {
+           "code": "plugins/pact-recorder/src/hook_runner.rs"
+          }
+         ]
+        ],
+        [
+         "Form of the pieces",
+         [
+          {
+           "code": "plugins/pact-recorder/src/codec.rs"
+          }
+         ]
+        ],
+        [
+         "The file format",
+         [
+          {
+           "code": "pactree"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "recorder": {
+   "says": "What the proxy saw goes to the recorder, piece by piece. A turn counts as kept only when the recorder says that all of it is written.",
+   "height": 330,
+   "zones": [
+    {
+     "name": "On your computer",
+     "x": 24,
+     "y": 0,
+     "w": 52,
+     "h": 330
+    }
+   ],
+   "parts": {
+    "px": {
+     "name": "Proxy",
+     "note": "sees each piece",
+     "sign": "pipe",
+     "tone": "plugin",
+     "x": 0,
+     "y": 44,
+     "w": 19,
+     "h": 62,
+     "says": "Request and answer pass here. It is the first source for everything the recorder writes.",
+     "files": [
+      "core/crates/nexus/src/daemon/proxy_control/raw_stream.rs"
+     ]
+    },
+    "hk": {
+     "name": "Hooks",
+     "note": "when the proxy is off",
+     "sign": "code",
+     "tone": "agent",
+     "x": 0,
+     "y": 226,
+     "w": 19,
+     "h": 62,
+     "says": "What the program reports about itself. Used when a request did not pass the proxy, and for what never leaves this computer."
+    },
+    "da": {
+     "name": "Daemon",
+     "note": "numbers the pieces",
+     "sign": "hex",
+     "main": true,
+     "x": 29,
+     "y": 44,
+     "w": 20,
+     "h": 62,
+     "says": "Gives every piece of a turn its number. If the proxy and a hook report the same step, it becomes one piece.",
+     "files": [
+      "core/crates/nexus/src/daemon/core_events.rs"
+     ]
+    },
+    "wait": {
+     "name": "Waiting place",
+     "note": "until it is written",
+     "sign": "store",
+     "tone": "kept",
+     "x": 29,
+     "y": 148,
+     "w": 20,
+     "h": 54,
+     "says": "Finished pieces lie here only until the recorder has confirmed them. Nobody reads history from here."
+    },
+    "rec": {
+     "name": "Recorder",
+     "note": "a program of its own",
+     "sign": "plug",
+     "tone": "plugin",
+     "x": 55,
+     "y": 44,
+     "w": 18,
+     "h": 62,
+     "says": "The only program that writes the files. If it hangs or crashes, the chats go on, and the pieces wait."
+    },
+    "pact": {
+     "name": ".pact files",
+     "note": "one place for each agent",
+     "sign": "store",
+     "tone": "kept",
+     "x": 81,
+     "y": 44,
+     "w": 19,
+     "h": 62,
+     "says": "The conversations. They stay readable without Nexus and can be copied like any other file."
+    },
+    "db": {
+     "name": "Plain history",
+     "note": "when there is no recorder",
+     "sign": "store",
+     "tone": "kept",
+     "x": 55,
+     "y": 226,
+     "w": 18,
+     "h": 62,
+     "says": "A simpler record in the database of Nexus. A turn is in one of the two, never half in each."
+    },
+    "see": {
+     "name": "Your apps",
+     "note": "read the same record",
+     "sign": "win",
+     "tone": "yours",
+     "x": 81,
+     "y": 226,
+     "w": 19,
+     "h": 62,
+     "says": "They ask Nexus for a conversation. Nexus knows which of the two places has it."
+    }
+   },
+   "lines": [
+    {
+     "from": "px",
+     "to": "da",
+     "word": "pieces",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "hk",
+     "to": "da",
+     "sides": "rl",
+     "bend": 24,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ],
+     "dashed": true
+    },
+    {
+     "from": "da",
+     "to": "wait",
+     "word": "first",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      4,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "rec",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "rec",
+     "to": "pact",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "db",
+     "sides": "rl",
+     "bend": 52,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ],
+     "dashed": true
+    },
+    {
+     "from": "pact",
+     "to": "see",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "db",
+     "to": "see",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A turn is written down",
+     "steps": [
+      [
+       "px",
+       "sees the first piece of the answer.",
+       "piece 1"
+      ],
+      [
+       "da",
+       "gives it its number.",
+       "piece 1"
+      ],
+      [
+       "wait",
+       "keeps it until it is safe.",
+       "piece 1"
+      ],
+      [
+       "rec",
+       "writes it into the file of this agent.",
+       "piece 1"
+      ],
+      [
+       "pact",
+       "has it.",
+       "written"
+      ],
+      [
+       "rec",
+       "says so.",
+       "written"
+      ],
+      [
+       "da",
+       "lets go of it. After the last piece the turn counts as kept.",
+       "kept"
+      ]
+     ]
+    },
+    {
+     "name": "The recorder is off",
+     "steps": [
+      [
+       "da",
+       "asks for a recorder and finds none.",
+       "turn"
+      ],
+      [
+       "db",
+       "takes the whole turn.",
+       "turn"
+      ],
+      [
+       "see",
+       "reads it like any other.",
+       "turn"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

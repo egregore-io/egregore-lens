@@ -1,0 +1,45 @@
+/* Every proportion of the phone. A letter to read is 4.17 % of the width: 15 px at 360, 16.25 at 390.
+   Nothing here colours anything; the look comes from the theme's own tokens. */
+html[data-lens-phone] {
+  --phone-read: clamp(15px, 4.17vw, 17px);
+  --phone-read-line: 1.5;
+  --phone-paragraph: 1.4em;
+  --phone-turn: 26px;
+  --phone-small: 14px;
+  --phone-smallest: 13px;
+  --phone-title: clamp(27px, 7.7vw, 32px);
+  --phone-name: clamp(15.5px, 4.25vw, 17px);
+
+  --phone-side: 18px;
+  --phone-press: 44px;
+  --phone-sign: 21px;
+  /* The band the floating parts at the top stand in, and what a page keeps free above its first line. */
+  --phone-head: 56px;
+  --phone-top: var(--phone-head);
+
+  --phone-row: 56px;
+  --phone-face: 34px;
+  --phone-lead: 13px;
+  --phone-group-above: 24px;
+
+  --phone-box: 50px;
+  --phone-box-round: 26px;
+  --phone-box-lines: 6;
+  --phone-key: 34px;
+  --phone-lift: 6px;
+
+  --phone-card-round: 28px;
+  --phone-sheet-round: 24px;
+  --phone-sheet-row: 52px;
+
+  --phone-bar: 50px;
+  --phone-bar-step: 84px;
+  --phone-bar-sign: 22px;
+}
+@media (max-height: 500px) {
+  html[data-lens-phone] { --phone-head: 50px; --phone-bar: 44px; --phone-lift: 2px; }
+}
+/* The words about the connection stand below the head: the page moves down as long as they can be read. */
+html[data-lens-phone][data-phone-line] { --phone-top: calc(var(--phone-head) + 50px); }
+/* What the drawers show has a head of its own. */
+html[data-lens-phone] :is([data-phone-files-drawer], [data-phone-more-drawer]) { --phone-top: 0px; }

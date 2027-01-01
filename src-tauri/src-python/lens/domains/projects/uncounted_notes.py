@@ -1,4 +1,4 @@
-"""Notes the build queue writes on a ticket: one when a run starts, one when it ends.
+"""Notes a build writes on a ticket: one when a run starts, one when it ends.
 
 They say what was done and are no words about the ticket. So they do not count
 towards the notes a ticket may have, and a full ticket takes them: a build waits

@@ -8,6 +8,7 @@ import { expect, it, vi } from "vitest";
 import { registerWaitingAgentSource, useWaitingAgentRequests } from "@/stores/attention";
 import { WaitingAgentGroup } from "@/ui/features/attention/WaitingAgentRequests";
 import { NeedsYouBadge } from "@/ui/extensions/projects-dashboard/NeedsYouBadge";
+import { PhonePlace } from "@/ui/workbench/frame/phonePlaces";
 
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { createPluginEvents } from "@/plugin/runtime/pluginEvents";
@@ -131,6 +132,7 @@ function mobileBridge(call: (command: string, args?: unknown) => Promise<unknown
 function AttentionSurfaces() {
   const requests = useWaitingAgentRequests();
   return <>
+    <PhonePlace name="needs" className="" />
     <WaitingAgentGroup requests={requests} />
     <NeedsYouBadge requests={requests} />
   </>;

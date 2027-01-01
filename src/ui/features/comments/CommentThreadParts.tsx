@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import {
   createContext,
@@ -1291,7 +1292,7 @@ export function CommentCardEntry({ entry, delivery, action, ticket, when }: {
                 dateTime={isoTime(entry.createdAt)}
                 title={[full, shownNumber(entry)].filter(Boolean).join(" · ")}
               >
-                {when ?? (ticket ? new Date(entry.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : rel)}
+                {when ?? (ticket ? timeOfDay(entry.createdAt) : rel)}
               </time>
             );
           })()}

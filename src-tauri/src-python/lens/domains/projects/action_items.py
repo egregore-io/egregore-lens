@@ -482,7 +482,74 @@ def _track_change_payload(previous_track: str | None, track: str | None) -> dict
 
 
 def _action_item_json(item: ActionItem) -> dict[str, Any]:
-    return _normalize_action_item_dict(item.model_dump())
+    dumped = item.model_dump()
+    for ephemeral in ("reviewerId", "plannedReviewerId", "plannedReviewerSource"):
+        dumped.pop(ephemeral, None)
+    return _normalize_action_item_dict(dumped)
+
+
+def _is_definitively_unreachable(candidate: str, live_snapshot: Any) -> bool:
+    """True only when Nexus returned an authoritative live roster and ``candidate`` is absent
+    from it or explicitly marked deleted/purged/removed/unreachable."""
+    # A connected status can still be followed by a failed members read.
+    if live_snapshot is None or live_snapshot.members_read_failed:
+        return False
+    agents = live_snapshot.agents
+    if not live_snapshot.gateway_url and not agents:
+        return False
+    from lens.domains.projects._agent_identity import match_live_agent
+
+    matched = match_live_agent(candidate, live_snapshot)
+    if matched is None:
+        return True
+    return matched.presence in ("deleted", "purged", "removed", "unreachable")
+
+
+def _apply_ticket_reviewer(
+    conn: Any, item: dict[str, Any], served: ActionItem, asked: str | None, *,
+    in_review: bool, entering: bool, actor: str, live_snapshot: Any,
+) -> tuple[ActionItem, bool]:
+    """A ticket plan persists. An explicit choice during review applies only to that round."""
+    from lens.domains.board import hooks, store
+    from lens.domains.projects._agent_identity import resolve_stored_agent_id
+
+    item_id = item["id"]
+    project = item["egregoreProjectId"] or None
+    owner = str((item.get("assignee") or {}).get("id") or "").strip()
+    changed = False
+    candidate = asked
+    if item.get("kind") != "ticket" or item.get("idea"):
+        return served, False
+    if asked is None and entering:
+        candidate = store.resolve_planned_reviewer_conn(
+            conn, item_id, project_id=project, owner_id=owner,
+        )["reviewerId"]
+    if candidate is not None:
+        if store.is_person(candidate):
+            candidate = "you"
+        elif candidate:
+            candidate = resolve_stored_agent_id(conn, candidate, project_id=project, snapshot=live_snapshot)
+        same = store.same_actor_conn(conn, project, candidate, owner)
+        if same and asked is not None:
+            raise RuntimeError("The agent that did the work cannot be asked to review it.")
+        if not in_review:
+            changed = store.set_planned_reviewer_conn(conn, item_id=item_id, reviewer_id=candidate, actor=actor)
+        else:
+            if same or (candidate and not store.is_person(candidate) and _is_definitively_unreachable(candidate, live_snapshot)):
+                hooks.record_reviewer_problem_conn(
+                    conn, item_id=item_id, reviewer_id=candidate,
+                    problem="same_as_builder" if same else "unreachable",
+                    project_id=project, item_ref=served.ref, title=item["title"], now_ms=item["updatedAt"],
+                )
+                candidate = ""
+            store.ask_reviewer_conn(conn, item_id=item_id, reviewer_id=candidate, actor=actor, status=item["status"])
+
+    planned_id, source = store.project_planned_reviewer_conn(conn, item_id, project_id=project, owner_id=owner)
+    return served.model_copy(update={
+        "activeReview": store.project_active_review_conn(conn, item_id),
+        "plannedReviewerId": planned_id,
+        "plannedReviewerSource": source,
+    }), changed
 
 
 def task_ref(ref_number: Any) -> str | None:
@@ -659,7 +726,10 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
         batch_update_summaries,
         resolve_assigned_at,
     )
-    from lens.domains.board.store import batch_project_active_reviews_conn
+    from lens.domains.board.store import (
+        batch_project_active_reviews_conn,
+        batch_project_planned_reviewers_conn,
+    )
 
     # Items, columns, and update summaries come from one snapshot: a concurrent
     # write between reads can never mix states.
@@ -688,17 +758,33 @@ def _action_items_list_sync(*, include_archived: bool = False) -> ActionItemsLis
         valid_project_ids, project_name_map = load_project_scope_maps(conn)
         needs_project_id_repair = False
 
-        items = []
+        served_rows: list[ActionItem] = []
+        planned_meta: dict[str, tuple[str | None, str | None]] = {}
         for row in rows:
             served = served_item(columns, _action_item_from_row(row))
             if not include_archived and served.archivedAt is not None:
                 continue
+            served_rows.append(served)
+            raw_pid = str(served.egregoreProjectId or "").strip()
+            eff_pid = raw_pid
+            if raw_pid and raw_pid not in valid_project_ids:
+                matched_proj = project_name_map.get(raw_pid.lower())
+                if matched_proj is not None:
+                    eff_pid = matched_proj[0]
+            planned_meta[served.id] = (eff_pid or None, str(served.assignee.id or "").strip() or None)
+        planned_reviewers = batch_project_planned_reviewers_conn(conn, planned_meta)
+
+        items = []
+        for served in served_rows:
             latest, count = summaries.get(served.id, (None, 0))
             active_review = active_reviews.get(served.id)
+            planned_pair = planned_reviewers.get(served.id)
             updates: dict[str, Any] = {
                 "latestUpdate": latest,
                 "updateCount": count,
                 "activeReview": active_review,
+                "plannedReviewerId": planned_pair[0] if planned_pair else None,
+                "plannedReviewerSource": planned_pair[1] if planned_pair else None,
                 "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
             }
             raw_pid = str(served.egregoreProjectId or "").strip()
@@ -777,7 +863,6 @@ async def action_item_create_impl(
     from lens.domains.projects._agent_identity import (
         fetch_live_nexus_agents,
         is_durable_agent_id,
-        resolve_stored_agent_id,
     )
 
     from lens.domains.projects.action_item_labels import validate_labels_for_write
@@ -795,8 +880,20 @@ async def action_item_create_impl(
         with _read_connection() as scope_conn:
             create_scope(scope_conn, item, inherit="egregoreProjectId" not in body.item.model_fields_set)
     raw_assignee_id = str((item.get("assignee") or {}).get("id") or "")
+    asked_create = body.item.reviewerId
+    if asked_create is not None and not isinstance(asked_create, str):
+        raise RuntimeError("a reviewer is named by the id of an agent, or you")
+    asked_create = asked_create.strip() if asked_create is not None else None
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board.store import is_person
+
     live_snapshot = None
-    if raw_assignee_id and not is_durable_agent_id(raw_assignee_id):
+    needs_live_create = bool(
+        (raw_assignee_id and not is_durable_agent_id(raw_assignee_id))
+        or (asked_create and not is_person(asked_create) and not is_durable_agent_id(asked_create))
+        or str(requested_status or "").strip().lower() in ("in_review", "review")
+    )
+    if needs_live_create:
         live_snapshot = await fetch_live_nexus_agents(app_handle)
 
     # (D-111a): run the pre-create semantic + lexical duplicate gate off the
@@ -1010,20 +1107,11 @@ async def action_item_create_impl(
             ref_number,
             sync_brief_links=not bool(board_links),
         )
-        if item["kind"] == "ticket" and not item["idea"] and scope.kind_of(item["status"]) == "review":
-            initial_rev = str((item.get("metadata") or {}).get("reviewerId") or "").strip()
-            creator_owner = str((item.get("assignee") or {}).get("id") or "").strip()
-            if initial_rev and (not creator_owner or initial_rev.lower() != creator_owner.lower()):
-                board_store.ask_reviewer_conn(
-                    conn,
-                    item_id=item["id"],
-                    reviewer_id=initial_rev,
-                    actor=origin_actor,
-                    status=item["status"],
-                )
-                served = served.model_copy(
-                    update={"activeReview": board_store.project_active_review_conn(conn, item["id"])}
-                )
+        in_review = scope.kind_of(item["status"]) == "review"
+        served, notify_planned_created = _apply_ticket_reviewer(
+            conn, item, served, asked_create, in_review=in_review, entering=in_review,
+            actor=origin_actor, live_snapshot=live_snapshot,
+        )
         if board_links:
             now_s = time.time()
             for raw_link in board_links or []:
@@ -1060,6 +1148,12 @@ async def action_item_create_impl(
                     actor=origin_actor,
                     now=now_s,
                 )
+    if notify_planned_created:
+        board_hooks._notify_review_state_observers({
+            "projectId": item["egregoreProjectId"] or None,
+            "itemId": item["id"],
+            "eventType": "review.planned",
+        })
     return served
 
 
@@ -1132,7 +1226,6 @@ async def action_item_update_impl(
         fetch_live_nexus_agents,
         is_durable_agent_id,
         resolve_agent_display_name,
-        resolve_stored_agent_id,
     )
 
     action_id = str(body.id or "").strip()
@@ -1155,8 +1248,9 @@ async def action_item_update_impl(
     if asked is not None and not isinstance(asked, str):
         raise RuntimeError("a reviewer is named by the id of an agent, or you")
     asked = asked.strip() if asked is not None else None
-    from lens.domains.board.store import ask_reviewer_conn, is_person, project_active_review_conn
-    if asked and not is_person(asked) and not is_durable_agent_id(asked):
+    from lens.domains.board import hooks as board_hooks
+    from lens.domains.board.store import is_person
+    if (asked and not is_person(asked)) or "status" in raw_patch:
         needs_live_snapshot = True
     if needs_live_snapshot:
         live_snapshot = await fetch_live_nexus_agents(app_handle)
@@ -1277,6 +1371,8 @@ async def action_item_update_impl(
                 raise ActionItemProjectMismatchError(parent_check_id)
         patch.pop("statusRaw", None)
         patch.pop("reviewerId", None)
+        patch.pop("plannedReviewerId", None)
+        patch.pop("plannedReviewerSource", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
         patch.pop("assignedAt", None)
@@ -1424,60 +1520,28 @@ async def action_item_update_impl(
         })
         from lens.domains.board.store import sync_legacy_action_item
         sync_legacy_action_item(conn, item, ref_number, before_dict=previous, actor=resolved_author or "user")
-        if asked is not None:
-            if next_scope.kind_of(item["status"]) != "review":
-                raise RuntimeError("Only a ticket in review can have somebody asked to review it.")
-            if is_person(asked):
-                asked = "you"
-            elif asked:
-                asked = resolve_stored_agent_id(conn, asked, project_id=item["egregoreProjectId"] or None, snapshot=live_snapshot)
-                if asked == new_assignee_id:
-                    raise RuntimeError("The agent that did the work cannot be asked to review it.")
-            ask_reviewer_conn(conn, item_id=action_id, reviewer_id=asked, actor=resolved_author or "user", status=item["status"])
-            served = served.model_copy(update={"activeReview": project_active_review_conn(conn, action_id)})
-        elif item["kind"] == "ticket" and not item["idea"]:
-            from lens.domains.board.store import (
-                _default_reviewer_for_item_conn,
-                _recheck_active_review_for_owner_conn,
+        project_id_opt = item["egregoreProjectId"] or None
+        was_review = prev_scope.kind_of(previous["status"]) == "review"
+        now_review = next_scope.kind_of(item["status"]) == "review"
+        entered_review = now_review and not was_review
+        if now_review and asked is None and new_assignee_id and new_assignee_id != (previous.get("assignee") or {}).get("id"):
+            from lens.domains.board.store import _recheck_active_review_for_owner_conn
+
+            _recheck_active_review_for_owner_conn(
+                conn, item_id=action_id, project_id=project_id_opt,
+                new_owner_id=new_assignee_id, metadata=item.get("metadata"),
+                actor=resolved_author or "user", status=item["status"],
             )
-
-            prev_assignee = previous.get("assignee")
-            prev_assignee_id = str(prev_assignee.get("id") or "").strip() if isinstance(prev_assignee, dict) else ""
-            owner_changed = bool(new_assignee_id) and new_assignee_id != prev_assignee_id
-            if owner_changed and _recheck_active_review_for_owner_conn(
-                conn,
-                item_id=action_id,
-                project_id=item["egregoreProjectId"] or None,
-                new_owner_id=new_assignee_id,
-                metadata=item.get("metadata"),
-                actor=resolved_author or "user",
-                status=item["status"],
-            ):
-                served = served.model_copy(
-                    update={"activeReview": project_active_review_conn(conn, action_id)}
-                )
-
-            if next_scope.kind_of(item["status"]) == "review":
-                active_rev = project_active_review_conn(conn, action_id)
-                entered_review = prev_scope.kind_of(previous["status"]) != "review"
-                if entered_review and (not active_rev or not active_rev.get("reviewerId") or active_rev.get("verdict")):
-                    default_rev = _default_reviewer_for_item_conn(
-                        conn,
-                        project_id=item["egregoreProjectId"] or None,
-                        owner_id=new_assignee_id,
-                        metadata=item.get("metadata"),
-                    )
-                    if default_rev:
-                        ask_reviewer_conn(
-                            conn,
-                            item_id=action_id,
-                            reviewer_id=default_rev,
-                            actor=resolved_author or "user",
-                            status=item["status"],
-                        )
-                        served = served.model_copy(
-                            update={"activeReview": project_active_review_conn(conn, action_id)}
-                        )
+        served, notify_planned_changed = _apply_ticket_reviewer(
+            conn, item, served, asked, in_review=now_review, entering=entered_review,
+            actor=resolved_author or "user", live_snapshot=live_snapshot,
+        )
+    if notify_planned_changed:
+        board_hooks._notify_review_state_observers({
+            "projectId": project_id_opt,
+            "itemId": action_id,
+            "eventType": "review.planned",
+        })
     lifecycle.announce(app_handle, closed)
     return served
 

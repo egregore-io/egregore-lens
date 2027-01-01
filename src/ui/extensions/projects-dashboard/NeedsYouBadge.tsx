@@ -1,5 +1,5 @@
-// Needs you on the phone: one strip under the head for everything that waits
-// on the person, across projects. It opens a sheet that answers each item with
+// Needs you on the phone: a round sign with the number of everything that waits
+// on the person, across projects. It opens into a card that answers each item with
 // the box Lens already draws for it: decisions with the Decisions card, live
 // agent prompts and sign-ins with the chat composer's request row, an agent's
 // AskUser questions with the chat's AskUser card (or, without a question set, a
@@ -8,7 +8,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleHelp,
@@ -25,6 +24,9 @@ import {
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
+import { createPortal } from "react-dom";
+import { PhoneCount } from "@/ui/design/patterns/phone";
+import { usePhonePlace } from "@/ui/workbench/frame/phonePlaces";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -39,7 +41,7 @@ import {
 import { AboutChange, linkedChangeOf } from "./AboutChange";
 import { AskUserConversation, CopyCommand, OpenChatButton, SignInRow } from "./NeedsYouAnswers";
 import { askUserSetOf } from "./needsYouAskUser";
-import { ANSWERED_IN_CHAT, answeredInWords, decidedOnBoard, requestSubject, signInAccount, systemRequester, toMs, wroteToAsker } from "./needsYouRequest";
+import { ANSWERED_IN_CHAT, answeredInWords, decidedOnBoard, requestSubject, systemRequester, toMs, wroteToAsker } from "./needsYouRequest";
 import { useNeedsYouQueue, type NeedsYouQueue } from "./useNeedsYouQueue";
 import "./projects-dashboard.css";
 import "./needsYouBadge.css";
@@ -116,38 +118,12 @@ export function phoneLead(entries: readonly NeedsYouEntry[]) {
   return lead;
 }
 
-const facets = Array.from({ length: 24 }, (_, index) => {
-  const t = index / 23;
-  return `M ${187 + t * 140} -10 L ${288 + t * 32} ${48 - 54 * t} L 399 ${-15 + 97 * t}`;
-}).join(" ");
-
-function PhoneRequestStrip({ entry, total, now, onOpen }: {
-  entry: NeedsYouEntry; total: number; now: number; onOpen(): void;
-}) {
+/** What the round sign with the number says aloud: how many, and the one to answer first. */
+function countLabel(entry: NeedsYouEntry, total: number, now: number): string {
   const system = entry.source === "item" && systemRequester(entry.item);
   const name = entry.source === "waiting" ? entry.request.agent.name : system ? "System" : entry.item.agent_name;
   const title = entry.source === "waiting" ? entry.request.title : requestSubject(entry.item);
-  const account = system && entry.item.action?.action_kind === "sign_in" ? signInAccount(entry.item) : null;
-  const age = shortAge(entry.openedAtMs, now);
-  return (
-    <button type="button" className="lens-request-strip" data-system={system || undefined} aria-haspopup="dialog"
-      aria-label={`Needs you: ${total} · ${name ? name + " · " : ""}${title} · ${age}`} onClick={onOpen}>
-      <svg className="lens-request-facets" aria-hidden="true" viewBox="0 0 390 44" preserveAspectRatio="none">
-        <path d={facets} />
-      </svg>
-      <svg className="lens-request-sweep" aria-hidden="true">
-        <rect x="0.8" y="0.8" width="100%" height="100%" pathLength="100" />
-      </svg>
-      <span className="lens-request-count"><b>{total}</b>{total === 1 ? "needs" : "need"} you</span>
-      {system ? <Shield size={18} aria-hidden="true" /> : name && <span className="lens-request-avatar" aria-hidden="true"><Identicon seed={name} /></span>}
-      <span className="lens-request-summary">
-        {system ? <b>{account ? "System · Sign in" : "System"}</b> : name && <><b>{name}</b> · </>}
-        {account ?? title}
-      </span>
-      <span className="lens-request-age">{age}</span>
-      <ChevronDown size={15} aria-hidden="true" />
-    </button>
-  );
+  return `Needs you: ${total} · ${name ? name + " · " : ""}${title} · ${shortAge(entry.openedAtMs, now)}`;
 }
 
 function useAgeClock(active: boolean) {
@@ -440,6 +416,8 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
   }, [entries]);
 
   const [open, setOpen] = useState(false);
+  const place = usePhonePlace("needs");
+  const sign = useRef<Element | null>(null);
   const available = queue.state !== "unavailable" || requests.length > 0;
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const total = entries.length;
@@ -480,6 +458,7 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
     const requestedKey = itemId ? `item:${itemId}` : null;
     setActiveKey(requestedKey ?? current[0]?.key ?? null);
     setHeld(null);
+    sign.current = null;
     setOpen(true);
   }, []);
   usePhoneNeedsYouPush(
@@ -490,7 +469,8 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
     queue.refetch,
   );
   const lead = phoneLead(entries);
-  const openPanel = () => {
+  const openPanel = (from: Element) => {
+    sign.current = from;
     setActiveKey(lead?.key ?? null);
     setOpen(true);
   };
@@ -517,9 +497,11 @@ export function NeedsYouBadge({ requests }: { requests: readonly WaitingAgentReq
 
   return (
     <>
-      {lead && <PhoneRequestStrip entry={lead} total={total} now={now} onOpen={openPanel} />}
+      {lead && place && createPortal(<PhoneCount count={total} label={countLabel(lead, total, now)}
+        aria-haspopup="dialog" aria-expanded={open} onClick={(event) => openPanel(event.currentTarget)} />, place)}
       {open && (
-        <PhoneSheet label="Needs you" subtitle={`${total} · oldest first`} onClose={close}>
+        <PhoneSheet label="Needs you" subtitle={total > 1 ? "Oldest first" : undefined} quiet from={sign.current}
+          closeMark={sign.current && total > 0 ? <span className="lens-phone-count">{total}</span> : undefined} onClose={close}>
           <div className="lens-needs-you-sheet">
             {body}
             {switcher}

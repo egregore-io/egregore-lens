@@ -101,7 +101,7 @@ export function useLocalNode(ui: NexusUi, gateway: string | null) {
   return node && node.gateway === gateway ? node.name : null;
 }
 
-function unreadLabel(mark: RailUnreadMark) {
+export function unreadLabel(mark: RailUnreadMark) {
   return mark.kind === "count" ? String(mark.count) : "New";
 }
 
@@ -200,13 +200,7 @@ export function DashboardActivity({
 }
 
 /** Unread conversations first, then the channels with the latest posts. */
-export function RecentConversations({
-  ui,
-  snapshot,
-}: {
-  ui: NexusUi;
-  snapshot: NexusSnapshot;
-}) {
+export function useRecentConversations(ui: NexusUi, snapshot: NexusSnapshot) {
   const { unread } = useUnreadConversations(ui, snapshot);
   const members = visibleMembers(snapshot.members);
   const archived = ui.archivedThreadNames?.();
@@ -214,7 +208,7 @@ export function RecentConversations({
   const quiet = snapshot.threads
     .filter((t) => !archived?.has(t.name) && t.lastAt && !seen.has(t.name))
     .sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
-  const rows = [
+  return [
     ...unread.map((r) => ({ ...r, lastAt: null as number | null })),
     ...quiet.map((t) => ({
       key: "t:" + t.name,
@@ -225,7 +219,21 @@ export function RecentConversations({
       lastAt: t.lastAt,
       open: () => ui.openConversation("thread", t.name),
     })),
-  ].slice(0, 4);
+  ].slice(0, 4).map((r) => {
+    const thread = r.thread ? snapshot.threads.find((t) => t.name === r.thread) : undefined;
+    const member = r.agent ? members.find((m) => m.name === r.agent) : undefined;
+    const facts = member
+      ? [member.currentWork?.trim() || "Direct conversation"]
+      : [
+          thread ? `${thread.members.length} ${thread.members.length === 1 ? "member" : "members"}` : null,
+          r.lastAt ? formatRelativeSeen(r.lastAt, Date.now(), "words") : null,
+        ].filter((fact) => fact !== null);
+    return { ...r, member, facts };
+  });
+}
+
+export function RecentConversations({ ui, snapshot }: { ui: NexusUi; snapshot: NexusSnapshot }) {
+  const rows = useRecentConversations(ui, snapshot);
   return (
     <Panel
       title="Recent conversations"
@@ -242,10 +250,7 @@ export function RecentConversations({
       }
     >
       {rows.map((r) => {
-        const member = r.agent ? members.find((m) => m.name === r.agent) : undefined;
-        const thread = r.thread
-          ? snapshot.threads.find((t) => t.name === r.thread)
-          : undefined;
+        const { member } = r;
         return (
           <ListRow
             key={r.key}
@@ -258,18 +263,7 @@ export function RecentConversations({
               )
             }
             title={r.label}
-            subtitle={
-              member
-                ? member.currentWork?.trim() || "Direct conversation"
-                : [
-                    thread
-                      ? `${thread.members.length} ${thread.members.length === 1 ? "member" : "members"}`
-                      : null,
-                    r.lastAt ? formatRelativeSeen(r.lastAt, Date.now(), "words") : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-            }
+            subtitle={r.facts.join(" · ")}
             trailing={
               r.mark ? (
                 <StatusPill tone={member ? "strong" : "default"}>

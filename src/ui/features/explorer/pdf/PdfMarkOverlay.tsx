@@ -1,9 +1,11 @@
-import { useMemo, type MouseEvent, type PointerEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
+import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { commentEntryView } from "@/ports/comments/commentEntries";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type { ReviewMark } from "@/runtime/types/reviews";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { useDiscussionDraft } from "@/ui/features/comments/Discussion";
 import { withMentionOwner } from "@/ui/features/comments/CommentMentions";
 import { ReviewFloatingCardSlot } from "../review/ReviewFloatingCardSlot";
 import { ReviewNoteCard } from "../review/ReviewNoteCard";
@@ -148,6 +150,11 @@ export interface PdfMarkFloatingCardProps {
   jumpSeq?: number;
   activeMark: ReviewMark | null;
   draftAnchor: ReviewAnchor | null;
+  /** The picture of the area the new note is about. It goes with the note unless the person takes it out. */
+  picture: ReturnType<typeof usePictureInDraft>;
+  /** In the list of comments, not beside its mark. */
+  inline?: boolean;
+  onDock?: () => void;
   nextMarkNumber?: number;
   /** The file: a note that is being written stays with it. */
   path: string;
@@ -183,7 +190,7 @@ const DEFAULT_PDF_SHEET_SIZE = { width: 680, height: 880 };
 const pdfPageSelector = (page: number) => `[data-pdf-page-number="${page}"]`;
 
 /** The mark as the note card has it. */
-function noteOf(mark: ReviewMark, displayPageNumber?: number | null): ReviewNote {
+export function noteOf(mark: ReviewMark, displayPageNumber?: number | null): ReviewNote {
   return {
     id: mark.thread.id,
     number: mark.number,
@@ -204,6 +211,49 @@ function noteOf(mark: ReviewMark, displayPageNumber?: number | null): ReviewNote
   };
 }
 
+/** Puts the picture of an area into the note being written, and takes it out again when the note is about something else. */
+export function usePictureInDraft(picture: Promise<File | null> | null, path: string) {
+  const port = useRuntimeCommentsPort();
+  const store = port?.attachments;
+  const { setFiles } = useDiscussionDraft(port, `new|${path}`);
+  const [missing, setMissing] = useState(false);
+  const adding = useRef<Promise<AttachmentRef | null> | null>(null);
+  const shown = useRef(false);
+  const saved = useRef(false);
+  useEffect(() => {
+    setMissing(false);
+    if (!picture) return;
+    let live = true;
+    let added: AttachmentRef | null = null;
+    shown.current = saved.current = false;
+    adding.current = picture.then((file) => {
+      if (!live) return null;
+      added = file && store ? store.add(file) : null;
+      if (!added) setMissing(true);
+      else setFiles((now) => [...now, added!]);
+      shown.current = true;
+      return added;
+    });
+    return () => {
+      live = false;
+      adding.current = null;
+      if (!added) return;
+      const { id } = added;
+      setFiles((now) => now.filter((file) => file.id !== id));
+      if (!saved.current) store?.remove(id);
+    };
+  }, [picture, setFiles, store]);
+  return {
+    missing,
+    /** What is saved: also a picture that was still being drawn at the click. */
+    with: async (files: readonly AttachmentRef[]) => {
+      const late = adding.current && !shown.current ? await adding.current : null;
+      saved.current = true;
+      return late ? [...files, late] : files;
+    },
+  };
+}
+
 export function PdfMarkFloatingCard({
   stageRef,
   scrollRef,
@@ -216,6 +266,9 @@ export function PdfMarkFloatingCard({
   jumpSeq = 0,
   activeMark,
   draftAnchor,
+  picture,
+  inline = false,
+  onDock,
   nextMarkNumber = 1,
   path,
   minimized,
@@ -287,6 +340,49 @@ export function PdfMarkFloatingCard({
     : activeMark!.thread.id;
   const number = activeMark?.number ?? nextMarkNumber;
 
+  const card = (
+    <div onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
+      <ReviewNoteCard
+        key={activeCardKey}
+        note={draftAnchor ? null : note}
+        number={number}
+        ready={note?.state === "ready" && !note.resolved}
+        workingAgent={activeMark?.working ? activeMark.agent || "the agent" : undefined}
+        showPage
+        busy={ownerSaving || busy || sendPhase === "saving" || sendPhase === "sending"}
+        error={sendPhase === "error" ? sendError || "Could not send it." : sendError ?? (draftAnchor && picture.missing ? "The picture of this area could not be made. Its place and its words still go with the note." : null)}
+        minimized={!inline && minimized}
+        inline={inline}
+        onDock={onDock}
+        mentions={mentions}
+        mentionHint={REVIEW_MENTION_HINT}
+        draftPlace={path}
+        onMinimize={onMinimize}
+        onRestore={onRestore}
+        onClose={onClose}
+        onDelete={() => (activeMark ? void onDeleteMark(activeMark) : onClose())}
+        onResolve={() => activeMark && void onResolveMark(activeMark, activeMark.thread.state !== "closed")}
+        sendBlocked={sendBlocked}
+        onSendAndResolve={activeMark && onSendAndResolve ? () => void onSendAndResolve(activeMark) : undefined}
+        onSubmit={async (body, _options, files) => {
+          try {
+            if (draftAnchor) await onCreateMark(draftAnchor, body, await picture.with(files));
+            else if (activeMark) await onReplyMark(activeMark, body, files);
+            return true;
+          } catch {
+            // The words and the files stay in the box.
+            return false;
+          }
+        }}
+      />
+    </div>
+  );
+  if (inline) return card;
   return (
     <ReviewFloatingCardSlot
       stageRef={stageRef}
@@ -304,46 +400,7 @@ export function PdfMarkFloatingCard({
       sheetDimensions={sheetDimensions}
       jumpSeq={jumpSeq}
       pageSelector={pdfPageSelector}
-      card={
-        <div onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.defaultPrevented) return;
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-        }}>
-          <ReviewNoteCard
-            key={activeCardKey}
-            note={draftAnchor ? null : note}
-            number={number}
-            ready={note?.state === "ready" && !note.resolved}
-            workingAgent={activeMark?.working ? activeMark.agent || "the agent" : undefined}
-            showPage
-            busy={ownerSaving || busy || sendPhase === "saving" || sendPhase === "sending"}
-            error={sendPhase === "error" ? sendError || "Could not send it." : sendError}
-            minimized={minimized}
-            mentions={mentions}
-            mentionHint={REVIEW_MENTION_HINT}
-            draftPlace={path}
-            onMinimize={onMinimize}
-            onRestore={onRestore}
-            onClose={onClose}
-            onDelete={() => (activeMark ? void onDeleteMark(activeMark) : onClose())}
-            onResolve={() => activeMark && void onResolveMark(activeMark, activeMark.thread.state !== "closed")}
-            sendBlocked={sendBlocked}
-            onSendAndResolve={activeMark && onSendAndResolve ? () => void onSendAndResolve(activeMark) : undefined}
-            onSubmit={async (body, _options, files) => {
-              try {
-                if (draftAnchor) await onCreateMark(draftAnchor, body, files);
-                else if (activeMark) await onReplyMark(activeMark, body, files);
-                return true;
-              } catch {
-                // The words and the files stay in the box.
-                return false;
-              }
-            }}
-          />
-        </div>
-      }
+      card={card}
     />
   );
 }

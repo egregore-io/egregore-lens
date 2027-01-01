@@ -74,6 +74,7 @@ import type { DesignRunManifest } from "@/ui/features/mockups/designRun/designRu
 import { extractFileOutline } from "@/ui/features/explorer/fileOutline";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
 import { PdfWholeScreenSlots } from "@/ui/features/explorer/pdf/PdfWholeScreenSlots";
+import { PdfCommentsColumn } from "@/ui/features/explorer/pdf/PdfCommentsColumn";
 import { promoteManifest } from "@/plugin/loadManifests";
 import {
   canTakeWholeScreen,
@@ -85,6 +86,7 @@ import {
   WholeScreenRightTab,
   WholeScreenRightTarget,
   WholeScreenSlotsProvider,
+  WindowSide,
   resolveWholeScreenRightSelection,
   useSurfaceLeftTabs,
   useSurfaceRightState,
@@ -255,7 +257,8 @@ describe("whole-screen surface eligibility", () => {
       cardinality: 1,
     }, ids);
     const brief = openSurface(mockups.state, {
-      kind: "context",
+      kind: "chat",
+      presentation: "inspector",
       title: "Session Brief",
       regionAffinity: "right",
       placement: "tab",
@@ -1373,6 +1376,7 @@ describe("the corner beside a whole screen", () => {
         return { agents: [agent], recent: ["a_scout"] };
       },
       openChat: () => true,
+      openChatNamed: () => true,
       dockChat,
       renderDockedChat: (props) => (
         <div
@@ -1500,6 +1504,8 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
     };
     const paneState = {
       place: "beside" as const,
+      tab: { id: "files", label: "Files" },
+      hosted: false,
       wide: true,
       shown: true,
       visited: true,
@@ -1592,8 +1598,8 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
                   upLabel: "Up",
                   folderPath: "/repo/docs",
                   onSubmitFolderPath: () => {},
-                  bar: {
-                    pane: paneState,
+                  bar: { walk: { back: null, forward: null },
+                    pane: { ...paneState, hosted: wholeScreen },
                     list: <div data-testid="hosted-files-tree">Project file tree</div>,
                     onFind: () => {},
                     onOpenPath: () => {},
@@ -1684,6 +1690,8 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
       };
       const paneState = {
         place: "beside" as const,
+        tab: { id: "files", label: "Files" },
+        hosted: false,
         wide: true,
         shown: true,
         visited: true,
@@ -1729,7 +1737,7 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
                     upLabel: "Up",
                     folderPath: "/repo/docs",
                     onSubmitFolderPath: () => {},
-                    bar: {
+                    bar: { walk: { back: null, forward: null },
                       pane: paneState,
                       list: <div>Tree</div>,
                       onFind: () => {},
@@ -1821,6 +1829,8 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
       };
       const paneState = {
         place: "beside" as const,
+        tab: { id: "files", label: "Files" },
+        hosted: false,
         wide: true,
         shown: true,
         visited: true,
@@ -1867,7 +1877,7 @@ describe("Files whole-screen left tabs, outline extraction, and right comments d
                     upLabel: "Up",
                     folderPath: "/repo/docs",
                     onSubmitFolderPath: () => {},
-                    bar: {
+                    bar: { walk: { back: null, forward: null },
                       pane: paneState,
                       list: <div>Tree</div>,
                       onFind: () => {},
@@ -2150,6 +2160,48 @@ describe("@lens/plugin whole-screen public contract", () => {
   });
 });
 
+describe("the side column of a window", () => {
+  it("moves into the right rail while the window is large, opens it when asked for, and keeps what is half written", () => {
+    const owner = "side-window";
+    function Rail() {
+      const tabs = useSurfaceRightTabs(owner);
+      const { open, activeTabId } = useSurfaceRightState(owner);
+      const store = useWholeScreenSlotsStore();
+      return (
+        <aside>
+          {open ? tabs.map((tab) => <WholeScreenRightTarget key={tab.id} owner={owner} tabId={tab.id} shown={activeTabId === tab.id} />) : null}
+          <button type="button" onClick={() => store?.toggleRightDrawer(owner)}>Rail button</button>
+        </aside>
+      );
+    }
+    const draw = (large: boolean, asked = "first") => (
+      <WholeScreenSlotsProvider>
+        <WholeScreenOwnerContext.Provider value={{ surfaceId: owner, wholeScreen: large, ownsLeftRail: true, ownsRightDrawer: large }}>
+          <main><WindowSide id="comments" label="Comments" asked={asked}><textarea aria-label="Say" /></WindowSide></main>
+        </WholeScreenOwnerContext.Provider>
+        <Rail />
+      </WholeScreenSlotsProvider>
+    );
+    const view = render(draw(false));
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Say");
+    fireEvent.change(field, { target: { value: "half a thought" } });
+    expect(field.closest("main")).not.toBeNull();
+
+    view.rerender(draw(true));
+    expect(screen.getByLabelText("Say")).toBe(field);
+    expect(field.closest("aside")).not.toBeNull();
+
+    fireEvent.click(screen.getByText("Rail button"));
+    expect(screen.queryByLabelText("Say")).toBeNull();
+    view.rerender(draw(true, "second"));
+    expect(field.closest("aside")).not.toBeNull();
+
+    view.rerender(draw(false, "second"));
+    expect(field.closest("main")).not.toBeNull();
+    expect(field.value).toBe("half a thought");
+  });
+});
+
 describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comments, Marks)", () => {
   it("renders PDF outline, search, thumbnails in the left rail and Comments + Marks in the right drawer", async () => {
     const surfaceId = "pdf-whole-test";
@@ -2318,9 +2370,10 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
                 </button>
               )}
               marks={marks}
-              activeMarkId={null}
-              onSelectMark={onSelectMark}
-              sendFooter={<button type="button">Send 1</button>}
+              comments={(
+                <PdfCommentsColumn marks={marks} pages={pages} version={1} activeId={null} onSelect={onSelectMark}
+                  onLeave={() => {}} writing={null} draft={false} send={<button type="button">Send 1</button>} />
+              )}
               annotations={annotations}
               onSelectPage={onSelectPage}
             />
@@ -2364,12 +2417,11 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
     fireEvent.click(screen.getByRole("button", { name: "Next match" }));
     expect(onStepSearch).toHaveBeenCalledWith(1);
 
-    // Regular right-rail Comments tab: own comment says "You", agent comment shows name + face, send footer sits at bottom.
+    // Regular right-rail Comments tab: own and agent comments can be told apart, send footer sits at bottom.
     const commentsPanel = container.querySelector<HTMLElement>('[data-whole-screen-right-tab="comments"]')!;
-    expect(within(commentsPanel).getByText("You")).toBeTruthy();
+    expect(within(commentsPanel).getByRole("button", { name: "Only Self" })).toBeTruthy();
     expect(within(commentsPanel).queryByText(/Operator/i)).toBeNull();
-    expect(within(commentsPanel).getByText("Reviewer")).toBeTruthy();
-    expect(commentsPanel.querySelector(".pdf-ws-card-avatar")).not.toBeNull();
+    expect(within(commentsPanel).getByRole("button", { name: "Only Reviewer" })).toBeTruthy();
     expect(within(commentsPanel).getByRole("button", { name: "Send 1" })).toBeTruthy();
     fireEvent.click(within(commentsPanel).getByText("Check the delivery date on page 2."));
     expect(onSelectMark).toHaveBeenCalledWith(marks[0]);
@@ -2416,8 +2468,7 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
                 </button>
               )}
               marks={marks}
-              activeMarkId={null}
-              onSelectMark={onSelectMark}
+              comments={null}
               annotations={annotations}
               onSelectPage={onSelectPage}
             />
@@ -2518,8 +2569,10 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
               onTriggerInsertPdf={() => {}}
               renderPageThumb={() => null}
               marks={marks}
-              activeMarkId={null}
-              onSelectMark={() => {}}
+              comments={(
+                <PdfCommentsColumn marks={marks} pages={pages} version={1} activeId={null} onSelect={() => {}}
+                  onLeave={() => {}} writing={null} draft={false} send={null} />
+              )}
               annotations={[]}
               onSelectPage={onSelectPage}
             />
@@ -2630,8 +2683,7 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
               onTriggerInsertPdf={() => {}}
               renderPageThumb={() => null}
               marks={[]}
-              activeMarkId={null}
-              onSelectMark={() => {}}
+              comments={null}
               annotations={[]}
               onSelectPage={() => {}}
             />
@@ -2739,8 +2791,7 @@ describe("PDF whole-screen left tab (Find, Contents, Pages) and right tabs (Comm
             onTriggerInsertPdf={() => {}}
             renderPageThumb={() => null}
             marks={[]}
-            activeMarkId={null}
-            onSelectMark={() => {}}
+            comments={null}
             annotations={[]}
             onSelectPage={() => {}}
           />

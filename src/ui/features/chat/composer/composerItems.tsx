@@ -2,20 +2,21 @@
 // own items the same way, through its extension host.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AtSign, Cpu, FileText, Gauge, Hash, Info, Layers, MessageSquare, Mic, Monitor, Paperclip, Slash, Terminal, Clock,
+  AtSign, Cpu, FileText, Gauge, Hash, Info, Layers, MessageSquare, Monitor, Paperclip, Slash, Terminal, Clock, ShieldCheck, Sparkles,
 } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { DropdownMenuItem, DropdownMenuLabel } from "@/ui/design/primitives";
 import type { FileBlock } from "@/lib/types";
+import type { ChatProjectScopeAction } from "@/ui/workbench/contracts";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { helpersInWords } from "@/ui/features/subagents";
 import { useChatContract } from "../chatContractContext";
 import { DurableQueueRows, useElapsed } from "./AuxiliaryChatBar";
-import { ModelMenuOptions, UsageRing, useUnusualPermission } from "./ComposerInput";
+import { ModelMenuOptions, UsageRing, useModelInWords, usePermissionInWords, useUnusualPermission } from "./ComposerInput";
 import { useComposerActivity, useComposerControls, useComposerDrawer, useComposerFrame } from "./composerFrame";
-import { useComposerHost } from "./composerHost";
 import { useSharedComposerStop } from "./composerStopContext";
 import { selectOperatorQueue } from "./operatorQueue";
+import { projectScopeLabel, useProjectChoices } from "./projectScope";
 import { ProjectScopeChip } from "./ProjectScopeBar";
 
 function timeInWords(seconds: number): string {
@@ -276,7 +277,8 @@ const Command = () => <PlusRow icon={<Slash aria-hidden="true" />} label="Comman
 
 function ThisChat() {
   const controls = useComposerControls();
-  return controls && (controls.limits.shown || controls.terminal || controls.runtimeMode || controls.brief)
+  const small = useComposerFrame()?.small;
+  return controls && ((small && controls.model) || controls.limits.shown || controls.terminal || controls.runtimeMode || controls.brief)
     ? <DropdownMenuLabel>This chat</DropdownMenuLabel> : null;
 }
 
@@ -313,11 +315,45 @@ function Brief() {
   ) : null;
 }
 
-/** Where the box is too narrow for its voice button. */
-function Voice() {
-  const voice = useComposerControls()?.voice;
-  const narrow = useComposerHost()?.foldLevel === 2;
-  return voice && narrow ? <PlusRow icon={<Mic aria-hidden="true" />} label="Voice" run={voice} /> : null;
+// What stands under the box, where the chat is too small for that line.
+
+function ModelRow() {
+  const controls = useComposerControls();
+  const words = useModelInWords();
+  return useComposerFrame()?.small && controls?.model
+    ? <PlusRow icon={<Sparkles aria-hidden="true" />} label="Model" note={words} run={controls.openModel} /> : null;
+}
+
+function ScopedProjectRow({ scope }: { scope: ChatProjectScopeAction }) {
+  const setOpen = useComposerControls()?.project.setOpen;
+  const { choices } = useProjectChoices(scope);
+  return <PlusRow icon={<Layers aria-hidden="true" />} label="Project" note={scope.disabledReason ?? projectScopeLabel(scope, choices)}
+    disabled={Boolean(scope.disabledReason)} run={() => setOpen?.(true)} />;
+}
+
+function ProjectRow() {
+  const small = useComposerFrame()?.small;
+  const { projectScope, workingDirectory } = useChatContract().core.composer;
+  const project = workingDirectory?.project?.trim();
+  if (!small) return null;
+  if (projectScope) return <ScopedProjectRow scope={projectScope} />;
+  return project ? (
+    <DropdownMenuLabel className="lens-composer-pop-fact"><Layers aria-hidden="true" /><span>{project}</span></DropdownMenuLabel>
+  ) : null;
+}
+
+function PermissionRow() {
+  const words = usePermissionInWords();
+  const open = useComposerControls()?.openPermissions;
+  return useComposerFrame()?.small && words
+    ? <PlusRow icon={<ShieldCheck aria-hidden="true" />} label="Permissions" note={words} run={open} /> : null;
+}
+
+function HowItIsSent() {
+  const addOns = useChatContract().addOns.custom.filter((addOn) => addOn.capability.available);
+  return useComposerFrame()?.small ? addOns.map((addOn) => (
+    <DropdownMenuLabel key={addOn.id} className="lens-composer-pop-fact"><Info aria-hidden="true" /><span>{addOn.label}</span></DropdownMenuLabel>
+  )) : null;
 }
 
 export const CHAT_EXTENSION_META: ExtensionMeta = {
@@ -348,6 +384,9 @@ export function registerComposerItems({ chips }: Pick<ExtensionHost, "chips">): 
   chips.register({ id: "limits", label: "Context and limits", place: "plus", order: 60, Render: Limits });
   chips.register({ id: "terminal", label: "Terminal", place: "plus", order: 70, Render: OpenTerminal });
   chips.register({ id: "brief", label: "Brief", place: "plus", order: 80, Render: Brief });
-  chips.register({ id: "voice", label: "Voice", place: "plus", order: 90, Render: Voice });
+  chips.register({ id: "model-row", label: "Model", place: "plus", order: 52, Render: ModelRow });
+  chips.register({ id: "project-row", label: "Project", place: "plus", order: 54, Render: ProjectRow });
+  chips.register({ id: "permission-row", label: "Permissions", place: "plus", order: 56, Render: PermissionRow });
+  chips.register({ id: "add-ons-row", label: "How it is sent", place: "plus", order: 58, Render: HowItIsSent });
   chips.register({ id: "options", label: "How the model works", place: "model-menu", order: 10, Render: ModelMenuOptions });
 }

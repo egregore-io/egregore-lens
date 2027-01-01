@@ -94,3 +94,15 @@ it("keeps incoming messages and background completions inside one run until the 
       .toEqual(["prompt", "work", "person", "work"]);
   }
 });
+
+it("keeps a program wrapper among steps while a literal paste breaks the fold", () => {
+  const body = "<internal_request>Check <inner>status</inner>";
+  const rows = [ran("start"), mine("program", body, { isMeta: true }), ran("middle"),
+    mine("paste", body, { turnOrigin: "prompt" }), ran("end")];
+  for (const form of ["sleek", "detailed"] as const) {
+    const course = turns(rows, form);
+    expect(course.flatMap(turn => turn.kind === "turn" ? [turn.work ? "work" : turn.items[0]!.key] : []))
+      .toEqual(["work", "paste", "work"]);
+    expect(standing(rows, form)).toEqual(["paste"]);
+  }
+});

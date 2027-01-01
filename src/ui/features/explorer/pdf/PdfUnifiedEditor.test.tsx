@@ -22,7 +22,7 @@ import {
 } from "@/stores/workbench/explorer/explorerOpenRequests";
 import { FileViewer } from "../FileViewer";
 // Load the lazy viewer before the first mounted test starts waiting for its pins.
-import "../PdfFileViewer";
+import { PdfFileViewer } from "../PdfFileViewer";
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
 import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/ui/LaneInboxPanel";
@@ -61,6 +61,10 @@ const mocks = vi.hoisted(() => ({
       recipient: { projectId: "proj-1", kind: "nexus", source: "nexus", targetId: "pilot" },
     },
   ] as CommentDeliveryTarget[],
+}));
+
+vi.mock("./pdfAreaPicture", () => ({
+  pictureOfPdfArea: async () => new File(["pixels"], "Page 1 area.png", { type: "image/png" }),
 }));
 
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
@@ -823,7 +827,7 @@ describe("Unified PDF Editor mounted suite", () => {
       await screen.findByRole("button", { name: "Comment thread 1" });
       expect(within(sendIslandEl()).queryByRole("button", { name: "Include screenshot" })).toBeNull();
       await bindGeometry(container);
-      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      fireEvent.click(screen.getByRole("button", { name: "Select an area" }));
       const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
       vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
         x: 0, y: 0, left: 0, top: 0, width: 680, height: 880, right: 680, bottom: 880, toJSON: () => ({}),
@@ -845,7 +849,7 @@ describe("Unified PDF Editor mounted suite", () => {
       vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
       const { container } = h.renderViewer(ownerState(h.path, delivery, null));
       await bindGeometry(container);
-      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      fireEvent.click(screen.getByRole("button", { name: "Select an area" }));
       const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
       vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue({
         x: 0, y: 0, left: 0, top: 0, width: 680, height: 880, right: 680, bottom: 880, toJSON: () => ({}),
@@ -1087,9 +1091,10 @@ describe("Unified PDF Editor mounted suite", () => {
     expect(screen.getByRole("button", { name: "Select" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Highlight" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Whiteout" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add text" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Note" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Comment" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Select text" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Select an area" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Draw" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sign" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /History/i })).toBeTruthy();
@@ -1178,11 +1183,13 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Pages · 2")).toBeTruthy();
     });
 
-    // Drag a selection region on page 1 in Select mode
+    // Click the words on page 1 in Select mode
+    const place = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 680, 880));
     const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
-    fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
-    fireEvent.pointerMove(overlay, { button: 0, clientX: 320, clientY: 220 });
-    fireEvent.pointerUp(overlay, { button: 0, clientX: 320, clientY: 220 });
+    fireEvent.pointerDown(overlay, { button: 0, clientX: 100, clientY: 187 });
+    fireEvent.pointerUp(overlay, { button: 0, clientX: 100, clientY: 187 });
+    fireEvent.click(within(await screen.findByRole("toolbar", { name: "What is selected" })).getByRole("button", { name: "Ask" }));
+    place.mockRestore();
 
     const popover = await screen.findByRole("dialog", { name: "Ask AI about selection" });
     expect(within(popover).getByText("Saves first")).toBeTruthy();
@@ -1290,7 +1297,6 @@ describe("Unified PDF Editor mounted suite", () => {
     const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
     fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 150 });
-    fireEvent.click(within(await screen.findByRole("dialog", { name: "Ask AI about selection" })).getByRole("button", { name: "Comment" }));
     const draftCard = await screen.findByRole("dialog", { name: "Note 1" });
     fireEvent.change(within(draftCard).getByLabelText("What should change, and how?"), { target: { value: "Check the cap" } });
     fireEvent.click(within(draftCard).getByRole("button", { name: "Save" }));
@@ -1535,7 +1541,46 @@ describe("Unified PDF Editor mounted suite", () => {
     });
   });
 
-  it("6. supports beside-mark comment cards on the same PDF surface (Comment from popover, minimize/restore, @agent reply saving first)", async () => {
+  it("keeps the words and the picture of an area while its comment goes from the column to its mark, and saves both", async () => {
+    const h = await createUnifiedHarness();
+    const removed = vi.fn();
+    const files = {
+      limits: { count: 10, bytes: 1e7 },
+      add: (file: File) => ({ id: "area-1", name: file.name, type: file.type, size: file.size }),
+      state: () => ({ status: "ready" }), subscribe: () => () => {}, retry: vi.fn(), remove: removed,
+      picture: async () => null, locate: async () => null,
+    };
+    Object.assign(mocks.port, { attachments: files });
+    try {
+      const { container } = render(
+        <LensRuntimeProvider runtime={h.runtime}>
+          <PdfFileViewer docked editable projectId="proj-1"
+            file={{ path: h.path, contents: "", lines: 0, tokens: 0, size_bytes: 10, truncated: false, binary: true }} />
+        </LensRuntimeProvider>,
+      );
+      await waitFor(() => expect(container.querySelector(".pdf-overlay-layer")).not.toBeNull());
+      const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
+      fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 250 });
+      const column = await screen.findByRole("complementary", { name: "Comments" });
+      const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "What should change, and how?" });
+      fireEvent.change(box(), { target: { value: "Check the cap" } });
+      await within(column).findByText(/Page 1 area/);
+      fireEvent.click(within(column).getByRole("button", { name: "Float comments" }));
+      const card = await screen.findByRole("dialog", { name: "Note 1" });
+      expect(box().value).toBe("Check the cap");
+      expect(removed).not.toHaveBeenCalled();
+      fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({
+        body: "Check the cap", attachments: [expect.objectContaining({ attachment_id: "area-1" })],
+      })));
+    } finally {
+      delete (mocks.port as { attachments?: unknown }).attachments;
+      localStorage.clear();
+    }
+  });
+
+  it("6. supports beside-mark comment cards on the same PDF surface (an area, minimize/restore, @agent reply saving first)", async () => {
     const h = await createUnifiedHarness();
     const { container } = h.renderViewer();
 
@@ -1543,13 +1588,10 @@ describe("Unified PDF Editor mounted suite", () => {
       expect(screen.getByText("Pages · 1")).toBeTruthy();
     });
 
-    // Select region -> click Comment -> opens draft PdfMarkFloatingCard
+    // An area drawn on the page opens the new note beside it
     const overlay = container.querySelector<HTMLElement>(".pdf-overlay-layer")!;
     fireEvent.pointerDown(overlay, { button: 0, clientX: 60, clientY: 100 });
     fireEvent.pointerUp(overlay, { button: 0, clientX: 200, clientY: 150 });
-
-    const popover = await screen.findByRole("dialog", { name: "Ask AI about selection" });
-    fireEvent.click(within(popover).getByRole("button", { name: "Comment" }));
 
     const draftCard = await screen.findByRole("dialog", { name: "Note 1" });
     const draftInput = within(draftCard).getByLabelText("What should change, and how?");

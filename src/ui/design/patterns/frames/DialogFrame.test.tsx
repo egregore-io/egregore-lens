@@ -32,3 +32,10 @@ it("lies at the lower edge, as wide as the screen, where there is little room", 
   expect(narrow).toMatch(/inline-size: 100%;/);
   expect(narrow).toMatch(/border-end-start-radius: 0;\s*border-end-end-radius: 0;/);
 });
+
+it("says when it shows something and asks nothing", () => {
+  const { rerender } = render(<DialogFrame title="Page history">Versions</DialogFrame>);
+  expect(screen.getByRole("dialog").dataset.kind).toBeUndefined();
+  rerender(<DialogFrame title="Page history" kind="shows">Versions</DialogFrame>);
+  expect(screen.getByRole("dialog").dataset.kind).toBe("shows");
+});

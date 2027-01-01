@@ -1,0 +1,184 @@
+/* Without a layer, as the plates themselves (plates.css, sharedBar.css): what lies in a layer could not reach over them.
+   The phone has a window of its own. */
+.ds-window {
+  position: absolute; inset: 0; z-index: -1; overflow: hidden; background: var(--ds-deep); pointer-events: none;
+  /* The light from above. It stands still: a change over the whole window would be painted without an end. */
+  & > i { position: absolute; inset: -10% auto auto 22%; inline-size: 15%; block-size: 95%; background: linear-gradient(var(--ds-beam), transparent); clip-path: polygon(32% 0, 68% 0, 100% 100%, 0 100%); rotate: 9deg; }
+  & > i:nth-child(2) { inset-inline-start: 48%; inline-size: 22%; rotate: -3deg; }
+  & > i:nth-child(3) { inset-inline-start: 76%; inline-size: 12%; rotate: -13deg; }
+}
+
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] {
+  /* So deep are the edges of what lies behind, the head of the front plate, and the water with the places. */
+  --ds-step: 30px; --ds-behind: calc(2 * var(--ds-step)); --ds-rim: 40px; --ds-float: 66px; --ds-key: 84px; --ds-aside: 0px; --ds-mid: calc(50% - var(--ds-aside)); --ds-down: 0px;
+  --lens-header-height: calc(var(--ds-behind) + var(--ds-rim)); --lens-plate-gap: 8px; --lens-plate-top-light: none; --lens-plate-light: none; --lens-plate-side: var(--ds-far); --lens-rail-chosen: var(--ds-lit);
+  position: relative; isolation: isolate; background: none;
+
+  /* The keys of the window float in the corners. */
+  & > .lens-shell-titlebar {
+    position: absolute; inset: 0 0 auto; z-index: 51; block-size: 42px; padding-inline: .5rem; border: 0; background: none; pointer-events: none;
+    & > * { pointer-events: auto; }
+    & > .u-flex-1 { pointer-events: none; }
+    & > .lens-shell-titlebar-crumbs { display: none; }
+  }
+
+  & .lens-tiled-root { position: relative; padding: 8px 12px var(--ds-float); background: none; box-shadow: none; }
+  &[data-lens-window="popout"] .lens-tiled-root { padding-block-end: 12px; }
+  & .lens-tiled-rail-spacer { inline-size: 0; margin: 0; }
+  & .lens-shared-bar { display: none; }
+  & .lens-tiled-root .lens-tiled-content { overflow: visible; }
+
+  /* The front plate. Everything it holds begins below its head. */
+  & .lens-tiled-root .lens-tiled-content-row > :is(.lens-tiled-main, .lens-tiled-side:not([data-narrow-overlay])), & .lens-tiled-root .lens-tile-maximized-layer.lens-tile-maximized-layer {
+    position: relative; isolation: isolate; background: none; box-shadow: none; overflow: visible;
+    &::before { content: ""; position: absolute; inset: var(--ds-behind) 0 0; z-index: -1; inline-size: auto; border-radius: 24px 24px 18px 18px; background: linear-gradient(var(--ds-lay), color-mix(in srgb, var(--lens-plate-center) 55%, transparent) 200px); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 26px 40px -34px var(--ds-shine), 0 -12px 24px -16px var(--ds-drop); pointer-events: none; }
+  }
+  & .lens-tiled-root .lens-tile-maximized-layer.lens-tile-maximized-layer { position: absolute; overflow: clip; border-radius: 0 0 18px 18px; }
+  & .lens-tiled-root .lens-tiled-content-row > .lens-tiled-main.lens-tiled-main { z-index: 2; overflow: clip; border-radius: 0 0 18px 18px; }
+  /* Around a large pane the plates let go: it takes the whole place, and what it covers takes none. */
+  & .lens-tiled-root .lens-tiled-content[data-has-maximized="true"]:not([data-whole-screen-layout="true"]) > .lens-tiled-content-row > :is(.lens-tiled-main, .lens-tiled-side):is(*, [data-region]) { position: static; overflow: visible; &::before { content: none; } }
+  & .lens-tiled-root .lens-tiled-content[data-whole-screen-layout="true"] > .lens-tiled-content-row > [data-behind-maximized]:is(*, [data-behind-maximized]) { position: absolute; }
+  /* What stands beside it lies further back, and reaches under it. */
+  & .lens-tiled-root .lens-tiled-content-row > .lens-tiled-side:not([data-narrow-overlay]) {
+    z-index: 1; margin-block-end: 26px;
+    &::before { inset: calc(var(--ds-behind) - 6px) 0 0 -36px; border-radius: 20px; background: var(--ds-far); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 22px 40px -26px var(--ds-drop); }
+  }
+  & .lens-tiled-root .lens-tiled-content-row > .lens-tiled-side[data-plate-stands]:not([data-narrow-overlay])::before { visibility: hidden; }
+  & .lens-tiled-root .lens-tiled-content-row[data-beside] > .lens-tiled-main::before { background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+  & .lens-tiled-content-row > .lens-tiled-side[data-narrow-overlay="true"] { --lens-header-height: 40px; --plate-tone: var(--ds-1); inset-block: 48px 0; border-radius: 24px; }
+  & .lens-tiled-content > .lens-tiled-dock { border-radius: 18px; background: var(--ds-2); box-shadow: inset 0 0 0 1px var(--ds-edge); }
+
+  /* The pages stand in the water of their plate. */
+  & .lens-tiled-content :is(.lens-projects-dashboard, .nx-main, .lens-chat-shell) { background: none; }
+
+  /* The head of a pane: the open tab stands in it, the two others lie behind the plate, narrower the further away they are. */
+  & .lens-tiled-root :is(.lens-tiled-main, .lens-tile-maximized-layer) .lens-surface-frame-row:not([data-corner]) { position: relative; align-items: flex-end; padding: 0 12px 4px; overflow: visible; }
+  & .lens-surface-frame-row:not([data-corner]) > * { box-sizing: border-box; block-size: calc(var(--ds-rim) - 4px); align-items: center; }
+  /* The tabs behind the plate are placed from here: this box also moves as one while an edge moves. */
+  & .lens-pane-tabs { position: relative; container-type: normal; z-index: auto; align-items: center; }
+  & .lens-pane-tabs-scroll { position: static; overflow: visible; }
+  &.lens-app-shell .lens-pane-tabs .lens-pane-tab[data-active="true"], &.lens-app-shell .lens-header-side-tabs .lens-button[role="tab"][aria-selected="true"] { block-size: 32px; padding-inline: 8px; border-radius: 99px; background: none; color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 540; }
+  &.lens-app-shell .lens-pane-tabs .lens-pane-tab.lens-pane-tab:not([data-active="true"]) {
+    --ds-n: 1;
+    position: absolute; inset: calc((2 - var(--ds-n)) * var(--ds-step) - var(--ds-behind)) calc(var(--ds-n) * 6% + 4rem) auto calc(var(--ds-n) * 6% + 5.25rem); block-size: var(--ds-step); inline-size: auto; max-inline-size: none; padding: 0 2.25rem; border-radius: 15px 15px 0 0; background: linear-gradient(var(--ds-3) 55%, color-mix(in srgb, var(--ds-3) 60%, transparent)); box-shadow: inset 0 1px 0 var(--ds-line); color: var(--lens-text-muted);
+    &:has(~ .lens-pane-tab:not([data-active="true"])) { --ds-n: 2; background: linear-gradient(var(--ds-4) 55%, color-mix(in srgb, var(--ds-4) 60%, transparent)); }
+    &:hover { color: var(--lens-text-primary); }
+    &:focus-visible { outline-offset: -3px; }
+    & > .lens-header-pane-tab-label { justify-content: center; inline-size: 100%; }
+  }
+  & .lens-pane-tabs .lens-pane-tabs-more { position: absolute; inset: calc(2px - var(--ds-behind)) calc(12% + 6rem) auto auto; block-size: calc(var(--ds-step) - 4px); border: 0; border-radius: 99px; background: none; color: var(--lens-text-primary); & svg { display: none; } &:hover { background: var(--ds-lit); } }
+  /* Panes beside or below each other share the plate. Each has its tabs in its own head. */
+  & .lens-tile-split:not(.lens-tile-split *) { box-sizing: border-box; padding-block-start: var(--ds-behind); }
+  & .lens-tile-split > .lens-tile-pane {
+    --lens-header-height: 40px; --ds-behind: 0px;
+    & .lens-pane-tabs .lens-pane-tab.lens-pane-tab:not([data-active="true"]), & .lens-pane-tabs .lens-pane-tabs-more { position: static; flex: 0 1 auto; min-inline-size: 0; inline-size: auto; padding-inline: 10px; border-radius: 99px; background: none; box-shadow: none; }
+    &.lens-tile-pane .lens-pane-tabs .lens-pane-tab.lens-pane-tab.lens-pane-tab[data-active="true"] { padding-inline: 10px; font-weight: 500; }
+  }
+
+  /* The head of the pane beside it. */
+  & .lens-app-header {
+    inset: 8px 12px auto 0; inline-size: auto; background: none;
+    & .lens-header-side-slot { align-items: flex-end; padding-block-end: 4px; }
+    & .lens-header-side-content { block-size: calc(var(--ds-rim) - 4px); padding-inline-start: 10px; }
+    & .lens-header-side-tabs .lens-button[role="tab"] { block-size: 32px; padding-inline: 10px; border-radius: 99px; }
+  }
+  @media (max-height: 44rem) { --ds-step: 23px; }
+}
+
+/* On matte the front plate has an edge instead of a light. */
+:root[data-surface="matte"]:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] .lens-tiled-root.lens-tiled-root :is(.lens-tiled-content-row > .lens-tiled-main, .lens-tile-maximized-layer)::before { box-shadow: inset 0 0 0 1px var(--ds-edge); }
+
+/* The sign of one thing, such as the stage of a ticket, instead of the icon of its kind. The list of further tabs has the same. */
+:root[data-window-by-theme="deep-sea"]:not([data-lens-phone]) .lens-tab-sign:has(> svg) { display: block; & > svg { display: block; inline-size: 16px; block-size: 16px; } & ~ :is(svg, .lens-tab-glyph):not(.lens-pane-tab-avatar) { display: none; } }
+
+/* The places float at the bottom: a chain of keys with the one that is open lit, search, and the key for something new.
+   They hang in the rail, but find their place in the window. */
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] .lens-tiled-root > .lens-tiled-rail {
+  position: static; overflow: visible; margin: calc(var(--ds-behind) + 44px) -8px 26px 0; padding-inline-end: 12px; box-sizing: border-box; border-radius: 20px 0 0 20px; background: var(--ds-far); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge);
+  &::after { content: none; }
+  & :is(.lens-rail-frame, .lens-rail-pane) { position: static; overflow: visible; background: none; contain: none; }
+  &[data-rail-mode="spine"]:not([data-narrow-overlay]) { inline-size: 0; min-inline-size: 0; margin: 0; padding: 0; background: none; box-shadow: none; }
+  /* Over the page it is a plate of its own, and the places stay in the middle of the window. */
+  &[data-narrow-overlay="true"] { --ds-mid: calc(50vw - 12px - var(--ds-aside)); --ds-down: var(--ds-float); position: absolute; inset: calc(var(--ds-behind) + 8px) auto var(--ds-float) 12px; margin: 0; padding: 0; border-radius: 20px; background: var(--ds-1); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 30px 50px -20px var(--ds-drop); }
+
+  & .lens-lr {
+    /* Where the chain ends: half of all that floats there, less what stands beside it. */
+    --ds-n: 1; --ds-end: calc((var(--ds-n) * var(--ds-key) - 20px) / 2);
+    --lr-ground: var(--ds-lit); --lr-well: var(--ds-in);
+    position: static; isolation: auto; inline-size: 100%; block-size: 100%; padding-block-start: .5rem;
+    &:has(.lens-lr-icon:nth-child(2)) { --ds-n: 2; } &:has(.lens-lr-icon:nth-child(3)) { --ds-n: 3; } &:has(.lens-lr-icon:nth-child(4)) { --ds-n: 4; } &:has(.lens-lr-icon:nth-child(5)) { --ds-n: 5; }
+    &:has(.lens-lr-icon:nth-child(6)) { --ds-n: 6; } &:has(.lens-lr-icon:nth-child(7)) { --ds-n: 7; } &:has(.lens-lr-icon:nth-child(8)) { --ds-n: 8; } &:has(.lens-lr-icon:nth-child(9)) { --ds-n: 9; }
+    & > .lens-lr-two, & > .lens-lr-where { margin-block-start: .25rem; }
+    & .lens-lr-drawer, & .lens-lr-base, & .lens-lr-foot, & .lens-lr-top { display: contents; }
+    & .lens-lr-base::before, & .lens-rail-mark, & h2:is(.lens-lr-top > *), & .lens-lr-pull { display: none; }
+    & .lens-lr-foot .lens-nexus-usage-strip { margin: .25rem 0 .75rem; }
+    & > .lens-lr-stack { display: none; }
+  }
+
+  /* The chain. */
+  & .lens-lr-icons, & .lens-lr-drawer[data-up] .lens-lr-icons {
+    position: absolute; inset: auto calc(100% - var(--ds-mid) - var(--ds-end)) calc(10px - var(--ds-down)) auto; z-index: 6; display: flex; align-items: center; gap: 2px; inline-size: max-content; block-size: 46px; margin: 0; padding: 0 44px 0 5px; border-radius: 99px; opacity: 1; visibility: visible; transform: none;
+    background: var(--ds-1); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 14px 26px -12px var(--ds-drop);
+  }
+  & :is(.lens-lr-icon, .lens-lr-settings):is(button) {
+    position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; inline-size: auto; min-inline-size: 36px; block-size: 36px; min-block-size: 0; padding: 0 10px; border-radius: 99px; background: none; box-shadow: none; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); white-space: nowrap;
+    &::before { content: none; }
+    & > .lens-lr-mark, & > svg { inline-size: 17px; block-size: 17px; color: inherit; }
+    & > .lens-lr-mark > :is(svg, img, span) { inline-size: 17px; block-size: 17px; }
+    &:hover { background: var(--ds-lit); color: var(--lens-text-primary); }
+    &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 2px; }
+    &[aria-current] { block-size: 54px; min-inline-size: 54px; padding: 0 19px; background: var(--lens-key-face); box-shadow: 0 10px 18px -8px var(--ds-drop); color: var(--lens-key-ink); font-weight: 540; }
+    &[aria-current]:hover { background: var(--lens-key-face); color: var(--lens-key-ink); }
+  }
+  & .lens-lr-icon::after { content: attr(aria-label); }
+  & .lens-lr-icon[aria-label="Action Board"]::after { content: "Board"; }
+  & .lens-lr-icon[aria-label="All pages"]::after { content: "More"; }
+  & .lens-lr-icon .lens-lr-unseen { inset: 6px auto auto 21px; inline-size: 8px; block-size: 8px; background: var(--ds-wait); }
+
+  & .lens-lr[data-settings] .lens-lr-icons { padding-inline-end: 62px; }
+
+  /* What stands beside the chain keeps to its end. */
+  & .lens-lr-settings:is(button) { position: absolute; inset: auto auto calc(15px - var(--ds-down)) calc(var(--ds-mid) + var(--ds-end) - 42px); z-index: 7; margin: 0; inline-size: 36px; padding: 0; & > span { display: none; } &[aria-current] { inset-block-end: calc(6px - var(--ds-down)); inset-inline-start: calc(var(--ds-mid) + var(--ds-end) - 58px); } }
+  & .lens-lr-search { position: absolute; inset: auto auto calc(10px - var(--ds-down)) calc(var(--ds-mid) + var(--ds-end) + 12px); z-index: 6; display: grid; inline-size: 46px; block-size: 46px; border-radius: 50%; background: var(--ds-1); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 14px 26px -12px var(--ds-drop); color: var(--lens-text-secondary); &:hover { background: var(--ds-lit); } }
+  & .lens-lr-new:is(button) {
+    position: absolute; inset: auto auto calc(8px - var(--ds-down)) calc(var(--ds-mid) + var(--ds-end) + 70px); z-index: 6; display: grid; place-items: center; inline-size: 50px; block-size: 50px; margin: 0; padding: 0; border-radius: 50%; background: var(--lens-key-face); box-shadow: 0 12px 22px -10px var(--ds-drop); color: var(--lens-key-ink);
+    &::before { content: none; }
+    & > svg { inline-size: 18px; block-size: 18px; color: inherit; }
+    & > span { display: none; }
+    &:hover { background: var(--lens-accent); color: var(--lens-text-on-accent); }
+  }
+
+  /* All pages rise above the chain. */
+  & .lens-lr-lift { position: absolute; inset: auto 0 calc(var(--ds-float) + 6px - var(--ds-down)); z-index: 30; inline-size: min(24rem, 100% - 1.5rem); margin-inline: auto; overflow: visible; }
+  & .lens-lr-lift > .lens-lr-panel { padding: .5rem; border: 0; border-radius: 20px; background: var(--ds-1); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 30px 50px -20px var(--ds-drop); }
+  & .lens-lr-lift[data-drawn="names"] { display: none; }
+}
+
+/* With less room only the open place says its name. */
+@media (max-width: 1240px) {
+  :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] { --ds-key: 47px; & .lens-tiled-root > .lens-tiled-rail .lens-lr-icon:not([aria-current])::after { content: none; } }
+}
+@media (max-width: 760px) {
+  :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] {
+    /* The button in the corner has its place beside the places. */
+    --ds-key: 40px; --ds-aside: 34px;
+    & .lens-tiled-root { padding-inline: 6px; }
+    & .lens-app-header { inset-inline-end: 6px; }
+    &.lens-app-shell .lens-pane-tabs .lens-pane-tab.lens-pane-tab:not([data-active="true"]):has(~ .lens-pane-tab:not([data-active="true"])) { padding: 0 4rem 0 .75rem; & > .lens-header-pane-tab-label { justify-content: flex-start; } }
+    & .lens-pane-tabs .lens-pane-tabs-more { inset-inline-end: calc(12% + 4.5rem); }
+    & .lens-tiled-root > .lens-tiled-rail .lens-lr-icon.lens-lr-icon:is(button)::after { content: none; }
+    & .lens-tiled-root > .lens-tiled-rail :is(.lens-lr-icon, .lens-lr-settings):is(button)[aria-current] { block-size: 44px; min-inline-size: 44px; padding: 0 12px; }
+  }
+}
+/* In a window as small as a phone the keys stand closer. */
+@media (max-width: 580px) {
+  :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] {
+    --ds-key: 35px;
+    & .lens-tiled-root > .lens-tiled-rail {
+      & .lens-lr-icons.lens-lr-icons { gap: 0; padding: 0 36px 0 3px; }
+      & .lens-lr .lens-lr-icon:is(button) { min-inline-size: 34px; padding: 0 8px; }
+      & .lens-lr .lens-lr-search { inset-inline-start: calc(var(--ds-mid) + var(--ds-end) + 5px); inline-size: 40px; block-size: 46px; }
+      & .lens-lr .lens-lr-new:is(button) { inset-inline-start: calc(var(--ds-mid) + var(--ds-end) + 49px); inline-size: 44px; block-size: 44px; inset-block-end: calc(11px - var(--ds-down)); }
+    }
+  }
+}

@@ -278,44 +278,48 @@ registerPaneContribution({
   Render: ExtensionsPane,
 });
 
-registerPaneContribution({
-  id: "agents",
-  kind: "native",
-  title: "Agents",
-  Icon: Bot,
-  defaultPane: {
-    kind: "agents",
-    slot: "main",
-  },
-  headerInset: "offset",
-  Render: AgentsPane,
-});
+// The old Egregore agent library (Agents, Profiles, Scaffolds) is hidden in
+// installed releases behind the same one build switch as the native chat.
+if (egregoreChatEnabled) {
+  registerPaneContribution({
+    id: "agents",
+    kind: "native",
+    title: "Agents",
+    Icon: Bot,
+    defaultPane: {
+      kind: "agents",
+      slot: "main",
+    },
+    headerInset: "offset",
+    Render: AgentsPane,
+  });
 
-registerPaneContribution({
-  id: "profiles",
-  kind: "native",
-  title: "Profiles",
-  Icon: Network,
-  defaultPane: {
-    kind: "profiles",
-    slot: "main",
-  },
-  headerInset: "offset",
-  Render: ProfilesPane,
-});
+  registerPaneContribution({
+    id: "profiles",
+    kind: "native",
+    title: "Profiles",
+    Icon: Network,
+    defaultPane: {
+      kind: "profiles",
+      slot: "main",
+    },
+    headerInset: "offset",
+    Render: ProfilesPane,
+  });
 
-registerPaneContribution({
-  id: "scaffolds",
-  kind: "native",
-  title: "Scaffolds",
-  Icon: Wrench,
-  defaultPane: {
-    kind: "scaffolds",
-    slot: "main",
-  },
-  headerInset: "offset",
-  Render: ScaffoldsPane,
-});
+  registerPaneContribution({
+    id: "scaffolds",
+    kind: "native",
+    title: "Scaffolds",
+    Icon: Wrench,
+    defaultPane: {
+      kind: "scaffolds",
+      slot: "main",
+    },
+    headerInset: "offset",
+    Render: ScaffoldsPane,
+  });
+}
 
 registerPaneContribution({
   id: "settings",

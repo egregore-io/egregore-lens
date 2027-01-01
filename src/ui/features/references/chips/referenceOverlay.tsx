@@ -10,6 +10,7 @@
 //   conversation" (kind: "reference-overlay").
 // All modals render through the single centralized OverlayHost + escapeCoordinator
 // (Step 6: zero separate createPortal or ReferenceOverlayRoot).
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { loadPeekCardsModule } from "./peekCardsLoader";
 import { AgentLaneOpened, ReferenceRailAvailable } from "@/ui/features/references/ReferenceScope";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -734,7 +735,7 @@ export function ReferenceOverlayShell({
     ...(runtime ? { runtime } : {}),
   };
   return (
-    <div ref={dialog} className="lens-dialog-frame lens-refoverlay" data-size="large" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
+    <div ref={dialog} className="lens-dialog-frame lens-refoverlay" data-kind="shows" data-size="large" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
       <header className="lens-dialog-frame-head lens-refoverlay-head">
         <h2><span className="lens-refoverlay-mark" aria-hidden="true">{mark}</span>{title}</h2>
         {source ? (
@@ -810,7 +811,7 @@ function clock(when: number | null | undefined): string {
   const ms = when < 1e12 ? when * 1000 : when;
   return Date.now() - ms > 24 * 60 * 60 * 1000
     ? formatRelativeTime(ms)
-    : new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    : timeOfDay(ms);
 }
 
 function MessageOverlay({

@@ -1,3 +1,6 @@
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 /**
  * Obsidian Deco Agent Brief (right rail): a column with every part of the brief at
  * the right edge, and beside it the open part, one shape with its button. It opens
@@ -106,7 +109,7 @@ import { AgentProxyField } from "./components/AccountSignIn";
 import { useAgentAutoApprove, type AutoApproveScope } from "./components/AgentAutoApprove";
 import { toolTitle } from "./components/profile/profileModel";
 import { AgentFace } from "./components/agentShared";
-import { shortSession, type NexusMember } from "./model";
+import type { NexusMember } from "./model";
 import { avatarForMember } from "./store";
 import type { NexusUi } from "./runtime";
 import { useAgentBrief } from "./useAgentBrief";
@@ -251,6 +254,8 @@ export function AgentBriefRail({
 
   const { snapshot, member, offline } = useAgentMemberAndRuntime(ui, target);
   const driver = useRoleAgentDriver();
+  const phone = usePhoneLayout();
+  useSurfaceHeader(useMemo(() => phone ? { phoneEdge: true, identity: { title: agent.name } } : null, [phone, agent.name]));
 
   const [subview, setSubview] = useState<AgentBriefSubview>(() =>
     mapLegacyBriefTabToSubview(initialTab),
@@ -1354,16 +1359,18 @@ export function AgentBriefRail({
           ) : null}
           <BriefFact name="Lives on">{agent.node ?? "This computer"}</BriefFact>
           {abilities ? <BriefFact name="What Lens can do with it">{abilities}</BriefFact> : null}
-          <BriefFact
-            name="Number of the session"
-            action={agent.sessionId ? (
-              <button type="button" className="nx-brief-notice-btn" onClick={handleCopySessionId}>
-                <CopyWord copied={copiedSession} />
-              </button>
-            ) : null}
-          >
-            {agent.sessionId ? shortSession(agent.sessionId) : "Not reported"}
-          </BriefFact>
+          {agent.sessionId ? (
+            <BriefFact
+              name="If something goes wrong"
+              action={
+                <button type="button" className="nx-brief-notice-btn" onClick={handleCopySessionId}>
+                  <CopyWord copied={copiedSession} before="Copy for support" />
+                </button>
+              }
+            >
+              Support finds this session with it.
+            </BriefFact>
+          ) : null}
         </>
       )}
       </div>
@@ -1376,6 +1383,7 @@ export function AgentBriefRail({
   return (
     <aside
       className="nx-brief-rail"
+      data-phone-scroll={phone ? "" : undefined}
       style={railStyle}
       aria-label="Agent brief"
       data-testid="nexus-agent-brief"
@@ -1387,10 +1395,10 @@ export function AgentBriefRail({
         files: files.length, helpers: agent.offline ? 0 : helpers.length,
       }}>
       <div>
-        {pageParts.Back}
+        {!phone && pageParts.Back}
         <header className="nx-brief-head">
           {pageParts.Face}
-          {pageParts.Identity}
+          {phone ? <PhoneTitle title={agent.name} line={[summary.statusLine, summary.subtitleLine].filter(Boolean).join(", ")} /> : pageParts.Identity}
         </header>
       </div>
 

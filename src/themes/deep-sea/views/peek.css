@@ -1,0 +1,71 @@
+/* Without a layer, as the look of the peeks themselves (chips.css): what lies in a layer could not reach over it. */
+/* The plates are the frame. The sheet of the phone keeps its own. */
+.lens-hovercard-content.lens-peek:has(.ds-peek):not(.lens-phone-sheet) {
+  overflow: visible; border: 0; border-radius: 0; background: none; box-shadow: none; filter: none;
+  &:has([data-carries="ticket"]) { inline-size: min(25rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-carries="agent"]) { inline-size: min(21rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-carries="channel"]) { inline-size: min(27.5rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-carries="decision"]) { inline-size: min(26rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-carries="file"]) { inline-size: min(27rem, 100vw - 1rem); max-inline-size: none; }
+}
+.lens-peek-shell:has(> .ds-peek) { overflow: visible; background: none; }
+.ds-peek {
+  position: relative; isolation: isolate; display: flex; flex: 0 1 auto; flex-direction: column; min-block-size: 0; padding-block-start: 5.25rem; color: var(--lens-text-secondary); font-size: var(--lens-text-xs);
+  /* The water behind it is a little darker, so that the page does not shine through the body. */
+  &::before { content: ""; position: absolute; inset: -1.5rem -2.5rem -2rem; z-index: -2; background: radial-gradient(closest-side, var(--ds-3) 62%, transparent); pointer-events: none; }
+  & > .ds-peek-crest { position: absolute; inset: -.75rem auto auto -5%; z-index: -1; inline-size: 110%; block-size: 12.5rem; pointer-events: none; }
+  & > .ds-peek-near { position: relative; z-index: 2; display: flex; flex: 0 1 auto; flex-direction: column; min-block-size: 0; overflow: hidden; border-radius: 22px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+  & > .ds-peek-low { position: relative; z-index: 1; flex: none; margin: -1rem .875rem 0; padding-block-start: 1rem; border-radius: 0 0 20px 20px; background: var(--ds-2); box-shadow: inset 0 0 0 1px var(--ds-edge), 0 22px 40px -26px var(--ds-drop); &:not(:has(.lens-peek-shell-foot > *)) { display: none; } & .lens-peek-shell-foot { border-block-start: 0; background: none; } }
+
+  & .ds-peek-bar {
+    display: flex; align-items: center; gap: .375rem; min-block-size: 1.875rem; padding: .75rem .75rem 0 1.125rem;
+    & > span:first-child { display: inline-flex; align-items: center; gap: .3125rem; min-inline-size: 0; margin-inline-end: auto; color: var(--lens-text-muted); font-size: var(--lens-text-note); & > svg { flex: none; inline-size: .9375rem; block-size: .9375rem; } }
+    & > small { min-inline-size: 0; margin-inline-end: auto; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+    & > span:first-child:has(+ small) { margin-inline-end: 0; }
+    & .lens-peek-lead { inline-size: auto; block-size: auto; margin: 0; padding: 0; background: none; & svg { inline-size: 1.125rem; block-size: 1.125rem; } }
+    & .lens-peek-scope { color: inherit; font-size: inherit; }
+    & > :not(span:first-child, small) { flex: none; margin: 0; }
+  }
+  & h2, & .ds-peek-name :is(.lens-peek-title, .lens-peek-who) { display: -webkit-box; overflow: hidden; max-inline-size: none; margin: 0; padding: 0; color: var(--lens-text-primary); font-size: 1.375rem; font-weight: 540; letter-spacing: -.03em; line-height: 1.15; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  & h2 { margin: .25rem 1.125rem .5rem; }
+  & .ds-peek-name { padding: .25rem 1.125rem .5rem; }
+  & .ds-peek-stands { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; padding: 0 1.125rem .625rem; & > * { min-inline-size: 0; max-inline-size: 100%; margin: 0; } & > small { color: var(--lens-text-muted); font-size: var(--lens-text-note); } }
+  & .ds-peek-facts { padding: 0 1.125rem .625rem; &:empty { display: none; } & > * { margin: 0; } & .lens-agent-peek-subline + * { margin-block-start: .25rem; } & .lens-peek-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+  & .lens-peek-shell-head + .lens-peek-shell-body > :is(.lens-peek-row-cont, .lens-peek-note, .lens-peek-desc, .lens-peek-latest) { margin: 0; padding: .375rem 1.125rem .75rem; border-block-start: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); }
+  & :is(.lens-peek-shell-foot, .lens-peek-shell-body) :is(input, textarea) { border-radius: 99px; }
+}
+/* The jellyfish carries the face of the agent. */
+.ds-peek[data-carries="agent"] {
+  & > .ds-peek-near { border-radius: 40px 40px 22px 22px; }
+  & .ds-peek-bar { padding-inline: 1.375rem .875rem; }
+  & .ds-peek-face { display: grid; place-items: center; padding-block-end: .5rem; & svg, & img { inline-size: 3.25rem; block-size: 3.25rem; border-radius: 13px; } & > * { inline-size: auto; block-size: auto; margin: 0; padding: 0; background: none; } }
+  & .ds-peek-name { text-align: center; & > *, & .lens-peek-who { inline-size: 100%; } & .lens-peek-who { justify-content: center; text-align: center; } }
+  & .ds-peek-facts { text-align: center; & > * { justify-content: center; } }
+}
+/* A question opens like a shell, with an answer in each half. */
+.ds-peek[data-carries="decision"] {
+  & > .ds-peek-near { border-radius: 26px 26px 48px 48px; }
+  & > .ds-peek-low { margin-block-start: -1.5rem; margin-inline: 2.25rem; padding-block-start: 1.625rem; }
+  & .ds-peek-name { text-align: center; }
+  & .ds-peek-facts > * { justify-content: center; text-align: center; }
+  & .lens-peek-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .625rem; padding: .5rem 1.125rem 1.25rem; & > :not(.lens-peek-option) { grid-column: 1 / -1; } }
+  & .lens-peek-option {
+    display: grid; justify-items: center; align-content: center; gap: .25rem; min-block-size: 4.25rem; padding: .75rem .75rem 1rem; border: 0; border-radius: 14px 14px 14px 44px; background: var(--ds-lit); color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 540; text-align: center; overflow-wrap: anywhere;
+    &:nth-child(even) { border-radius: 14px 14px 44px 14px; }
+    &:hover:not(:disabled), &[aria-pressed="true"] { background: var(--lens-key-face); color: var(--lens-key-ink); }
+    &:last-of-type:nth-child(odd) { grid-column: 1 / -1; min-block-size: 2.75rem; border-radius: 14px 14px 30px 30px; }
+  }
+}
+/* A channel: what was said last drifts away from the plate, each a little further. */
+.ds-peek[data-carries="channel"] {
+  & .lens-peek-msgs {
+    display: grid; gap: .4375rem; margin: 0; padding: .375rem 1rem 1rem;
+    & > * { inline-size: fit-content; max-inline-size: 86%; min-inline-size: 0; margin: 0; padding: .5625rem .875rem; border: 0; border-radius: 16px; background: var(--ds-lay); box-shadow: inset 0 0 0 1px var(--ds-edge); &:nth-child(2) { margin-inline-start: 7%; } &:nth-child(n + 3) { margin-inline-start: 14%; } &:last-child { background: var(--ds-lit); color: var(--lens-text-primary); } }
+  }
+}
+.ds-peek[data-carries="file"] .lens-peek-shell-body { padding-inline: 1.125rem; & > .lens-peek-note { padding-inline: 0; } }
+@container (max-width: 26rem) { .ds-peek[data-carries="decision"] .lens-peek-options { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: no-preference) { .lens-hovercard-content:not(.lens-phone-sheet) > .lens-peek-shell > .ds-peek { animation: ds-rise .34s cubic-bezier(.2, .8, .2, 1); } }
+@keyframes ds-rise { from { opacity: 0; translate: 0 18px; } }
+/* On the phone the peek is the sheet that comes up from below: one column, without the body. */
+:root[data-lens-phone] .ds-peek { padding: 0; &::before { content: none; } & > .ds-peek-crest { display: none; } & > .ds-peek-near, & > .ds-peek-low { margin: 0; padding: 0; border-radius: 0; background: none; box-shadow: none; } & .ds-peek-bar { padding-inline-end: 2.75rem; } }

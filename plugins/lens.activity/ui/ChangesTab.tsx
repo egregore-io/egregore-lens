@@ -34,7 +34,10 @@ import {
   TargetBranchPicker,
 } from "./ChangesMergeView";
 import { ChangeDetailView } from "./ChangeDetailView";
+import { ChangesPlace, type ShownChange } from "./ChangesPlace";
 import { BranchesTile, StageRings } from "./StageRings";
+import { PhoneChanges } from "./PhoneChanges";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 
 type ScopeView = "gates" | "merge" | "all";
 
@@ -79,6 +82,9 @@ function rowSubtitle(change: ChangeSummary): { text: string; stopped: boolean } 
   }
   return { text: change.explained ? "" : "Not explained yet", stopped: false };
 }
+
+const waitsForYou = (change: ChangeSummary) =>
+  change.gate?.waitingForAnswer || (change.needsYou && change.needsYou.length > 0) ? "Waits for your answer" : "You review it";
 
 function historySubtitle(change: ChangeSummary): string {
   const parts: string[] = [];
@@ -152,9 +158,7 @@ function ChangeRow({
       </div>
       {turn === "You" ? (
         <span className="changes-turn changes-turn-wait">
-          {change.gate?.waitingForAnswer || (change.needsYou && change.needsYou.length > 0)
-            ? "Waits for your answer"
-            : "You review it"}
+          {waitsForYou(change)}
         </span>
       ) : turn ? (
         <span className="changes-turn changes-turn-agent" title={`${turn}'s turn`}>
@@ -171,12 +175,16 @@ function ChangeRow({
 export function ChangesTab({
   store,
   projectId,
+  openAt = "",
   onOpenChange,
 }: {
   store: ChangesStore;
   projectId: string;
+  /** The key of a change that is known already: its page comes first, the list is behind it. */
+  openAt?: string;
   onOpenChange?: (change: ChangeSummary) => void;
 }) {
+  const phone = usePhoneLayout();
   const { snapshot, refresh, loadMoreMerges, loadMoreBranches, loadOlderBranches } =
     useProjectChanges(store, projectId);
   const [scope, setScope] = useState<ScopeView>("gates");
@@ -243,14 +251,15 @@ export function ChangesTab({
     setChosenStage(null);
     setShowInProgress(false);
     setShowOlder(false);
-    setSelected(null);
+    const { branches, merges } = store.getSnapshot(projectId);
+    setSelected((openAt && [...branches, ...merges].find(({ changeKey }) => changeKey === openAt)) || null);
     setTargetBranch(null);
     setMergeQueue(null);
     setMergeError(null);
     setMergeFeedback(null);
     setCheckedPins(new Set());
     setLeftOutByBranch({});
-  }, [projectId]);
+  }, [store, projectId, openAt]);
 
   const loadMergeQueue = (branchOverride?: string | null) => {
     if (typeof store.readMergeQueue !== "function" || snapshot.repos.length === 0) return;
@@ -927,180 +936,226 @@ export function ChangesTab({
   const mergeTargetBranches = mergeQueue?.targetBranches ?? snapshot.repos[0]?.targetBranches ?? [];
   const latestMergeBatch = mergeQueueStale ? null : (mergeQueue?.recentBatches?.[0] ?? null);
 
+  const headline = readyToMerge.length > 0
+    ? `${readyToMerge.length} ${readyToMerge.length === 1 ? "change" : "changes"} ready to merge`
+    : onTheirWay.length > 0
+      ? `${onTheirWay.length} ${onTheirWay.length === 1 ? "change" : "changes"} on the way`
+      : "No changes on the way";
+  const keys = (
+    <>
+      {activeTargetBranch && mergeTargetBranches.length > 0 ? (
+        <TargetBranchPicker
+          targetBranch={activeTargetBranch}
+          branches={mergeTargetBranches}
+          disabled={mergeBusy}
+          onSelect={handleSelectTargetBranch}
+        />
+      ) : null}
+      {readyToMerge.length > 0 ? (
+        <>
+          <button
+            type="button"
+            className="changes-btn"
+            disabled={mergeBusy || mergeQueueStale}
+            onClick={() => void runMerge(readyToMerge, "approve_all")}
+          >
+            {mergeBusy ? "Merging…" : "Approve all"}
+          </button>
+          <button
+            type="button"
+            className="changes-btn changes-btn-main"
+            disabled={mergeQueueStale}
+            onClick={() => navigateScope("merge")}
+          >
+            <span>Go through them</span>
+            <ArrowRight className="changes-ico" aria-hidden="true" />
+          </button>
+        </>
+      ) : latestMergeBatch ? (
+        <button
+          type="button"
+          className="changes-btn"
+          disabled={mergeQueueStale}
+          onClick={() => navigateScope("merge")}
+        >
+          <span>Merge view</span>
+        </button>
+      ) : null}
+      {!snapshot.live ? (
+        <button type="button" className="changes-btn" disabled={snapshot.refreshing} onClick={refresh}>
+          <RefreshCw className="changes-ico" aria-hidden="true" />
+          <span>{snapshot.refreshing ? "Refreshing…" : "Refresh"}</span>
+        </button>
+      ) : null}
+      {readyToMerge.length === 0 && waitingOnYou.length > 0 ? (
+        <button type="button" className="changes-btn changes-btn-main" onClick={() => openChange(waitingOnYou[0]!)}>
+          <span>Start</span>
+          <ArrowRight className="changes-ico" aria-hidden="true" />
+        </button>
+      ) : null}
+    </>
+  );
+  const notices = (
+    <>
+      {mergeError ? (
+        <div className="changes-mg-notice changes-mg-warn" role="alert">
+          <p>{mergeError}</p>
+          <button type="button" className="changes-btn" onClick={() => loadMergeQueue(targetBranch)}>
+            Try again
+          </button>
+        </div>
+      ) : null}
+      {mergeFeedback ? (
+        <div
+          className={mergeFeedback.tone === "warn" ? "changes-mg-notice changes-mg-warn" : "changes-mg-notice"}
+          role={mergeFeedback.tone === "warn" ? "alert" : "status"}
+        >
+          <p>{mergeFeedback.text}</p>
+          {mergeFeedback.conflictingChangeKey ? (
+            <button type="button" className="changes-btn" onClick={() => navigateScope("merge")}>
+              Open merge walkthrough
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
+  const opened = (
+    <>
+      {showInProgress && inProgressCount > 0 ? (
+        <section className="changes-more" aria-label="In progress">
+          <h2>In progress <i>{inProgressCount}</i></h2>
+          {visibleInProgress.map((item) => (
+            <ChangeRow
+              key={item.changeKey}
+              change={item}
+              makerSeeds={makerSeeds}
+              onOpen={openChange}
+            />
+          ))}
+          {snapshot.branchesNextCursor ? (
+            <button
+              type="button"
+              className="changes-link changes-link-all"
+              disabled={snapshot.loadingMoreBranches}
+              onClick={() => void loadMoreBranches()}
+            >
+              {snapshot.loadingMoreBranches ? "Loading…" : "Show more branches"}
+            </button>
+          ) : null}
+        </section>
+      ) : null}
+
+      {showOlder && snapshot.olderBranchesCount > 0 ? (
+        <section className="changes-more" aria-label="Older branches">
+          <h2>Older branches <i>{snapshot.olderBranchesCount}</i></h2>
+          {olderRows}
+        </section>
+      ) : null}
+    </>
+  );
+  const shown = (item: ChangeSummary): ShownChange => {
+    const { text, stopped } = rowSubtitle(item);
+    const [maker = "?"] = item.makers;
+    const waits = item.gate?.turn === "You";
+    return {
+      key: item.changeKey,
+      title: item.title,
+      by: { name: maker, seed: item.agents.find(({ name }) => name === maker)?.avatarSeed ?? makerSeeds.get(maker) },
+      ticket: item.tickets[0]?.ref ?? null,
+      says: waits && !stopped ? waitsForYou(item) : text,
+      stopped,
+      waits,
+      passed: item.gate?.passedGateIds ?? [],
+      open: () => openChange(item),
+    };
+  };
+  const inProgress = inProgressCount > 0
+    ? { name: "In progress", says: branchesWord(inProgressCount), open: showInProgress, press: () => setShowInProgress((open) => !open) }
+    : null;
+  const older = snapshot.olderBranchesCount > 0
+    ? { name: "Older branches", says: `${snapshot.olderBranchesCount}, quiet for a while`, open: showOlder, press: toggleOlderBranches }
+    : null;
+  const history = { name: "History", says: "Everything so far", press: () => navigateScope("all") };
+  const given = {
+    headline,
+    stages: snapshot.gates.map(({ id, name, kind }) => {
+      const changes = (byGate.get(id) ?? []).map(shown);
+      return { id, name, kind, changes: [...changes.filter(({ waits }) => waits), ...changes.filter(({ waits }) => !waits)] };
+    }),
+    ways: [inProgress, older, history].filter((way) => way !== null),
+  };
+
+  if (phone) return (
+    <div className="changes-tab" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
+      <PhoneChanges stages={snapshot.gates.map((gate) => ({ id: gate.id, name: gate.name, items: byGate.get(gate.id) ?? [] }))}
+        subtitle={rowSubtitle} seedOf={(name) => makerSeeds.get(name)} open={openChange} notices={notices}
+        merge={{ ready: readyToMerge.length, busy: mergeBusy || mergeQueueStale, all: () => void runMerge(readyToMerge, "approve_all"),
+          walk: !mergeQueueStale && (readyToMerge.length > 0 || latestMergeBatch) ? () => navigateScope("merge") : undefined }}
+        branch={activeTargetBranch && mergeTargetBranches.length > 0 && <TargetBranchPicker targetBranch={activeTargetBranch} branches={mergeTargetBranches} disabled={mergeBusy} onSelect={handleSelectTargetBranch} />}
+        makers={makersForScope} maker={makerFilter} onMaker={setMakerFilter} history={() => navigateScope("all")} refresh={snapshot.live ? undefined : refresh}
+        more={[
+          { name: "In progress", count: inProgressCount, items: showInProgress ? visibleInProgress : null, open: () => setShowInProgress((open) => !open), next: snapshot.branchesNextCursor ? () => void loadMoreBranches() : undefined },
+          { name: "Older branches", count: snapshot.olderBranchesCount, items: showOlder ? snapshot.olderBranches ?? [] : null, open: toggleOlderBranches, next: snapshot.olderBranchesNextCursor ? () => void loadOlderBranches(true) : undefined },
+        ]} />
+    </div>
+  );
+
   return (
     <div className="changes-tab" ref={rootRef} tabIndex={-1} onKeyDown={handleTabKeyDown}>
       <PageMotion key="pages" page="gates" depth={0} />
-      <div className="changes-stages">
-        <div className="changes-head">
-          <h1>
-            {readyToMerge.length > 0
-              ? `${readyToMerge.length} ${readyToMerge.length === 1 ? "change" : "changes"} ready to merge`
-              : onTheirWay.length > 0
-                ? `${onTheirWay.length} ${onTheirWay.length === 1 ? "change" : "changes"} on the way`
-                : "No changes on the way"}
-          </h1>
-          {activeTargetBranch && mergeTargetBranches.length > 0 ? (
-            <TargetBranchPicker
-              targetBranch={activeTargetBranch}
-              branches={mergeTargetBranches}
-              disabled={mergeBusy}
-              onSelect={handleSelectTargetBranch}
-            />
-          ) : null}
-          {readyToMerge.length > 0 ? (
-            <>
-              <button
-                type="button"
-                className="changes-btn"
-                disabled={mergeBusy || mergeQueueStale}
-                onClick={() => void runMerge(readyToMerge, "approve_all")}
-              >
-                {mergeBusy ? "Merging…" : "Approve all"}
-              </button>
-              <button
-                type="button"
-                className="changes-btn changes-btn-main"
-                disabled={mergeQueueStale}
-                onClick={() => navigateScope("merge")}
-              >
-                <span>Go through them</span>
-                <ArrowRight className="changes-ico" aria-hidden="true" />
-              </button>
-            </>
-          ) : latestMergeBatch ? (
-            <button
-              type="button"
-              className="changes-btn"
-              disabled={mergeQueueStale}
-              onClick={() => navigateScope("merge")}
+      <ChangesPlace given={given} parts={{ Keys: keys, Notices: notices, Makers: makerChips, Opened: opened }}>
+        <div className="changes-stages">
+          <div className="changes-head">
+            <h1>{headline}</h1>
+            {keys}
+          </div>
+          {notices}
+          {makerChips}
+
+          {openStage ? (
+            <StageRings
+              gates={snapshot.gates}
+              byGate={byGate}
+              open={openStage}
+              onOpenStage={(gateId) => {
+                setChosenStage(gateId);
+                setHoveredKey(null);
+              }}
+              hoveredKey={hoveredKey}
+              onHover={setHoveredKey}
+              onOpenChange={openChange}
+              seedOf={(name) => makerSeeds.get(name)}
             >
-              <span>Merge view</span>
-            </button>
+              <header>
+                <h2>{openStage.name}</h2>
+                <i>{openItems.length}</i>
+                {openStage.hint ? <small>{openStage.hint}</small> : null}
+              </header>
+              <div className="changes-rings-rows">
+                {openItems.map((item) => (
+                  <ChangeRow
+                    key={item.changeKey}
+                    change={item}
+                    makerSeeds={makerSeeds}
+                    lit={hoveredKey === item.changeKey}
+                    onHover={setHoveredKey}
+                    onOpen={openChange}
+                  />
+                ))}
+                {openItems.length === 0 ? <p className="changes-sm">Nothing is here now.</p> : null}
+              </div>
+            </StageRings>
           ) : null}
-          {!snapshot.live ? (
-            <button type="button" className="changes-btn" disabled={snapshot.refreshing} onClick={refresh}>
-              <RefreshCw className="changes-ico" aria-hidden="true" />
-              <span>{snapshot.refreshing ? "Refreshing…" : "Refresh"}</span>
-            </button>
-          ) : null}
-          {readyToMerge.length === 0 && waitingOnYou.length > 0 ? (
-            <button type="button" className="changes-btn changes-btn-main" onClick={() => openChange(waitingOnYou[0]!)}>
-              <span>Start</span>
-              <ArrowRight className="changes-ico" aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-        {mergeError ? (
-          <div className="changes-mg-notice changes-mg-warn" role="alert">
-            <p>{mergeError}</p>
-            <button type="button" className="changes-btn" onClick={() => loadMergeQueue(targetBranch)}>
-              Try again
-            </button>
+
+          <div className="changes-tiles">
+            {inProgress ? <BranchesTile {...inProgress} drawing="gathering" /> : null}
+            {older ? <BranchesTile {...older} drawing="fading" /> : null}
+            <BranchesTile {...history} drawing="opening" />
           </div>
-        ) : null}
-        {mergeFeedback ? (
-          <div
-            className={mergeFeedback.tone === "warn" ? "changes-mg-notice changes-mg-warn" : "changes-mg-notice"}
-            role={mergeFeedback.tone === "warn" ? "alert" : "status"}
-          >
-            <p>{mergeFeedback.text}</p>
-            {mergeFeedback.conflictingChangeKey ? (
-              <button type="button" className="changes-btn" onClick={() => navigateScope("merge")}>
-                Open merge walkthrough
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {makerChips}
-
-        {openStage ? (
-          <StageRings
-            gates={snapshot.gates}
-            byGate={byGate}
-            open={openStage}
-            onOpenStage={(gateId) => {
-              setChosenStage(gateId);
-              setHoveredKey(null);
-            }}
-            hoveredKey={hoveredKey}
-            onHover={setHoveredKey}
-            onOpenChange={openChange}
-            seedOf={(name) => makerSeeds.get(name)}
-          >
-            <header>
-              <h2>{openStage.name}</h2>
-              <i>{openItems.length}</i>
-              {openStage.hint ? <small>{openStage.hint}</small> : null}
-            </header>
-            <div className="changes-rings-rows">
-              {openItems.map((item) => (
-                <ChangeRow
-                  key={item.changeKey}
-                  change={item}
-                  makerSeeds={makerSeeds}
-                  lit={hoveredKey === item.changeKey}
-                  onHover={setHoveredKey}
-                  onOpen={openChange}
-                />
-              ))}
-              {openItems.length === 0 ? <p className="changes-sm">Nothing is here now.</p> : null}
-            </div>
-          </StageRings>
-        ) : null}
-
-        <div className="changes-tiles">
-          {inProgressCount > 0 ? (
-            <BranchesTile
-              name="In progress"
-              says={branchesWord(inProgressCount)}
-              drawing="gathering"
-              open={showInProgress}
-              onPress={() => setShowInProgress((open) => !open)}
-            />
-          ) : null}
-          {snapshot.olderBranchesCount > 0 ? (
-            <BranchesTile
-              name="Older branches"
-              says={`${snapshot.olderBranchesCount}, quiet for a while`}
-              drawing="fading"
-              open={showOlder}
-              onPress={toggleOlderBranches}
-            />
-          ) : null}
-          <BranchesTile name="History" says="Everything so far" drawing="opening" onPress={() => navigateScope("all")} />
+          {opened}
         </div>
-
-        {showInProgress && inProgressCount > 0 ? (
-          <section className="changes-more" aria-label="In progress">
-            <h2>In progress <i>{inProgressCount}</i></h2>
-            {visibleInProgress.map((item) => (
-              <ChangeRow
-                key={item.changeKey}
-                change={item}
-                makerSeeds={makerSeeds}
-                onOpen={openChange}
-              />
-            ))}
-            {snapshot.branchesNextCursor ? (
-              <button
-                type="button"
-                className="changes-link changes-link-all"
-                disabled={snapshot.loadingMoreBranches}
-                onClick={() => void loadMoreBranches()}
-              >
-                {snapshot.loadingMoreBranches ? "Loading…" : "Show more branches"}
-              </button>
-            ) : null}
-          </section>
-        ) : null}
-
-        {showOlder && snapshot.olderBranchesCount > 0 ? (
-          <section className="changes-more" aria-label="Older branches">
-            <h2>Older branches <i>{snapshot.olderBranchesCount}</i></h2>
-            {olderRows}
-          </section>
-        ) : null}
-      </div>
+      </ChangesPlace>
     </div>
   );
 }

@@ -37,8 +37,6 @@
     "profile.get_active_profile",
     "profile.list",
     "profile.list_profiles",
-    "build_queue.runs",
-    "build_queue.chip",
     "board.unattributed_list",
     "board.close_policy_get",
     "board.sync_config_get",

@@ -346,3 +346,50 @@
     }
   }
 }
+
+/* On the phone: rows without lines between them, quiet headings, keys as large as a finger. */
+html[data-lens-phone] .lens-set {
+  --set-small: var(--phone-small);
+  --set-text: 1rem;
+  color: var(--lens-text-readable);
+  font-size: var(--phone-read);
+  & .lens-rows { margin-block-start: var(--phone-group-above); }
+  & .lens-rows-head { min-height: var(--phone-press); margin: 0; }
+  & :is(.lens-rows-head h2, .lens-rows-title) { color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; letter-spacing: 0; & em { margin-inline-start: 8px; } }
+  & :is(.lens-rows-say, .lens-rows-after, .lens-inner-head p) { color: var(--lens-text-muted); font-size: var(--phone-small); }
+  & .lens-rows:not(:has(> .lens-rows-head)) + .lens-rows:not(:has(> .lens-rows-head)) { border: 0; }
+  & .lens-row {
+    grid-template-columns: minmax(0, 1fr) fit-content(55%); column-gap: 14px; min-height: 56px; padding: 6px 0; border: 0;
+    &[data-lead] { grid-template-columns: 22px minmax(0, 1fr) fit-content(50%); column-gap: 16px; }
+    &[data-stacked], &[data-wide] { grid-template-columns: minmax(0, 1fr); }
+    &[data-stacked][data-lead] { grid-template-columns: 22px minmax(0, 1fr); }
+    /* A field needs the whole line, a switch never does. */
+    &:has(> .lens-row-control > :is(.lens-row-field, .lens-input)) { grid-template-columns: minmax(0, 1fr); }
+    &[data-stacked]:has(> .lens-row-control > .lens-row-onoff) { grid-template-columns: minmax(0, 1fr) auto; & > .lens-row-control { margin: 0; justify-content: flex-end; } }
+    &:is(button):hover { background: none; box-shadow: none; }
+    &:active:is(button) { opacity: .7; }
+  }
+  & .lens-row-lead { width: 22px; height: 22px; border-radius: 0; background: none; box-shadow: none; & :is(svg, img, span:empty) { width: 19px; height: 19px; } }
+  & .lens-row-text { line-height: 1.28; & > b { font-size: var(--phone-name); font-weight: 520; } & > small { padding-top: 1px; font-size: var(--phone-small); } }
+  & .lens-row-control { color: var(--lens-text-muted); font-size: 0.9375rem; }
+  & :is(.lens-row-button, .lens-button, .lens-row-number, .lens-row-colour) { min-height: var(--phone-press); font-size: 0.96875rem; }
+  & :is(.lens-row-button:not([data-kind]), .lens-button:is([data-lens-variant="outline"], [data-lens-variant="secondary"])) { background: none; box-shadow: inset 0 0 0 1px var(--lens-border-strong); font-weight: 520; }
+  & :is(.lens-row-button[data-kind="key"], .lens-button[data-lens-variant="primary"]) { background: var(--phone-key-face); color: var(--phone-key-ink); font-weight: 560; }
+  & :is(.lens-row-button[data-kind="icon"], .lens-button[data-lens-size^="icon"]) { width: var(--phone-press); min-height: var(--phone-press); background: none; box-shadow: none; }
+  & .lens-row-number > button { width: var(--phone-press); }
+  & :is(.lens-row-field, .lens-input:not([type="range"], [type="color"])) { width: 100%; min-height: var(--phone-press); border-radius: 22px; padding-inline: 16px; font-size: max(16px, 1rem); }
+  & .lens-row-state { font-size: 0.9375rem; }
+  & .lens-inner-head { padding-block: 6px 4px; & h1 { font-size: 1.625rem; line-height: 1.15; } & > .lens-row-back { display: none; } }
+  & .lens-row-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 8px calc(var(--phone-side) * -1) 0; padding-inline: var(--phone-side); scrollbar-width: none; & > button { flex: none; height: var(--phone-press); font-size: 0.96875rem; } }
+
+  /* On or off is one switch: its place says which. */
+  & .lens-row-onoff {
+    position: relative; flex: none; width: 46px; min-width: 46px; min-height: 28px; height: 28px; margin-block: 8px; padding: 0; overflow: visible;
+    background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); box-shadow: none; color: transparent; font-size: 0;
+    &::before { position: absolute; inset: 3px auto 3px 3px; width: 22px; height: 22px; background: var(--lens-text-muted); box-shadow: none; transition: translate .2s var(--lens-easing-weight, ease); }
+    &::after { content: ""; position: absolute; inset: -8px; }
+    &[aria-checked="false"] { background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); box-shadow: none; &::before { background: var(--lens-text-muted); box-shadow: none; } }
+    &[aria-checked="true"] { background: var(--phone-key-face); &::before { translate: 18px 0; background: var(--phone-key-ink); } }
+  }
+}
+@media (prefers-reduced-motion: reduce) { html[data-lens-phone] .lens-set .lens-row-onoff::before { transition: none; } }

@@ -75,7 +75,7 @@ function Content({ settings: withSettings = false }: { settings?: boolean }) {
   return <>
     <output data-testid="main-kind">{main}</output>
     <button onClick={() => settings.setSection("plugins")}>Stale plugins section</button>
-    <button onClick={() => navigation.to({ kind: "takeover", viewDefId: "settings", params: {} })}>Open settings</button>
+    <button onClick={() => navigation.to({ kind: "settings" })}>Open settings</button>
     <button onClick={() => navigation.to({ kind: "app-page", page: "agents" })}>Open agents</button>
     {main === "page:extensions" ? <ExtensionsPage /> : null}
     {withSettings ? <><SettingsRailPane /><SettingsContentPane /></> : null}

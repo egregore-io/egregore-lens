@@ -219,6 +219,7 @@ export function surfaceFramePolicyFor({
     : regionHasExclusiveOccupant(port.state, "main", surface.id) ? "main has an exclusive surface"
     : cardinalOccupant(port.state, "main", surface, surface.id) ? "main already has this surface" : undefined;
   const moveToRightReason = regionId === "right" ? "already in right rail"
+    : surface.kind === "settings" ? "Settings stays in main"
     : locks.right?.mode === "locked-closed" ? "right rail is closed in this view"
     : regionHasExclusiveOccupant(port.state, "right", surface.id) ? "right rail has an exclusive surface"
     : cardinalOccupant(port.state, "right", surface, surface.id) ? "right rail already has this surface" : undefined;

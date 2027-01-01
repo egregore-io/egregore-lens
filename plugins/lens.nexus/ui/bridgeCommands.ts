@@ -239,7 +239,7 @@ export function parseBridgeCommandOutcome(callId: string, raw: unknown): BridgeC
   const code =
     typeof obj.code === "string" || typeof obj.code === "number" ? obj.code : undefined;
 
-  if (status === "checking") {
+  if (status === "checking" || status === "running") {
     return {
       status: "checking",
       callId: resolvedCallId,
@@ -314,7 +314,8 @@ export class BridgeCommandsClient {
   private unsubscribeHub: (() => void) | null = null;
 
   constructor(hub: BridgeLiveHub, private readonly nexus?: { connect(): Promise<ObjectBinding> },
-    private readonly captureAgentScope: () => () => boolean = () => () => true) {
+    private readonly captureAgentScope: () => () => boolean = () => () => true,
+    private readonly phone = false) {
     this.hub = hub;
   }
 
@@ -470,6 +471,7 @@ export class BridgeCommandsClient {
     callId: string,
     innerMethod: string,
     innerParams: Record<string, unknown>,
+    requireReceipt = false,
   ): Promise<BridgeCommandOutcome> {
     if (!this.isAvailable()) {
       return {
@@ -484,6 +486,14 @@ export class BridgeCommandsClient {
         method: innerMethod,
         params: innerParams,
       });
+      if (requireReceipt) {
+        const reply = asRecord(raw);
+        if (reply?.callId !== callId || typeof reply.status !== "string" ||
+            !["checking", "running", "done", "rejected", "failed", "unknown"].includes(reply.status) ||
+            (reply.status === "done" && reply.ok !== true)) {
+          return { status: "unknown", callId, message: "No matching send receipt from Nexus" };
+        }
+      }
       return parseBridgeCommandOutcome(callId, raw);
     } catch (error) {
       return classifyBridgeCommandError(callId, error);
@@ -585,11 +595,16 @@ export class BridgeCommandsClient {
     const agentId = input.agentId?.trim(), sessionId = input.expectedSessionId?.trim();
     const { name, text } = input;
     if (!agentId || !sessionId) return Promise.resolve({ status: "not_sent", callId, message: "Select a current agent session." });
+    if (this.phone) {
+      return this.tellArrival(input, callId, () => this.runLiveCommand(callId, "chat.prompt", {
+        agentId, expectedSessionId: sessionId, name, text, clientMessageId: callId,
+      }, true));
+    }
     return this.tellArrival(input, callId, () => this.agentCall(callId, false, binding =>
       new Agent(binding, { agentId, name, sessionId }).send(text, callId)));
   }
 
-  sendChat(input: BridgeChatSendInput): Promise<BridgeCommandOutcome> {
+  sendChat(input: BridgeChatSendInput, receiptCurrent?: () => boolean): Promise<BridgeCommandOutcome> {
     const callId = input.clientMessageId.trim();
     const params: Record<string, unknown> = {
       text: input.text,
@@ -601,7 +616,24 @@ export class BridgeCommandsClient {
     if (input.metadata && Object.keys(input.metadata).length > 0) {
       params.metadata = input.metadata;
     }
-    const send = () => this.runLiveCommand(callId, "chat.send", params);
+    const send = async (): Promise<BridgeCommandOutcome> => {
+      const sent = await this.runLiveCommand(callId, "chat.send", params, !!receiptCurrent);
+      if (!receiptCurrent) return sent;
+      const uncertain = { status: "unknown" as const, callId, message: "Nexus has not confirmed delivery." };
+      if (sent.callId !== callId || !receiptCurrent()) return uncertain;
+      if (sent.status !== "checking" && sent.status !== "unknown") return sent;
+      // Cards and comments need a receipt before closing. Read the original
+      // command only. Losing a status request says nothing about the send.
+      for (const delay of [100, 200, 250, 500, 1000, 2000, 4000]) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (!receiptCurrent() || !this.isAvailable()) break;
+        const status = await this.commandStatus(callId);
+        if (!receiptCurrent() || !status.ok) break;
+        const reply = status.outcome;
+        if (reply?.status === "done" || reply?.status === "rejected") return reply;
+      }
+      return uncertain;
+    };
     // A post in a thread goes to no agent in particular.
     return params.threadId ? send() : this.tellArrival(input, callId, send);
   }
@@ -883,12 +915,20 @@ export class BridgeCommandsClient {
     try {
       const raw = await this.hub.request("live.command.status", { callId: trimmed });
       const obj = asRecord(raw);
-      const found = obj?.found === true;
-      const outcome =
-        found && obj?.outcome !== null && obj?.outcome !== undefined
-          ? parseBridgeCommandOutcome(trimmed, obj.outcome)
-          : null;
-      return { ok: true, callId: trimmed, found, outcome };
+      // A status read cannot borrow the requested ID or the permissive
+      // defaults used by older direct mutation replies.
+      const wire = asRecord(obj?.outcome);
+      if (obj?.callId === trimmed && obj.found === false && obj.ok !== false) {
+        return { ok: true, callId: trimmed, found: false, outcome: null };
+      }
+      if (obj?.callId !== trimmed || obj.ok === false || obj.found !== true ||
+          wire?.callId !== trimmed || typeof wire.status !== "string" ||
+          !["checking", "running", "done", "failed", "rejected", "unknown", "turn_ended",
+            "turn_mismatch", "already_settled", "detached"].includes(wire.status) ||
+          (wire.status === "done" && wire.ok !== true)) {
+        return { ok: false, callId: trimmed, status: "unknown", message: "No matching command status from Nexus" };
+      }
+      return { ok: true, callId: trimmed, found: true, outcome: parseBridgeCommandOutcome(trimmed, wire) };
     } catch (error) {
       const classified = classifyBridgeCommandError(trimmed, error);
       return {

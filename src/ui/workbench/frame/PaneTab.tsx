@@ -9,6 +9,7 @@
 import {
   forwardRef,
   useCallback,
+  useMemo,
   useSyncExternalStore,
   type ComponentType,
   type ReactNode,
@@ -29,6 +30,8 @@ import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useRailShell } from "@/stores/workbench/railShell";
 import { useCanTakeWholeScreen } from "@/ui/workbench/wholeScreen";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { SurfaceMark } from "./SurfaceMark";
 import { useSurfaceHeaderDeclaration } from "./surfaceHeader";
 import { ItemView } from "./SurfaceFrameRow";
 import { useRailTabKeepOpen } from "./SurfaceTabMenu";
@@ -187,10 +190,11 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   const Icon = paneTabIcon(contribution?.id, contribution?.Icon);
   const TabMark = contribution?.TabMark;
   const TabStatus = contribution?.TabStatus;
+  const TabSign = contribution?.TabSign;
   const fallback = Icon ? (
     <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph" data-swap="false" />
   ) : null;
-  const leading = TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback;
+  const leading = <>{TabSign ? <span className="lens-tab-sign"><TabSign params={pane.params ?? NO_PARAMS} /></span> : null}{TabMark ? <TabMark pane={pane} fallback={fallback} /> : fallback}</>;
   const trailing = (
     <>
       {tabItems.length > 0
@@ -212,6 +216,7 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
       {...paneTabShortcutTarget(pane.surfaceId ?? pane.id)}
       data-frame-shortcut-owner={surface?.id ?? pane.surfaceId ?? pane.id}
       data-drag-tab={exclusive ? undefined : surface?.id ?? pane.surfaceId ?? pane.id}
+      data-tab-of={tabOf(surface)}
       data-whole-screen-tab={wholeScreen ? "true" : undefined}
       exclusive={exclusive}
       isActive={isActive}
@@ -238,6 +243,21 @@ export const PaneTab = forwardRef<HTMLButtonElement, PaneTabProps>(function Pane
   }
   return renderButton(displayTitle, tabTooltip);
 });
+
+const NO_PARAMS = {};
+
+/** The place that something open belongs to, for the themes: each may give it a colour. */
+export const tabOf = (surface: SurfaceInstance | undefined) => surface?.extensionId ? `${surface.extensionId}/${surface.extensionSurfaceId ?? ""}` : surface?.kind;
+
+/** What stands before the name of a tab, also where only its name has room. */
+export function TabSignOf({ surface }: { surface: SurfaceInstance }) {
+  const pane = useMemo(() => surfaceToPane(surface, false), [surface]);
+  const contribution = resolvePaneContribution(pane), Mark = contribution?.TabMark, Sign = contribution?.TabSign, icon = <SurfaceMark surface={surface} />;
+  return <span className="lens-tab-sign-of" data-tab-of={tabOf(surface)}>
+    {Sign ? <span className="lens-tab-sign"><Sign params={pane.params ?? NO_PARAMS} /></span> : null}
+    {Mark ? <Mark pane={pane} fallback={icon} /> : icon}
+  </span>;
+}
 
 function paneTabIcon(
   contributionId: string | undefined,

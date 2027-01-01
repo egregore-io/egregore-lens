@@ -50,7 +50,7 @@ export function renderVersionTurn({ version, ...options }: Options): ReactNode {
     renderKind, message, drawText: drawTaggedText,
     below: turn.kind === "turn" && !turn.work ? below(turn) : undefined,
     tools: (group) => (
-      <ToolLine key={group.id} group={group} onInspect={options.onInspectAuxiliary}
+      <ToolLine key={group.id} group={group} tagged={version === "detailed"} onInspect={options.onInspectAuxiliary}
         items={turn.kind === "turn" && turn.work ? turn.items : undefined}
         elapsed={turn.kind === "turn" && turn.work?.startedAt && turn.work.endedAt ? turn.work.endedAt - turn.work.startedAt : undefined} failed={turn.kind === "turn" && turn.failed && group.calls.includes(turn.failed) ? turn.failed : undefined} open={toolLayout.openGroups.has(group.id)}
         openCalls={among(toolLayout.openCalls, group.calls)} rawCalls={among(toolLayout.rawCalls, group.calls)}

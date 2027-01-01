@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import {
   useEffect,
   useMemo,
@@ -168,23 +169,21 @@ function formatDeviceTimestamp(ts: number | null, nowMs: number): string {
   if (diffMs < 2 * 60_000) return "Just now";
   const date = new Date(ts);
   const today = new Date(nowMs);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
   const isSameDay =
     date.getFullYear() === today.getFullYear() &&
     date.getMonth() === today.getMonth() &&
     date.getDate() === today.getDate();
-  if (isSameDay) return `Today, ${hh}:${mm}`;
+  if (isSameDay) return `Today, ${timeOfDay(date)}`;
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   const isYesterday =
     date.getFullYear() === yesterday.getFullYear() &&
     date.getMonth() === yesterday.getMonth() &&
     date.getDate() === yesterday.getDate();
-  if (isYesterday) return `Yesterday, ${hh}:${mm}`;
+  if (isYesterday) return `Yesterday, ${timeOfDay(date)}`;
   const days = Math.floor(diffMs / 86_400_000);
   if (days < 7) {
     const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
-    return `${weekday}, ${hh}:${mm}`;
+    return `${weekday}, ${timeOfDay(date)}`;
   }
   return date.toLocaleDateString(undefined, { day: "numeric", month: "long" });
 }

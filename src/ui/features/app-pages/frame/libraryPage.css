@@ -1,0 +1,18 @@
+/* The libraries on the phone: their pages flow under the title, and a card is a row. */
+html[data-lens-phone] .phone-library {
+  & :is(.lens-page-root, .lens-market-page, .lens-market-page-body, .lens-market-page-scroll, .lens-agents-gallery, .lens-agents-builder) { display: block; height: auto; min-height: 0; overflow: visible; background: none; }
+  & :is(.lens-page-well, .lens-market-page-inner, .lens-agents-builder-grid) { display: block; max-width: none; margin: 0; padding: 0; }
+  & .lens-agents-gallery-hd, & .lens-market-page-title { display: none; }
+  & :is(.lens-page-section-hd, .lens-market-section-heading) { display: flex; align-items: center; gap: 8px; min-height: var(--phone-press); margin: 0; padding: 0; color: var(--lens-text-muted); & h2 { color: inherit; font-size: var(--phone-small) !important; font-weight: 400 !important; } }
+  & .lens-agents-grid { display: block; }
+  & :is(.lens-agents-card, .lens-agents-create-card) { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--phone-lead); width: 100%; min-height: var(--phone-row); padding: 6px 0; border: 0; border-radius: 0; background: none; text-align: start; }
+  & .lens-agents-card-top { flex: 1; min-width: 0; }
+  & .lens-agents-card-name { font-size: var(--phone-name); font-weight: 520; }
+  & :is(.lens-agents-card-sub, .lens-agents-card-status) { font-size: var(--phone-small); }
+  & .lens-agents-card-desc, & .lens-agents-card-footer > span:last-child { display: none; }
+  & .lens-agents-card-footer { margin: 0; padding: 0; border: 0; }
+  & .lens-agents-create-icon { width: var(--phone-face); height: var(--phone-face); margin: 0; }
+  & .lens-market-catalog-row { min-height: var(--phone-row); padding: 6px 0; border: 0; border-radius: 0; background: none; }
+  & .lens-market-search-bar { padding: 0; border: 0; background: none; }
+  & :is(input:not([type="checkbox"]), textarea, select) { min-height: var(--phone-press); font-size: max(16px, 1rem); }
+}

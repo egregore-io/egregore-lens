@@ -7,7 +7,7 @@
 // message never flickers its chips; nothing from a title, description,
 // message or path can inject markup; peeks load lazily after the delay, are
 // cached, are cancelled when left early, and are reachable by keyboard.
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
@@ -349,7 +349,7 @@ describe("the peek: lazy, cached, cancelled", () => {
       fireEvent.click(trigger);
       const sheet = screen.getByRole("dialog");
       expect(sheet.textContent).toContain("Cached ticket title");
-      expect(sheet.textContent).toContain("Open ticket");
+      expect(within(sheet).getByRole("button", { name: "Open" })).toBeTruthy();
       expect(sheet.textContent).not.toMatch(/Tap to peek|Go to Action Board|Open in rail/);
       expect(sheet.querySelector(".lens-peek-when")).toBeNull();
       expect(lookupRef).toHaveBeenCalledTimes(1);

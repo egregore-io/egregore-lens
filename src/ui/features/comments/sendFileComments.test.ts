@@ -168,6 +168,17 @@ describe("sendFileComments", () => {
     expect(results.map((result) => result.sent)).toEqual([["nel", "bot"], ["nel"]]);
   });
 
+  it("keeps uncertain file recipients out of both the sent and failed lists", async () => {
+    const { port } = makePort();
+    const send = vi.fn<CommentDelivery["send"]>(async target => target.label === "bot"
+      ? { status: "refused", reason: "agent not found" }
+      : target.label === "ray" ? { status: "unknown", reason: "No receipt" } : accepted("m-owner"));
+    const delivery = deliveryOf([nel, worker, ray], send, { linkId: nel.linkId, id: "a_nel" });
+    const [result] = await sendFileComments({ port, delivery, items: [item("1", "fix @bot @ray")] });
+    expect(result).toMatchObject({ sent: ["nel"], pending: ["ray"], failed: [{ label: "bot", error: "agent not found" }] });
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it("a Nexus error is shown for that recipient with Nexus's text; the others are still sent and nothing is sent again", async () => {
     const { port, recordReceipt } = makePort();
     const send = vi.fn<CommentDelivery["send"]>(async (target) =>

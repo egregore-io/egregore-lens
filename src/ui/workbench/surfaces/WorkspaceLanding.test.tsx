@@ -29,7 +29,7 @@ vi.mock("@/ui/extensions/host", () => ({
     },
   }] : [],
 }));
-vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({ useNavigationOptional: () => null }));
+vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({ useNavigationOptional: () => null, useNavigationOnPress: () => null }));
 
 afterEach(() => {
   cleanup();

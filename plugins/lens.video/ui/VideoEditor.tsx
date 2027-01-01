@@ -6,10 +6,11 @@ import {
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,
   useWholeScreenRightHosted,
+  type HandedFile,
   type PluginInteropAPI,
 } from "@lens/plugin";
 import sampleSource from "../assets/context.webm?inline";
-import { detectAudioBeats } from "./audio";
+import { detectAudioBeats, measureSound, SOUND_RATE } from "./audio";
 import { acceptEdit, committed, cues, recut, replaceNote, type Cut } from "./composition";
 import { FPS, shortClock, type Note, type Span } from "./cut";
 import { TickIcon } from "./EditorIcons";
@@ -78,11 +79,13 @@ type Props = {
   skills?: VideoSkill[];
   paneId?: string;
   projectScope?: string;
+  /** A video the person opened with this editor. */
+  handedFile?: HandedFile;
   /** Optional initial workspaces for tests; production starts empty when storage has no films. */
   initialProjects?: Workspace[];
 };
 
-function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media) => void) {
+function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media) => void, handedFile?: HandedFile) {
   const [dragging, setDragging] = useState(false);
   const [dropStatus, setDropStatus] = useState("");
   const dropTask = useRef<AbortController>();
@@ -107,7 +110,7 @@ function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media)
     dragDepth.current = Math.max(0, dragDepth.current - 1);
     if (dragDepth.current === 0) setDragging(false);
   };
-  const onDrop = async (e: React.DragEvent) => {
+  const onDrop = (e: React.DragEvent) => {
     dragDepth.current = 0;
     setDragging(false);
     const file = e.dataTransfer?.files?.[0];
@@ -117,11 +120,14 @@ function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media)
       setDropStatus("Open in Lens to import a film.");
       return;
     }
-    if (dropTask.current) return;
+    void take(file);
+  };
+  const take = async (file: File | Promise<File>) => {
+    if (!store || dropTask.current) return;
     const ctl = (dropTask.current = new AbortController());
     setDropStatus("Importing…");
     try {
-      const media = await importVideoFile(file, store, ctl.signal);
+      const media = await importVideoFile(await file, store, ctl.signal, setDropStatus);
       if (!ctl.signal.aborted) {
         setDropStatus("");
         onAddMedia(media);
@@ -134,6 +140,12 @@ function useFileDrop(store: VideoStorage | undefined, onAddMedia: (media: Media)
       dropTask.current = undefined;
     }
   };
+  // Opened from Files: the same way in as a dropped file, once the import before it is through.
+  useEffect(() => {
+    if (!store || dropTask.current) return;
+    const file = handedFile?.take();
+    if (file) void take(file);
+  });
 
   return {
     dragging,
@@ -154,6 +166,12 @@ export function VideoEditor(props: Props = {}) {
     [props.skills],
   );
   const storySource = useMedia(props.store, story ? ws.current?.project.media?.id : undefined);
+
+  useEffect(() => {
+    if (!props.handedFile) return;
+    setLibrary(false);
+    setStory(false);
+  }, [props.handedFile]);
 
   if (!ws.ready) return <p role="status">{ws.error || "Opening video projects…"}</p>;
 
@@ -235,6 +253,7 @@ export function VideoEditor(props: Props = {}) {
         error={ws.error}
         onAddMedia={ws.addMedia}
         onNewFilm={ws.createNewProject}
+        handedFile={props.handedFile}
       />
     );
   }
@@ -303,7 +322,9 @@ function EmptyEditorShell({
   error,
   onAddMedia,
   onNewFilm,
+  handedFile,
 }: {
+  handedFile?: HandedFile;
   store?: VideoStorage;
   paneId?: string;
   error: string;
@@ -315,7 +336,7 @@ function EmptyEditorShell({
   const leftHosted = useWholeScreenLeftHosted("clips");
   const rightHosted = useWholeScreenRightHosted("changes");
   const rightControls = useWholeScreenRightControls();
-  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, onAddMedia);
+  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, onAddMedia, handedFile);
   const videoRef = useRef<HTMLVideoElement>(null);
   const rangeFieldRef = useRef<HTMLTextAreaElement>(null);
   const ownerTokenRef = useRef<symbol>(Symbol("empty-video-pane"));
@@ -595,6 +616,7 @@ function EditorStudio({
   onSpeechModel,
   paneId,
   projectScope,
+  handedFile,
   loop = true,
 }: Props & {
   jobs: ReturnType<typeof useEditorWorkspace>["jobs"];
@@ -640,7 +662,7 @@ function EditorStudio({
     layout.setRightTab(next);
     if (rightHosted) rightControls.openTab(next);
   };
-  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia);
+  const { dragging, dropStatus, dropHandlers } = useFileDrop(store, addMedia, handedFile);
   const [pendingCut, setPendingCut] = useState<{ next: Cut; count: number }>();
   const [pendingRemoveLayer, setPendingRemoveLayer] = useState<TimelineLayer>();
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
@@ -920,22 +942,8 @@ function EditorStudio({
 
   async function handleLoadSoundFile(file: File, placeInFilm: boolean) {
     if (!store) throw new Error("Storage unavailable.");
-    if (file.size > 32 * 1024 * 1024 || (file.type && !file.type.startsWith("audio/"))) {
-      throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
-    }
-    let durationSec = 4;
-    if (typeof OfflineAudioContext !== "undefined") {
-      try {
-        const decoded = await new OfflineAudioContext(1, 1, 24000).decodeAudioData(await file.arrayBuffer());
-        if (!decoded.duration || decoded.duration > 1800) {
-          throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
-        }
-        durationSec = decoded.duration;
-      } catch (err) {
-        if (err instanceof Error && err.message.includes("32 MiB")) throw err;
-        throw new Error("Choose decodable audio up to 32 MiB and 30 minutes.");
-      }
-    }
+    if (file.type && !file.type.startsWith("audio/")) throw new Error("Choose a sound file.");
+    const durationSec = typeof OfflineAudioContext === "undefined" ? 4 : await measureSound(file, SOUND_RATE);
     const mediaId = await store.putMedia(file);
     const cleanName = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 120) || file.name.slice(0, 120);
     const targetLayer = resolveSoundTargetLayer();
@@ -1345,6 +1353,7 @@ function EditorStudio({
           layerStack={layerStack}
           media={project.media}
           url={source?.url}
+          urlError={source?.error}
           sequence={sequence}
           initialLoop={loop}
           frame={frame}

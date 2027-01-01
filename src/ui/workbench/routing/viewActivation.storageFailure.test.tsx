@@ -56,11 +56,11 @@ function setMainTitle(title: string) {
   expect(mainTitle()).toBe(title);
 }
 
-function activate(viewId = "settings") {
+function activate(viewId = "coding") {
   act(() => requestWorkbenchViewActivation(viewId));
 }
 
-function deactivate(viewId = "settings") {
+function deactivate(viewId = "coding") {
   act(() => requestWorkbenchViewDeactivation(viewId));
 }
 
@@ -91,9 +91,9 @@ describe("takeover restore when storage fails", () => {
   it("a fresh launch still reads the persisted takeover marker", () => {
     localStorage.setItem(
       RESTORE_KEY,
-      JSON.stringify({ viewId: "settings", layout: "{}", leftPaneContributions: [] }),
+      JSON.stringify({ viewId: "coding", layout: "{}", leftPaneContributions: [] }),
     );
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
     localStorage.clear();
   });
 
@@ -102,7 +102,7 @@ describe("takeover restore when storage fails", () => {
     setMainTitle(WORKSPACE_TITLE);
     activate();
     expect(mainTitle()).not.toBe(WORKSPACE_TITLE);
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
     deactivate();
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
     expect(localStorage.getItem(RESTORE_KEY)).toBeNull();
@@ -115,7 +115,7 @@ describe("takeover restore when storage fails", () => {
       throw new DOMException("Access is denied.", "SecurityError");
     });
     activate();
-    expect.soft(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    expect.soft(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
     deactivate();
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
     expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
@@ -130,7 +130,7 @@ describe("takeover restore when storage fails", () => {
     activate();
     expect(localStorage.getItem(RESTORE_KEY)).toBeNull();
     // Escape and the shell decide "is a takeover up?" from this.
-    expect.soft(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    expect.soft(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
     deactivate();
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
   });
@@ -159,19 +159,19 @@ describe("takeover restore when storage fails", () => {
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
   });
 
-  it("switching directly from Coding Mode to Settings keeps the original workspace snapshot and updates viewId", () => {
+  it("switching directly from Coding Mode to Coding Mode keeps the original workspace snapshot and updates viewId", () => {
     mount();
     setMainTitle(WORKSPACE_TITLE);
     activate("coding");
     expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
 
-    activate("settings");
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    activate("coding");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
     const stored = JSON.parse(localStorage.getItem(RESTORE_KEY) ?? "null") as { viewId?: string; layout?: string } | null;
-    expect(stored?.viewId).toBe("settings");
+    expect(stored?.viewId).toBe("coding");
     expect(stored?.layout).toContain(WORKSPACE_TITLE);
 
-    deactivate("settings");
+    deactivate("coding");
     expect(mainTitle()).toBe(WORKSPACE_TITLE);
     expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
   });

@@ -36,7 +36,7 @@ vi.mock("@/runtime", async (importOriginal) => ({
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>()),
   useNavigation: () => fixture,
-  useNavigationOptional: () => fixture,
+  useNavigationOptional: () => fixture, useNavigationOnPress: () => fixture,
 }));
 
 vi.mock("@/stores/workbench/appChrome", async (importOriginal) => {

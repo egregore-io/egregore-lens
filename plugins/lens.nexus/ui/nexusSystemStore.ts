@@ -101,6 +101,40 @@ export type NexusSystemStateData = Readonly<{
   machineTotalMemoryBytes: number | null;
 }>;
 
+export type NexusLogArchiveLastRun = Readonly<{
+  atMs: number;
+  ok: boolean;
+  error: string | null;
+  archivedRows: number;
+  freedBytes: number;
+}>;
+
+export type NexusLogArchiveInfo = Readonly<{
+  enabled: boolean;
+  retentionDays: number;
+  maxSizeBytes: number;
+  currentBytes: number | null;
+  logsDbBytes: number | null;
+  lastRun: NexusLogArchiveLastRun | null;
+  lastOkAtMs: number | null;
+}>;
+
+export type NexusLogSettingsData = Readonly<{
+  mode: "errors" | "everything";
+  source: "saved" | "channel";
+  channel: string;
+  version: string | null;
+  archive: NexusLogArchiveInfo | null;
+  archiveRunSupported?: boolean;
+}>;
+
+export type NexusLogSettingsPatch = Readonly<{
+  mode?: "errors" | "everything" | "default";
+  archiveEnabled?: boolean;
+  archiveRetentionDays?: number;
+  archiveMaxSizeBytes?: number;
+}>;
+
 export type NexusRecordingRootInfo = Readonly<{
   path: string;
   configured: boolean;
@@ -112,6 +146,9 @@ export type NexusRecordingRootInfo = Readonly<{
 
 export type NexusSystemPort = Readonly<{
   readSystemState: () => Promise<NexusSystemStateData>;
+  readLogSettings?: () => Promise<NexusLogSettingsData>;
+  setLogSettings?: (patch: NexusLogSettingsPatch) => Promise<NexusLogSettingsData>;
+  retryLogArchive?: () => Promise<void>;
   restartDaemon?: () => Promise<void>;
   stopDaemon?: () => Promise<void>;
   startDaemon?: () => Promise<void>;
@@ -318,6 +355,56 @@ function normalizeSystemState(raw: unknown): NexusSystemStateData {
   };
 }
 
+function normalizeLogSettings(raw: unknown): NexusLogSettingsData {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Nexus returned an invalid log setting.");
+  }
+  const obj = raw as Record<string, unknown>;
+  const mode = obj.mode === "errors" ? "errors" : obj.mode === "everything" ? "everything" : null;
+  if (!mode) {
+    throw new Error("Nexus returned an unexpected log mode.");
+  }
+  const source: "saved" | "channel" = obj.source === "saved" ? "saved" : "channel";
+  const channel = asNullableString(obj.channel) ?? "dev";
+  const version = asNullableString(obj.version);
+  let archive: NexusLogArchiveInfo | null = null;
+  if (obj.archive && typeof obj.archive === "object") {
+    const a = obj.archive as Record<string, unknown>;
+    const lastRaw = a.lastRun;
+    let lastRun: NexusLogArchiveLastRun | null = null;
+    if (lastRaw && typeof lastRaw === "object") {
+      const lr = lastRaw as Record<string, unknown>;
+      const atMs = asNullableNumber(lr.atMs);
+      if (atMs !== null) {
+        lastRun = {
+          atMs,
+          ok: lr.ok === true,
+          error: asNullableString(lr.error),
+          archivedRows: asNullableNumber(lr.archivedRows) ?? 0,
+          freedBytes: asNullableNumber(lr.freedBytes) ?? 0,
+        };
+      }
+    }
+    if (
+      typeof a.enabled === "boolean" &&
+      typeof a.retentionDays === "number" &&
+      typeof a.maxSizeBytes === "number"
+    ) {
+      archive = {
+        enabled: a.enabled,
+        retentionDays: a.retentionDays,
+        maxSizeBytes: a.maxSizeBytes,
+        currentBytes: asNullableNumber(a.currentBytes),
+        logsDbBytes: asNullableNumber(a.logsDbBytes),
+        lastRun,
+        lastOkAtMs: asNullableNumber(a.lastOkAtMs),
+      };
+    }
+  }
+  const archiveRunSupported = obj.archiveRunSupported === true;
+  return { mode, source, channel, version, archive, archiveRunSupported };
+}
+
 function normalizeGatewayKey(url: string | null | undefined): string {
   return (url ?? "").trim().replace(/\/+$/, "");
 }
@@ -424,6 +511,35 @@ export function createLegacyNexusSystemAdapter(ui: NexusUi): NexusSystemPort {
     },
     async openLog(): Promise<void> {
       ui.ctx?.nav?.openSurface?.("logs", {}, { title: "Logs" });
+    },
+    async readLogSettings(): Promise<NexusLogSettingsData> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Could not reach the local Nexus to read log settings.");
+      }
+      const raw = await invoke<Record<string, unknown>>("logs_settings_get", {}, { read: true });
+      if (!raw || raw.reachable === false) {
+        throw new Error(
+          asNullableString(raw?.error) ??
+            "Could not read the log setting from Nexus.",
+        );
+      }
+      return normalizeLogSettings(raw);
+    },
+    async setLogSettings(patch: NexusLogSettingsPatch): Promise<NexusLogSettingsData> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Could not reach the local Nexus to save log settings.");
+      }
+      const raw = await invoke<Record<string, unknown>>("logs_settings_set", { ...patch });
+      return normalizeLogSettings(raw);
+    },
+    async retryLogArchive(): Promise<void> {
+      const invoke = ui.ctx?.backend?.invoke;
+      if (typeof invoke !== "function") {
+        throw new Error("Could not reach the local Nexus to retry archiving.");
+      }
+      await invoke<Record<string, unknown>>("logs_archive_run", {});
     },
     async openRecordingsFolder(folderPath: string): Promise<void> {
       const trimmed = folderPath.trim();

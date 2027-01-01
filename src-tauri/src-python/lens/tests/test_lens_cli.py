@@ -691,6 +691,36 @@ def test_ticket_completion_never_falls_back_to_renderer(monkeypatch, capsys):
     assert "old socket" in capsys.readouterr().err
 
 
+def test_ticket_reviewer_cli_create_update_status():
+    # create --reviewer passes reviewerId in item
+    create_calls = execute(
+        ["create", "--project", "Lens", "--type", "feature", "--title", "Add review picker", "--reviewer", "checker"],
+        [
+            ("projects.list_projects", {"projects": [{"id": "project-1", "name": "Lens"}]}),
+            ("projects.action_item_check_duplicates", {"matches": [], "blocked": False}),
+            ("projects.action_item_create", {"ref": "T-99"}),
+        ], stdin="Name the reviewer before review.",
+    )
+    assert create_calls[-1][0] == "projects.action_item_create"
+    assert create_calls[-1][1]["item"]["reviewerId"] == "checker"
+
+    # update --reviewer works without text
+    upd_calls = execute(
+        ["update", "T-12", "--reviewer", "checker"],
+        [("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update", {"ref": "T-12"})],
+    )
+    assert upd_calls[-1][0] == "projects.action_item_update"
+    assert upd_calls[-1][1]["patch"] == {"reviewerId": "checker"}
+
+    # status --reviewer works before in_review too
+    st_calls = execute(
+        ["status", "T-12", "in_progress", "--reviewer", "checker"],
+        [("projects.ref_lookup", {"task": ticket()}), ("projects.action_item_update", {"ref": "T-12"})],
+    )
+    assert st_calls[-1][0] == "projects.action_item_update"
+    assert st_calls[-1][1]["patch"] == {"status": "in_progress", "reviewerId": "checker"}
+
+
 @pytest.mark.parametrize("ref", [
     "T-2/TH-12:3", "D-4/TH-12:000", "TH-12:00A", "TH-12:1234", "TH-12:" + "001:" * 32 + "001",
     "direct-agent:a", "paper.pdf:123", "TH-9007199254740992:001",

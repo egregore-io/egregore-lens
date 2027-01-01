@@ -2,7 +2,7 @@ import { formatSupportDetails } from "@/lib/humanLabels";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/ui/design/primitives";
-import { dayClock } from "@/ui/design/utils/dayClock";
+import { dayClock, timeParts } from "@/ui/design/utils/dayClock";
 import { MarkdownPathLink, MentionField, PersonChip, ProjectCoverageDoor, ReferenceText, useDocumentNoteMentions, type CommentMentionControl, type ProjectMeta } from "@/ui/extensions/host";
 import type { ActionTrack } from "@/runtime/types/projects";
 import { TicketStage } from "./BoardProgress";
@@ -40,7 +40,7 @@ const day = (text: string) => {
 };
 const moment = (text: string) => {
   const at = new Date(text);
-  return Number.isNaN(at.getTime()) ? text : at.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return Number.isNaN(at.getTime()) ? text : at.toLocaleString([], { day: "numeric", month: "short", ...timeParts() });
 };
 const link = (url: string) => /^https?:\/\//i.test(url) ? <MarkdownPathLink href={url}>{url.replace(/^https?:\/\/(www\.)?/i, "")}</MarkdownPathLink> : url;
 
@@ -166,7 +166,7 @@ function FieldValue({ field, mentionControl, onDone, onSave }: {
   </span>;
 }
 
-export function TicketFields({ item, projects, tracks, manager, onPatch, status, ownerPicker, reviewer, reviewerPicker, madeBy, lastSeenAt }: {
+export function TicketFields({ item, projects, tracks, manager, onPatch, status, ownerPicker, reviewer, reviewerLabel = "Asked to review", reviewerPicker, madeBy, lastSeenAt }: {
   item: ActionItem;
   projects: readonly ProjectMeta[];
   tracks: readonly ActionTrack[];
@@ -177,7 +177,8 @@ export function TicketFields({ item, projects, tracks, manager, onPatch, status,
   status: ReactNode;
   ownerPicker: ReactNode;
   reviewer?: string | null;
-  /** While the ticket is in review: who is asked, and asking somebody else. */
+  reviewerLabel?: string;
+  /** Who is asked to review it, or who will review it before review. */
   reviewerPicker?: ReactNode;
   madeBy?: string;
   /** When the last thing happened that is known of. */
@@ -213,7 +214,7 @@ export function TicketFields({ item, projects, tracks, manager, onPatch, status,
     {row("status", "Status", status)}
     {row("owner", "Owner", ownerPicker)}
     {manager ? row("manager", "PM", <PersonChip name={manager} projectId={project} />) : null}
-    {reviewerPicker ? row("reviewer", "Asked to review", reviewerPicker)
+    {reviewerPicker ? row("reviewer", reviewerLabel, reviewerPicker)
       : reviewer ? row("reviewer", "Reviewed by", <PersonChip name={actor(reviewer)} projectId={project} />) : null}
     {set.map((field) => {
       if (!onPatch || !field.edit) return row(field.id, field.label, field.shown ?? field.value);

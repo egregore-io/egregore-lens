@@ -119,6 +119,7 @@ describe("extension pane contributions", () => {
         "HeaderControls",
         "HeaderRightControls",
         "Render",
+        "TabSign",
         "header",
         "headerFactory",
         "cardinality",

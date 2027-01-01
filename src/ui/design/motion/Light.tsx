@@ -1,25 +1,31 @@
 import { useLayoutEffect, useRef, type HTMLAttributes } from "react";
-import { onBeat } from "./beat";
+import { isMovementActive } from "@/ui/workbench/routing/panelDragSignals";
 import { canMove } from "./movement";
 import "./light.css";
 
+/** It rests a moment before the first pass and between two of them. */
+const FIRST = 600;
 const PASSES = 1000;
-/** From the start of one pass to the next one at least; between them it rests. */
 const EVERY = 4000;
+/** So soon it looks again when something else moves just now. */
+const SOON = 200;
 const WIDE = 72;
 
-/** Words of something at work. Now and then a light goes over them, at a step of the shared beat. */
+/** Words of something at work. Now and then a light goes over them, at the same pace also when the words change. */
 export function Light({ children, ...rest }: Omit<HTMLAttributes<HTMLSpanElement>, "children"> & { children: string }) {
   const place = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
-    let last = -Infinity;
     let moves: Animation[] = [];
-    const forget = onBeat(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pass = () => {
       const words = place.current;
       const light = words?.lastElementChild;
-      const now = performance.now();
-      if (!light?.firstElementChild || !canMove(words) || now - last < EVERY) return;
-      last = now;
+      if (isMovementActive()) {
+        timer = setTimeout(pass, SOON);
+        return;
+      }
+      timer = setTimeout(pass, EVERY);
+      if (!light?.firstElementChild || !canMove(words)) return;
       const far = words.offsetWidth;
       const timing = { duration: PASSES, easing: "linear" };
       // The window goes over the words, and the words in it stand still.
@@ -27,9 +33,17 @@ export function Light({ children, ...rest }: Omit<HTMLAttributes<HTMLSpanElement
         light.animate([{ translate: `${-WIDE}px 0`, visibility: "visible" }, { translate: `${far}px 0`, visibility: "visible" }], timing),
         light.firstElementChild.animate([{ translate: `${WIDE}px 0` }, { translate: `${-far}px 0` }], timing),
       ];
-    });
+    };
+    // Nobody sees it in a hidden window.
+    const look = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(pass, FIRST);
+    };
+    look();
+    document.addEventListener("visibilitychange", look);
     return () => {
-      forget();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", look);
       for (const move of moves) move.cancel();
     };
   }, []);

@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
@@ -42,6 +43,7 @@ export function useAppPageNavigation(): AppPageNavigation {
 
   const openPage = useCallback(
     (page: AppPage, intent: AppPageIntent | null = null) => {
+      if (!egregoreChatEnabled && page !== "extensions") return;
       openContributionPane(page, {
         closable: true,
         params: {

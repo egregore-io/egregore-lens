@@ -6,7 +6,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { createDefaultLayout, createIdFactory } from "@/ui/workbench/protocol";
 import { buildChromeContract, buildRailContract, createUnavailableCapabilities } from "@/ui/workbench/contracts";
-import { CompanionContent, CompanionTarget, MainRailOwner, RailCompanions, useCompanionStands, useRailCompanion } from "@/ui/workbench/RailCompanion";
+import { WholeScreenLeftTarget, WholeScreenOwnerContext, WholeScreenSlotsProvider, WindowList, useListInRail, useSurfaceLeftTabs } from "@/ui/workbench/wholeScreen";
 import { TiledLayout } from "../TiledLayout";
 
 beforeEach(() => vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} }));
@@ -41,13 +41,13 @@ it("keeps the settings' own rail in the other themes", () => {
 
 it("hands a page's list to the rail while the rail has a place for it, and tells the page", () => {
   function Page() {
-    return <><CompanionContent kind="lists"><b>Sections</b></CompanionContent><i>{useCompanionStands() ? "in the rail" : "beside the page"}</i></>;
+    return <><WindowList kind="lists" label="Sections"><b>Sections</b></WindowList><i>{useListInRail() ? "in the rail" : "beside the page"}</i></>;
   }
   function Rail({ open }: { open: boolean }) {
-    const brought = useRailCompanion("page");
-    return <aside>{brought && open ? <CompanionTarget owner="page" kind={brought.kind} /> : null}</aside>;
+    const brought = useSurfaceLeftTabs("page")[0];
+    return <aside>{brought && open ? <WholeScreenLeftTarget owner="page" tabId={brought.id} /> : null}</aside>;
   }
-  const draw = (open: boolean) => <RailCompanions><Rail open={open} /><MainRailOwner.Provider value="page"><Page /></MainRailOwner.Provider></RailCompanions>;
+  const draw = (open: boolean) => <WholeScreenSlotsProvider><Rail open={open} /><WholeScreenOwnerContext.Provider value={{ surfaceId: "page", wholeScreen: false, ownsLeftRail: true, ownsRightDrawer: false }}><Page /></WholeScreenOwnerContext.Provider></WholeScreenSlotsProvider>;
   const view = render(draw(true));
   expect(view.container.querySelector("aside")?.textContent).toBe("Sections");
   expect(view.container.querySelector("i")?.textContent).toBe("in the rail");

@@ -221,6 +221,8 @@ def _has_active_review_conn(conn: Any, agent_id: str) -> bool:
         WHERE l.to_type = 'agent'
           AND l.to_ref = ?
           AND l.kind = 'reviewed_by'
+          AND l.state = 'active'
+          AND json_extract(l.metadata_json, '$.roundRef') IS NOT NULL
           AND i.status NOT IN ('done', 'dropped', 'cancelled')
         LIMIT 1
         """,
@@ -911,7 +913,7 @@ def _write_overflow_attachment(
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in recipient_id)[:48] or "agent"
     path = base / f"inbox-{safe}-{digest}.md"
     lines = [f"# Inbox Digest for {recipient_id} ({len(unread_rows)} unread messages)\n"]
-    for _id, _sender, topic, body, _created in unread_rows:
+    for _id, _sender, topic, body, _created, *_ in unread_rows:
         lines.append(f"## {topic}\n\n{body}\n")
     # Never truncate the attachment a recipient may already be reading.
     fd, temporary = tempfile.mkstemp(dir=base)
@@ -965,7 +967,7 @@ def evaluate_inbox_digests(
                 continue
             unread = conn.execute(
                 """
-                SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms, rule
+                SELECT id, sender_id, topic, body, created_at_ms, notified_at_ms, rule, item_id, delivery_key
                 FROM board_inbox_messages
                 WHERE recipient_id = ? AND read_at_ms IS NULL
                 ORDER BY topic ASC, created_at_ms ASC, id ASC
@@ -1055,7 +1057,7 @@ def evaluate_inbox_digests(
                 reason = "digest_15m"
 
             if should_notify:
-                notify_rows = [(r[0], r[1], r[2], r[3], r[4]) for r in unnotified_rows]
+                notify_rows = [(r[0], r[1], r[2], r[3], r[4], r[6], r[7], r[8]) for r in unnotified_rows]
                 planned_sends.append((recipient_id, reason, notify_rows))
 
         if state_updates:
@@ -1161,6 +1163,34 @@ def evaluate_inbox_digests(
                         )
                     except Exception:  # noqa: BLE001
                         pass
+                review_rows = [
+                    (str(r[6] or ""), str(r[7] or r[0]))
+                    for r in notify_rows
+                    if len(r) >= 8 and r[6] and "enters_review" in str(r[5] or "").split(",")
+                ]
+                if review_rows:
+                    from lens.domains.board import hooks as board_hooks
+
+                    rconn = _connect_ui_cache_db()
+                    try:
+                        ensure_board_schema(rconn)
+                        rconn.execute("BEGIN IMMEDIATE")
+                        for rev_item_id, rev_dkey in review_rows:
+                            board_hooks.record_reviewer_problem_conn(
+                                rconn,
+                                item_id=rev_item_id,
+                                reviewer_id=recipient_id,
+                                problem="unreachable",
+                                detail=str(exc),
+                                dedupe_key=f"review-unreachable:{rev_dkey}",
+                                now_ms=ts_ms,
+                            )
+                        rconn.commit()
+                    except Exception:
+                        if rconn.in_transaction:
+                            rconn.rollback()
+                    finally:
+                        rconn.close()
                 continue
             logger.warning("inbox digest delivery failed for %s: %s", recipient_id, exc)
             with _DELIVERY_FAILURE_BACKOFF_LOCK:

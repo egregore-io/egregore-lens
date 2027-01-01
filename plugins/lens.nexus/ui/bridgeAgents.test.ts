@@ -512,6 +512,7 @@ describe("bridgeAgents", () => {
               presence: "busy",
               turnActive: true,
               currentWork: "Finishing task",
+              compacting: true, compactingSince: 1700000005000,
             }),
           ],
         };
@@ -555,6 +556,7 @@ describe("bridgeAgents", () => {
     expect(store.getSnapshot().members[0]?.sessionId).toBe("s_new");
     expect(store.getSnapshot().members[0]?.presence).toBe("busy");
 
+    expect(store.getSnapshot().members[0]?.compactingSince).toBe(1700000005000);
     // Matching agentId + sessionId (s_new) DOES update in place without refetching.
     mock.emitRef.current?.({
       type: "event",
@@ -565,13 +567,15 @@ describe("bridgeAgents", () => {
         liveSeq: 12,
         agentId: "a_1",
         sessionId: "s_new",
-        data: { presence: "online", turnActive: false, currentWork: null },
+        data: { presence: "online", turnActive: false, currentWork: null, compacting: false },
       },
     });
     await vi.waitFor(() => {
       expect(store.getSnapshot().members[0]?.presence).toBe("online");
     });
     expect(rosterCalls).toBe(2);
+    expect(store.getSnapshot().members[0]?.compacting).toBe(false);
+    expect(store.getSnapshot().runtimes[0]?.compactingSince).toBeNull();
 
     controller.stop();
     hub.stop();
@@ -778,6 +782,86 @@ describe("bridgeAgents", () => {
     controller.stop();
     hub.stop();
     store.dispose();
+  });
+
+  it("keeps a good agent list in use while a failed read is repeated, and says so only after the last try", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    let broken = false;
+    const mock = createMockTransport({
+      onRequest: async (_method, params) => {
+        if (params?.method === "whoami") return { name: "person", project: "main-project", nodeId: "node_local_1" };
+        reads += 1;
+        if (broken) throw new Error("no answer");
+        return { livePosition: { bootId: "boot_again", liveSeq: 1 }, agents: [makeAgent()] };
+      },
+    });
+    const store = makeStore(vi.fn());
+    const hub = new BridgeLiveHub(mock.transport);
+    const controller = new BridgeAgentsController(
+      hub,
+      () => hub.request("core.query", { method: "agents.roster", params: {} }),
+      (u) => store.applyBridgeRoster(u),
+      (err) => store.applyBridgeRosterError(err),
+    );
+    store.attachBridgeAgents({
+      isActive: () => controller.isActive(),
+      nodeId: () => controller.nodeId(),
+      refresh: () => controller.refresh(),
+    });
+    const usable = () => isRosterCurrentForAuthority(store.getSnapshot());
+    try {
+      controller.start();
+      hub.start();
+      mock.connect("boot_again");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(usable()).toBe(true);
+
+      broken = true;
+      await controller.refresh();
+      expect(usable()).toBe(true);
+      broken = false;
+      const before = reads;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(reads).toBe(before + 1);
+      expect(usable()).toBe(true);
+
+      broken = true;
+      await controller.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(store.getSnapshot().errors.members).toContain("no answer");
+    } finally {
+      controller.stop();
+      hub.stop();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("replaces read-only Gateway recording when the local roster takes over after upgrade", async () => {
+    const viewer = { localOperatorName: "person", localOperatorProject: "default", nodeId: "local" };
+    const store = makeStore(vi.fn(async (verb: string) => verb === "status"
+      ? { ...viewer, configured: true, connected: true, gatewayUrl: "http://127.0.0.1:4100",
+          recordingMode: "gateway", writeAuthenticated: false, sourceGeneration: "old-gateway" }
+      : { members: [], threads: [], runtimes: [] }));
+    try {
+      await store.refresh();
+      expect(store.getSnapshot().status?.recordingMode).toBe("gateway");
+      store.attachBridgeAgents({
+        isActive: () => true,
+        isSendReady: () => true,
+        nodeId: () => viewer.nodeId,
+        refresh: async () => {},
+      });
+      store.applyBridgeRoster(bridgeRosterToFleet(parseBridgeAgentsRoster({
+        livePosition: { bootId: "boot", liveSeq: 1 }, agents: [makeAgent()],
+      })!, viewer));
+      expect(store.getSnapshot().status).toMatchObject({ recordingMode: "bridge", writeAuthenticated: true });
+      expect(store.getSnapshot().status?.sourceGeneration).not.toBe("old-gateway");
+      expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
+    } finally {
+      store.dispose();
+    }
   });
 
   it("clears only errors.members on bridge roster updates and preserves unrelated errors such as threads", async () => {
@@ -1566,5 +1650,94 @@ it("reads the roster on the new grant before prompting and starting after local 
     Object.defineProperty(window, "lensElectron", { configurable: true, value: previous });
     if (saved === null) localStorage.removeItem(LOCAL_NODE_ADDRESS_STORAGE_KEY);
     else localStorage.setItem(LOCAL_NODE_ADDRESS_STORAGE_KEY, saved);
+  }
+});
+
+it("re-reads status and publishes bridge sourceGeneration after a pre-bridge read loses the boot race", async () => {
+  const mock = createMockTransport({
+    capabilities: ["agents", "send", "operator_proof", "agent_lifecycle"],
+    onRequest: async () => ({ name: "person", project: "default", nodeId: "local" }),
+  });
+  const previous = window.lensElectron;
+  const prevAgents = localStorage.getItem(BRIDGE_SWITCH_KEYS.agents);
+  localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+  let releasePreBridge!: (v: unknown) => void;
+  let statusCalls = 0;
+  Object.defineProperty(window, "lensElectron", {
+    configurable: true,
+    value: {
+      bridgeLive: mock.transport,
+      on: () => () => {},
+      invoke: vi.fn(async () => ({})),
+      getNexusStatus: vi.fn(async () => ({ state: "healthy", managed: true })),
+    },
+  });
+  const ctx = makeCtx(vi.fn(async (verb: string) => {
+    if (verb === "set_local_bridge_mode") return { ok: true };
+    if (verb === "status") {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        return new Promise((resolve) => { releasePreBridge = resolve; });
+      }
+      return {
+        configured: true,
+        connected: true,
+        recordingMode: "bridge",
+        nodeId: "local",
+        gatewayUrl: LOCAL_BRIDGE_AUTHORITY,
+        localGatewayUrl: "http://127.0.0.1:4100",
+        sourceGeneration: "dd28703658b04c54a98ef57d3724afaa",
+      };
+    }
+    return {};
+  }));
+  let grant = 0;
+  Object.assign(ctx, { nexus: {
+    retire: () => { grant++; },
+    connect: async () => {
+      const current = grant;
+      return {
+        daemonBootId: "boot",
+        nodeId: "local",
+        signal: new AbortController().signal,
+        current: () => grant === current,
+        transport: {
+          write: async (bytes: Uint8Array) => {
+            const { method } = JSON.parse(new TextDecoder().decode(bytes));
+            const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+            if (method === "agents.roster") {
+              return encode({ daemonBootId: "boot", livePosition: { bootId: "boot", liveSeq: 1 }, agents: [makeAgent()] });
+            }
+            return encode({});
+          },
+        },
+      };
+    },
+  } });
+  const ui = new NexusUi(ctx);
+  try {
+    await vi.waitFor(() => expect(mock.emitRef.current).toBeTruthy());
+    // 1. Pre-bridge status read starts before the bridge roster arrives.
+    const first = ui.store.refresh();
+    await vi.waitFor(() => expect(statusCalls).toBe(1));
+    // 2. Bridge connects and publishes roster with no sourceGeneration yet, advancing sourceEpoch.
+    mock.connect("boot");
+    await vi.waitFor(() => {
+      const s = ui.store.getSnapshot().status;
+      return expect(s?.connected === true && s?.recordingMode === "bridge").toBe(true);
+    });
+    expect(ui.store.getSnapshot().status?.sourceGeneration).toBeUndefined();
+    // 3. Stale pre-bridge status resolves; store must re-read under bridge mode and publish sourceGeneration.
+    releasePreBridge({ configured: false, connected: false, error: "pre-bridge" });
+    await first;
+    await vi.waitFor(() =>
+      expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("dd28703658b04c54a98ef57d3724afaa"),
+    );
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+  } finally {
+    ui.dispose();
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: previous });
+    if (prevAgents === null) localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    else localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, prevAgents);
   }
 });

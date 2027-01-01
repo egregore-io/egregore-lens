@@ -15,15 +15,18 @@ function notify() {
 export function useAskUserPost(key: string) {
   const sending = useSyncExternalStore(subscribe, () => pending.has(key));
   const [failed, setFailed] = useState(false);
-  async function post(send: () => Promise<void>) {
-    if (pending.has(key)) return;
+  /** Whether it went. */
+  async function post(send: () => Promise<void>): Promise<boolean> {
+    if (pending.has(key)) return false;
     pending.add(key);
     setFailed(false);
     notify();
     try {
       await send();
+      return true;
     } catch {
       setFailed(true);
+      return false;
     } finally {
       pending.delete(key);
       notify();

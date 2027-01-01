@@ -194,6 +194,8 @@ export type LensNexusSupervisorStatus = {
   lastError: string | null;
   failureDetail?: string | null;
   olderDaemon?: {
+    npmManaged?: boolean;
+    servicePath?: string | null;
     pid: number | null;
     detectedVersion: string | null;
     expectedVersion: string | null;

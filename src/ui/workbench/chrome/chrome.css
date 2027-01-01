@@ -300,8 +300,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    /* lens-style-allow: palette scrim keeps tailwind bg-black/40 (theme-independent) */
-    background-color: rgba(0, 0, 0, 0.4);
+    background: var(--lens-dialog-behind);
     padding-inline: var(--lens-space-6);
     padding-top: 14vh;
   }
@@ -337,8 +336,7 @@
     border: var(--lens-border-width) solid var(--lens-border-subtle);
     border-radius: calc(var(--lens-radius-md) - 3px);
     padding: calc(var(--lens-space-1) / 2) calc(var(--lens-space-1) * 1.5);
-    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
-    font-size: 10px;
+    font-size: var(--lens-text-note);
     color: var(--lens-text-muted);
   }
 
@@ -374,18 +372,17 @@
   }
 
   .lens-shell-palette-item[data-active="false"]:hover {
-    background-color: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
+    background-color: var(--lens-bg-active);
     color: var(--lens-text-primary);
   }
 
   .lens-shell-palette-item[data-active="true"] {
-    background-color: var(--lens-bg-hover);
+    background-color: var(--lens-surface-selected);
     color: var(--lens-text-primary);
   }
 
   .lens-shell-palette-hint {
-    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
-    font-size: 10px;
+    font-size: var(--lens-text-note);
     text-transform: uppercase;
     letter-spacing: 0.025em;
     opacity: 0.5;

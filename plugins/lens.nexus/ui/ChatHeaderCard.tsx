@@ -187,9 +187,11 @@ export function ChatHeaderCard({
     () => identiconMark(agent.avatarSeed).color,
     [agent.avatarSeed],
   );
+  // How full the chat is, from 0 to 1, also for a theme that draws it on the card itself.
+  const fullness = context.kind === "observed" ? context.usedPercent : null;
   const cardStyle = useMemo(
-    () => ({ "--nx-card-agent-color": agentColor }) as CSSProperties,
-    [agentColor],
+    () => ({ "--nx-card-agent-color": agentColor, ...(fullness === null ? {} : { "--nx-card-fullness": Math.max(0, Math.min(100, fullness)) / 100 }) }) as CSSProperties,
+    [agentColor, fullness],
   );
   const statusLine = formatAgentStatusLine(agent.status);
 
@@ -216,6 +218,7 @@ export function ChatHeaderCard({
         <PopoverContent
           className="nx-header-card"
           style={cardStyle}
+          data-fullness={fullness === null ? undefined : context.kind === "observed" && context.warning ? "high" : "known"}
           side="bottom"
           align="end"
           sideOffset={8}

@@ -350,8 +350,7 @@ export async function renderCut(source:string,cut:Cut,signal:AbortSignal,progres
           writer.onerror=fail;
           writer.ondataavailable=e=>{
             bytes+=e.data.size;
-            if(bytes>128*1024*1024)reject(Error("Export exceeds 128 MiB."));
-            else if(e.data.size)parts.push(e.data);
+            if(e.data.size)parts.push(e.data);
           };
           writer.onstop=()=>bytes?resolve(new Blob(parts,{type:"video/webm"})):fail();
           const edits=committed(cut);

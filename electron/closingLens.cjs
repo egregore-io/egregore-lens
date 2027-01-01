@@ -78,4 +78,48 @@ function closeUnseen(profile, windows) {
   }
 }
 
-module.exports = { closeUnseen, comeForward, profileOf, startWhenAlone };
+// Both main-window close and Quit can arrive while the roster or dialog is pending.
+// Prevent teardown synchronously and re-enter the normal quit path once approved.
+function createQuitGuard({ platform, getStatus, query, dialog, quit, bypass }) {
+  let pending = false;
+  let approved = false;
+  async function decide(status) {
+    try {
+      let roster;
+      try { roster = await query(status.nexusHome, 1500); } catch { /* unknown activity */ }
+      const count = roster?.ok && !roster.unknown ? roster.workingAgents?.length : undefined;
+      if (count !== 0) {
+        const message = count === undefined
+          ? "Lens couldn’t check whether agents are working. Closing Lens stops any that are."
+          : count === 1
+            ? "1 agent is still working. Closing Lens stops it."
+            : `${count} agents are still working. Closing Lens stops them.`;
+        const answer = await dialog.showMessageBox({
+          type: "warning", title: "Egregore Lens", message,
+          buttons: ["Keep open", "Close"], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (answer.response !== 1) return;
+      }
+      if (bypass()) return;
+      const current = getStatus();
+      if (current.ownership === "supervised" && current.pid !== status.pid) return;
+      approved = true;
+      quit();
+    } finally {
+      pending = false;
+    }
+  }
+  return (event) => {
+    if (platform !== "linux" || approved || bypass()) return false;
+    const status = getStatus();
+    if (status.ownership !== "supervised" || !status.pid) return false;
+    event.preventDefault();
+    if (!pending) {
+      pending = true;
+      void decide(status).catch(() => { /* A dismissed or failed dialog keeps Lens open. */ });
+    }
+    return true;
+  };
+}
+
+module.exports = { createQuitGuard, closeUnseen, comeForward, profileOf, startWhenAlone };

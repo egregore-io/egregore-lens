@@ -405,7 +405,7 @@ async function installBundleDependencies({ root, pythonBin, destDir, env }) {
     hasPreinstalledPactree: pactreeCheck.ok,
   });
 
-  if (process.platform === "win32" && !normalizedLines.some((line) => /^tzdata(?:[=<>!~\[\s]|$)/i.test(line.trim()))) {
+  if (!normalizedLines.some((line) => /^tzdata(?:[=<>!~\[\s]|$)/i.test(line.trim()))) {
     normalizedLines.push("tzdata");
   }
 
@@ -524,7 +524,11 @@ async function stripPythonCaches(rootDir) {
         } else {
           await walk(full);
         }
-      } else if (entry.name.endsWith(".pyc") || entry.name.endsWith(".pyo")) {
+      } else if (
+        entry.name.endsWith(".pyc") ||
+        entry.name.endsWith(".pyo") ||
+        (entry.name === "direct_url.json" && path.basename(dir).endsWith(".dist-info"))
+      ) {
         await fs.rm(full, { force: true });
       }
     }
@@ -604,7 +608,6 @@ export async function verifyBundledPythonImports({ pythonBin, destDir, appDir })
     path.join(appDir, "src-tauri", "src-python"),
     path.join(appDir, "plugins", "lens.nexus"),
     path.join(appDir, "plugins", "lens.action-board"),
-    path.join(appDir, "plugins", "lens.ext.build-queue"),
     path.join(appDir, "plugins", "lens.activity"),
     path.join(appDir, "plugins", "lens.slides"),
     path.join(appDir, "plugins", "lens.video"),
@@ -621,7 +624,6 @@ for needed in ("connect_program_sync", "sign_operator_action_sync", "OperatorSes
 import lens.electron_bridge
 import lens_nexus_plugin.backend
 import lens_action_board.backend
-import lens_build_queue.backend
 import lens_activity.backend
 import lens_slides.backend
 import lens_video.backend

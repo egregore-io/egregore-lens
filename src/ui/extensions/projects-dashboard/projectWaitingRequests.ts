@@ -43,8 +43,10 @@ export function withRequestProject(
   const { openLane } = request;
   return {
     ...request,
-    openLane: openLane && (() => {
-      if (request.projectId || !isCurrentLink || isCurrentLink()) openLane(project.id);
+    openLane: openLane && ((_linkedProjectId, inRail) => {
+      const linked = request.projectId || !isCurrentLink || isCurrentLink() ? project.id : undefined;
+      if (inRail) openLane(linked, inRail);
+      else if (linked) openLane(linked);
       else openLane();
     }),
     project: {

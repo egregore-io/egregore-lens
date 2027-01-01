@@ -598,7 +598,6 @@
   min-height: calc(var(--lens-space-8) * 3.5);
   overflow-y: auto;
   padding: var(--lens-space-1) var(--lens-space-1) var(--lens-space-2);
-  scrollbar-width: thin;
   scrollbar-color: var(--lens-scrollbar-thumb) transparent;
 }
 .nx-inbox-panel[data-mode="list"] .nx-inbox-list {
@@ -714,7 +713,6 @@
   line-height: var(--lens-line-relaxed);
   color: var(--lens-text-readable);
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
   scrollbar-color: var(--lens-scrollbar-thumb) transparent;
 }
 .nx-inbox-why {

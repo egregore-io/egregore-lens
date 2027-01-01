@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { Check, Ellipsis, Settings, SlidersHorizontal, X } from "lucide-react";
+import { Check, Ellipsis, SlidersHorizontal, X } from "lucide-react";
 import {
   Button, IconButton, Popover, PopoverAnchor, PopoverContent, PopoverTrigger,
 } from "@/ui/design/primitives";
@@ -68,7 +68,6 @@ type DockProps = {
   activeId: string;
   onSelect: (id: string) => void;
   onCustomize: () => void;
-  onSettings?: () => void;
   preference?: React.ReactNode;
 };
 
@@ -85,7 +84,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
   buttons[next].focus();
 }
 
-export function WorkspaceDock({ tabs, activeId, onSelect, onCustomize, onSettings, preference }: DockProps) {
+export function WorkspaceDock({ tabs, activeId, onSelect, onCustomize, preference }: DockProps) {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const more = useRef<HTMLButtonElement>(null);
@@ -144,15 +143,6 @@ export function WorkspaceDock({ tabs, activeId, onSelect, onCustomize, onSetting
             <SlidersHorizontal aria-hidden />
             <span>Customize tabs</span>
           </Button>
-          {onSettings && (
-            <Button variant="ghost" className="lens-dock-action" onClick={() => {
-              setOpen(false);
-              onSettings();
-            }}>
-              <Settings aria-hidden />
-              <span>Settings</span>
-            </Button>
-          )}
         </PopoverContent>
       </Popover>
     </div>

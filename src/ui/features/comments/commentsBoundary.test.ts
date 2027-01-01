@@ -89,6 +89,8 @@ describe("core comments boundary", () => {
       "selectionPlacement",
       "sourceLines",
       "threadInBlock",
+      // What is spoken into an empty box shows there while it is heard.
+      "captureIntoEmpty",
       "useCommentVoice",
       "CommentMic",
       "useRuntimeCommentsPort",

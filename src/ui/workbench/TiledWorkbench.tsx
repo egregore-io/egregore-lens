@@ -1,4 +1,3 @@
-import { MainRailOwner, RailCompanions } from "./RailCompanion";
 import {
   WholeScreenOwnerContext,
   WholeScreenSlotsProvider,
@@ -277,20 +276,18 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
             ownsRightDrawer: isWholeScreen,
           }}
         >
-          <MainRailOwner.Provider value={ownsLeftRail ? surface.id : null}>
-            {resolveSurface(surface, {
-              ["active"]: active,
-              contractContext: {
-                bus: compositionBus,
-                frame,
-                header,
-                layoutActions: layoutCommands,
-                capabilities,
-                regionId,
-                safeAreaClassName,
-              },
-            })}
-          </MainRailOwner.Provider>
+          {resolveSurface(surface, {
+            ["active"]: active,
+            contractContext: {
+              bus: compositionBus,
+              frame,
+              header,
+              layoutActions: layoutCommands,
+              capabilities,
+              regionId,
+              safeAreaClassName,
+            },
+          })}
         </WholeScreenOwnerContext.Provider>
       ),
     );
@@ -333,14 +330,12 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
         wholeScreenOwnerId={wholeScreenOwnerId}
         railMode={railShell.mode}
       />
-      <RailCompanions>
-        <TiledLayout
-          port={port}
-          renderSurface={renderSurface}
-          railContract={railContract}
-          renderRailPane={renderRailPane}
-        />
-      </RailCompanions>
+      <TiledLayout
+        port={port}
+        renderSurface={renderSurface}
+        railContract={railContract}
+        renderRailPane={renderRailPane}
+      />
     </WholeScreenSlotsProvider>
   );
 });

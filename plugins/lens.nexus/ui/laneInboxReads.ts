@@ -34,14 +34,42 @@ type Entry = {
   pendingDismissed: Set<string>;
 };
 
-function sourceOf(snapshot: NexusSnapshot): { key: string; gateway: string | null; proved: boolean } {
+function sourceOf(snapshot: NexusSnapshot): {
+  key: string;
+  gateway: string | null;
+  proved: boolean;
+  settled: boolean;
+  localBridge: boolean;
+} {
   const status = snapshot.status;
   const gateway = status?.connected === true && typeof status.gatewayUrl === "string" && status.gatewayUrl
     ? status.gatewayUrl : null;
   const name = status?.localOperatorName;
   const project = status?.localOperatorProject;
   const proved = gateway !== null && typeof name === "string" && !!name.trim() && typeof project === "string" && !!project.trim();
-  return { key: JSON.stringify([gateway, proved ? name : null, proved ? project : null, snapshot.sourceEpoch ?? 0]), gateway, proved };
+  const errors = (snapshot.errors ?? {}) as Record<string, unknown>;
+  const rosterCurrent =
+    snapshot.rosterEpoch === undefined ||
+    snapshot.rosterEpoch === (snapshot.sourceEpoch ?? 0);
+  const settled = Boolean(
+    status?.connected === true &&
+    !snapshot.statusRetryPending &&
+    !snapshot.hydratedFromCache &&
+    !snapshot.gatewayOffline &&
+    errors.members === undefined &&
+    rosterCurrent,
+  );
+  const localBridge = Boolean(
+    status?.recordingMode === "bridge" ||
+    (typeof status?.gatewayUrl === "string" && isBridgeOnlyAuthority(status.gatewayUrl)),
+  );
+  return {
+    key: JSON.stringify([gateway, proved ? name : null, proved ? project : null, snapshot.sourceEpoch ?? 0]),
+    gateway,
+    proved,
+    settled,
+    localBridge,
+  };
 }
 
 function stringList(value: unknown): string[] {
@@ -106,7 +134,7 @@ export class LaneInboxReads {
     const source = sourceOf(this.deps.store.getSnapshot());
     // No Gateway connected yet (Lens is still starting): nothing is known,
     // and no first sight is taken. Asked again once the source is in.
-    if (!source.gateway) return;
+    if (!source.gateway || !source.settled) return;
     const entry: Entry = {
       reads: null, persisted: false, gateway: source.gateway, agentId, sessionId,
       pendingRead: new Set(), pendingDismissed: new Set(),
@@ -116,7 +144,7 @@ export class LaneInboxReads {
       entry.reads = { since: this.now(), anchor: null, read: new Set(entry.pendingRead), dismissed: new Set(entry.pendingDismissed) };
       this.emit();
     };
-    if (!source.proved || isBridgeOnlyAuthority(source.gateway)) {
+    if (!source.proved || source.localBridge || isBridgeOnlyAuthority(source.gateway)) {
       local();
       return;
     }
@@ -175,7 +203,7 @@ export class LaneInboxReads {
    * flight at a time, so a long lane never sends a burst at its start. */
   resolveTimes(owner: string, items: readonly { id: string; sender: string | null; thread: string | null }[]): void {
     const source = sourceOf(this.deps.store.getSnapshot());
-    if (!source.gateway || !owner) return;
+    if (!source.gateway || !owner || !source.settled || source.localBridge) return;
     const queued = new Set(this.timeQueue.map((entry) => entry.key));
     const fresh: typeof this.timeQueue = [];
     for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -194,7 +222,8 @@ export class LaneInboxReads {
   private pumpTimes(): void {
     if (this.timeInFlight || !this.timeQueue.length) return;
     const source = sourceOf(this.deps.store.getSnapshot());
-    if (!source.gateway || isBridgeOnlyAuthority(source.gateway)) {
+    if (!source.gateway || !source.settled) return;
+    if (source.localBridge || isBridgeOnlyAuthority(source.gateway)) {
       this.timeQueue = [];
       return;
     }

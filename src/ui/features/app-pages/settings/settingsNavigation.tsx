@@ -157,11 +157,7 @@ export function SettingsLinkBridge() {
         }
         const ok = applySettingsTarget(next, target.current.setSection);
         if (ok) {
-          target.current.navigation.to({
-            kind: "takeover",
-            viewDefId: "settings",
-            params: {},
-          });
+          target.current.navigation.to({ kind: "settings" });
         }
         return ok;
       }),

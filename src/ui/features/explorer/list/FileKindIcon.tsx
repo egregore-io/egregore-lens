@@ -18,9 +18,11 @@ const BY_EXTENSION: Record<string, FileKind> = {
   txt: "text", log: "text", rst: "text",
   svg: "picture", bmp: "picture", ico: "picture",
   mp3: "sound", wav: "sound", ogg: "sound", flac: "sound", m4a: "sound",
-  mp4: "film", webm: "film", mov: "film", mkv: "film",
   zip: "archive", gz: "archive", tar: "archive", tgz: "archive", "7z": "archive", xz: "archive",
 };
+
+/** Pictures and videos: they open in the center, where there is room to look at them. */
+export const isMediaPath = (path: string) => ["picture", "film"].includes(fileKind(path));
 
 /** What a file is, by its name: enough to tell a table from a text in a list. */
 export function fileKind(path: string): FileKind {
@@ -34,6 +36,7 @@ export function fileKind(path: string): FileKind {
     case "html": return "page";
     case "pdf": return "pdf";
     case "image": return "picture";
+    case "video": return "film";
     case "spreadsheet": return "table";
     case "presentation": return "slides";
   }

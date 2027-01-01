@@ -1799,7 +1799,7 @@ describe("NexusUi session runtime contract", () => {
 
     afterEach(() => vi.useRealTimers());
 
-    it("keeps failed local messages dismissed across restarts only for this viewer, without sending", async () => {
+    it.each(["dismiss", "resend"])("keeps a failed local message hidden after %s across restarts only for this viewer", async action => {
       const status = { ...CONNECTED.status, gatewayUrl: "http://127.0.0.1:4100",
         localGatewayUrl: "http://127.0.0.1:4100", nodeId: "n_local",
         localOperatorName: "operator", localOperatorProject: "default", writeAuthenticated: true };
@@ -1828,11 +1828,21 @@ describe("NexusUi session runtime contract", () => {
       };
       const first = await open(true);
       expect(first.queueProjection("integrator").messages).toHaveLength(1);
-      vi.spyOn(ctx.storage, "set").mockRejectedValueOnce(new Error("disk full"));
-      await expect(first.dismissQueueMessage("integrator", "original")).rejects.toThrow("disk full");
-      expect(first.queueProjection("integrator").messages).toHaveLength(1);
-      await first.dismissQueueMessage("integrator", "original");
-      expect(first.queueProjection("integrator").messages).toHaveLength(0);
+      const prompt = vi.spyOn(first.bridgeCommands, "promptChat").mockImplementation(async ({ clientMessageId }) => ({
+        status: "done" as const, callId: "resend", result: { commandId: "replacement", status: "pending",
+          sessionId: snapshot.sessionId, revision: 2, seq: 2, clientMessageId },
+      }));
+      if (action === "resend") {
+        await first.retryQueuedMessage("integrator", "original");
+        expect(prompt).toHaveBeenCalledTimes(1);
+        expect(first.queueProjection("integrator").messages.map(m => m.commandId)).toEqual(["replacement"]);
+      } else {
+        vi.spyOn(ctx.storage, "set").mockRejectedValueOnce(new Error("disk full"));
+        await expect(first.dismissQueueMessage("integrator", "original")).rejects.toThrow("disk full");
+        expect(first.queueProjection("integrator").messages).toHaveLength(1);
+        await first.dismissQueueMessage("integrator", "original");
+        expect(first.queueProjection("integrator").messages).toHaveLength(0);
+      }
       first.dispose();
       const restarted = await open();
       expect(restarted.queueProjection("integrator").messages).toHaveLength(0);

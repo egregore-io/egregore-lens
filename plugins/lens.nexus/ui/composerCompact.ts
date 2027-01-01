@@ -58,6 +58,7 @@ export type ComposerCompactRequest = {
   draftKey: number;
   draftRevision: number;
   dispatchRevision: number | null;
+  bridgeStartedAt?: number;
   episode?: NexusCompactionKey;
   settled?: boolean;
   outcome: CompactRequestOutcome;
@@ -83,6 +84,7 @@ export type CompactLaneOptions = {
   signal?: AbortSignal;
   isActive?: () => boolean;
   pollIntervalMs?: number;
+  onBridgeRunning?: (since: number) => void;
   replacePreDispatchId?: string;
   node?: string | null;
   reservationMeta?: {
@@ -235,6 +237,7 @@ export async function compactLane(
     }
     reservedClientCommandId = null;
   };
+  let dispatchedAt = 0;
   const readCompactStatus = async (
     currentId: string,
     args: {
@@ -251,12 +254,13 @@ export async function compactLane(
       if (!statusRes.ok) {
         return {
           ok: false,
-          status: statusRes.status === "not_sent" ? "refused" : "uncertain",
+          // Failure to send a read says nothing about the original command.
+          status: "uncertain",
           clientCommandId: currentId,
           error: statusRes.message,
         };
       }
-      if (!statusRes.found || !statusRes.outcome) {
+      if (!statusRes.found || statusRes.callId !== currentId || statusRes.outcome?.callId !== currentId) {
         return {
           ok: false,
           status: "uncertain",
@@ -268,6 +272,8 @@ export async function compactLane(
         return { ok: true, status: "done" };
       }
       if (statusRes.outcome.status === "checking") {
+        requireCapturedBinding(true);
+        options?.onBridgeRunning?.(dispatchedAt);
         return { ok: false, status: "pending", clientCommandId: currentId };
       }
       if (statusRes.outcome.status === "rejected" || statusRes.outcome.status === "not_sent") {
@@ -308,14 +314,14 @@ export async function compactLane(
   ): Promise<void> => {
     let reply = initialReply;
     const explicitPollInterval = options?.pollIntervalMs;
-    const pollIntervalMs = Math.max(1, explicitPollInterval ?? COMPACT_POLL_INTERVAL_MS);
+    const pollIntervalMs = Math.max(1, explicitPollInterval ?? (useBridge ? 1500 : COMPACT_POLL_INTERVAL_MS));
     while (reply && typeof reply === "object" && reply.status === "pending") {
       const currentId =
         typeof reply.clientCommandId === "string" && reply.clientCommandId
           ? reply.clientCommandId
           : fallbackClientCommandId;
       const pushWaitMs =
-        isCompactPushLive() && explicitPollInterval === undefined
+        !useBridge && isCompactPushLive() && explicitPollInterval === undefined
           ? Math.max(1000, reply.timeoutMs ?? COMPACT_PUSH_FALLBACK_TIMEOUT_MS)
           : pollIntervalMs;
       const pushed = await waitForCompactPushOrTimeout(
@@ -402,6 +408,7 @@ export async function compactLane(
         reservedAuthority = authority;
       }
     }
+    dispatchedAt = Date.now();
     onDispatch?.();
     const args = {
       name,
@@ -436,7 +443,7 @@ export async function compactLane(
     } catch (submitError) {
       if (submitError instanceof CompactUncertainError) throw submitError;
       const submitReason = cleanCompactErrorMessage(submitError);
-      if (isUnconfirmedCompactReason(submitReason)) {
+      if (!useBridgeCompact && isUnconfirmedCompactReason(submitReason)) {
         throw new CompactUncertainError(clientCommandId, submitReason);
       }
       requireCapturedBinding(true);
@@ -469,6 +476,15 @@ export async function compactLane(
         releaseMyReservation();
       }
       return;
+    }
+    if (useBridgeCompact && reply?.status === "uncertain") {
+      // Transport timeout after dispatch. Follow only the original ID.
+      try {
+        reply = await readCompactStatus(clientCommandId, args, true);
+      } catch (error) {
+        throw new CompactUncertainError(clientCommandId, cleanCompactErrorMessage(error));
+      }
+      requireCapturedBinding(true);
     }
     await pollUntilSettled(reply, args, clientCommandId, useBridgeCompact);
     if (node && reservedAuthority && reservedClientCommandId && typeof ui.acceptCompactStartReceipt === "function") {

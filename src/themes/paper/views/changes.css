@@ -1,0 +1,34 @@
+@layer lens-features {
+  .pp-view.pp-changes {
+    container: pp-changes / inline-size; padding-block-start: .75rem; color: var(--lens-text-secondary);
+    & > header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; & > h1 { --pp-c: var(--pp-1); flex: 1 1 18rem; display: flex; align-items: center; gap: .8125rem; } & > div { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; } }
+    & > nav { display: flex; flex-wrap: wrap; gap: .875rem; margin-block-start: 1.75rem;
+      & > button { flex: 1 1 11rem; display: grid; gap: .125rem; padding: .75rem 1rem .875rem; border-radius: 3px 12px 3px 3px; background: var(--pp-3); box-shadow: 0 0 0 1px var(--pp-edge), 0 4px 6px -3px var(--pp-near); color: var(--lens-text-primary); text-align: start; cursor: pointer; &:nth-child(2) { background: var(--pp-2); } &:last-child { background: var(--pp-1); } &:is(:hover, [aria-expanded="true"]) { box-shadow: 0 0 0 1.5px var(--lens-accent); } & > b { font-weight: 540; } & > small { font-size: var(--lens-text-note); } } }
+  }
+  .pp-routes {
+    margin-block-start: 1.25rem;
+    & > div:first-child, & article { display: grid; grid-template-columns: minmax(0, 1.5fr) repeat(var(--pp-stages), minmax(0, 1fr)); }
+    & > div:first-child { padding-block-end: .5rem; & > b { padding-inline-start: .875rem; color: var(--lens-text-muted); font-weight: 400; & > small { margin-inline-start: .375rem; font-size: var(--lens-text-note); } } }
+    & .lens-view-few-entries { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5625rem; padding: 1px 1px .5rem; }
+    & article {
+      position: relative; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 5px 9px -6px var(--pp-near); line-height: 1.35;
+      & > div { display: grid; align-content: start; gap: .3125rem; min-inline-size: 0; padding: .6875rem 1rem;
+        & > button { color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 540; text-align: start; overflow-wrap: anywhere; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; &::after { content: ""; position: absolute; inset: 0; } &:focus-visible { outline: none; } }
+        & > p { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; min-inline-size: 0; & > :not(.pp-maker) { position: relative; z-index: 1; } } }
+      & > span { display: grid; align-items: center; min-inline-size: 0; padding: .5rem .875rem; border-inline-start: 1px dashed var(--pp-line);
+        & > small { color: var(--lens-text-muted); font-size: var(--lens-text-note); overflow-wrap: anywhere; & > b { display: none; } &[data-asks] { color: var(--lens-warning); } }
+        /* The ink of a stamp. It is never quite straight. */
+        & > i { justify-self: center; padding: .125rem .75rem; border: 2px solid var(--lens-good); border-radius: 4px; color: var(--lens-good); font-style: normal; font-weight: 540; rotate: -7deg; &[data-turn="1"] { padding: .3125rem .9375rem; border-radius: 50% / 45%; rotate: 3deg; } &[data-turn="2"] { rotate: -2deg; } } }
+      &:hover { background: var(--lens-surface-selected); }
+      &:has(> div > button:focus-visible) { outline: 2px solid var(--lens-accent); outline-offset: 2px; }
+    }
+  }
+  .pp-maker { display: inline-flex; align-items: center; gap: .375rem; min-inline-size: 0; color: var(--lens-text-primary); font-size: var(--lens-text-sm); & > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & > .changes-face { flex: none; inline-size: 1.125rem; block-size: 1.125rem; } }
+  /* Too narrow for the fields: the slip says in words where it is, and keeps its stamps in a row. */
+  @container pp-changes (max-width: 760px) {
+    .pp-routes {
+      & > div:first-child { display: none; }
+      & article { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .5rem; padding-block-end: .75rem; & > div { flex: 1 0 100%; box-sizing: border-box; } & > span { padding: 0 0 0 1rem; border: 0; &:empty { display: none; } & > small > b { display: inline; margin-inline-end: .375rem; color: var(--lens-text-primary); font-weight: 540; } & > i:nth-child(n) { padding: 0 .5rem; border-width: 1.5px; font-size: var(--lens-text-note); } } }
+    }
+  }
+}

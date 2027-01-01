@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
   BookOpen,
@@ -28,10 +29,7 @@ import {
   PopoverTrigger,
 } from "@/ui/design/primitives";
 import { getExtensionSurface } from "@/stores/extensions";
-import {
-  CompanionTarget,
-  useRailCompanion,
-} from "@/ui/workbench/RailCompanion";
+import { useSurfaceLeftTabs, WholeScreenLeftTarget } from "@/ui/workbench/wholeScreen";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { StampedIcon } from "@/ui/design/icons/StampedIcon";
 import { PhoneFilesGrip } from "@/ui/workbench/layout/PhoneFilesGrip";
@@ -48,6 +46,7 @@ import {
   WorkspaceDock,
   type DockItem,
 } from "./WorkspaceDock";
+import { PhonePlaceRows, PhoneProjectRows, PhoneWorkspacePart, type PhoneWorkspacePlace } from "./PhoneWorkspace";
 import { Unfolds } from "@/ui/design/motion/Unfolds";
 import { FoldMotion } from "./FoldMotion";
 import { PluginBlock, pluginBlockId, type PluginBlockEntry } from "./PluginBlock";
@@ -99,6 +98,7 @@ function Section({
   onUnfold,
   count: ownCount,
   pending = false,
+  drawer = false,
   children,
 }: {
   id: string;
@@ -110,6 +110,8 @@ function Section({
   count?: number;
   /** Its number is not known yet. */
   pending?: boolean;
+  /** In the left drawer of the phone. */
+  drawer?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(true);
@@ -120,6 +122,12 @@ function Section({
     [],
   );
   const count = ownCount ?? reported;
+  if (drawer)
+    return (
+      <PhoneWorkspacePart title={title} count={count}>
+        <WorkspaceSectionContext.Provider value={reporter}>{children}</WorkspaceSectionContext.Provider>
+      </PhoneWorkspacePart>
+    );
   // The agents are drawn folded by their owner: faces, not an icon.
   const faces = folded && id === "agents";
   const bodyId = `lens-ws-section-${id}`;
@@ -313,6 +321,10 @@ function SectionEditor({
   );
 }
 
+/** On the phone the chats have a drawer of their own, tasks and projects a sign at the bottom. */
+const SEEN_ELSEWHERE: ReadonlySet<string> = new Set(["lens.nexus", "lens.projects", "lens.action-board"]);
+const AMONG_THE_CHATS: ReadonlySet<string> = new Set(["agents", "channels"]);
+
 type Props = {
   /** The desktop rail's own top; the phone drawer has its grip instead. */
   head?: {
@@ -325,7 +337,8 @@ type Props = {
   };
   /** Set while the rail is folded to one column: what its places open. */
   folded?: { places: FoldedPlace[]; pinned: FoldedPlace[] };
-  drawer?: { close(): void; search(): void; settings(): void };
+  /** The left drawer of the phone. It has no dock: every place it knows is a row in it. */
+  drawer?: { close(): void; chats(): void; search(): void; createProject(): void; places: readonly PhoneWorkspacePlace[] };
   layout: LayoutPort;
   /** `open`: the page that belongs to the tab, opened with it. */
   plugins: Map<string, { label: string; content: ReactNode; open?: () => void }>;
@@ -386,9 +399,9 @@ export function WorkspaceRail({
   const main = layout.state.regions.main;
   const current = main.activeSurfaceId;
   const surface = current ? layout.state.surfaces[current] : undefined;
-  const brought = useRailCompanion(current);
   // A page keeps its own lists where the rail has no half for the open window.
-  const companion = brought?.kind === "lists" ? undefined : brought;
+  const list = useSurfaceLeftTabs(current).find(({ id }) => id === "files" || id === "contents");
+  const companion = list && { kind: list.id as "files" | "contents" };
   const owner = surface?.extensionId;
   const view = surface?.extensionSurfaceId;
   const behavior =
@@ -456,7 +469,7 @@ export function WorkspaceRail({
   const selected =
     override?.context === context
       ? override.id
-      : follow && automatic
+      : drawer ? "workspace" : follow && automatic
         ? follow.id
         : manual;
   // Folded, the rail is always the Workspace.
@@ -471,9 +484,12 @@ export function WorkspaceRail({
     if (id !== companion?.kind) select(id);
     plugins.get(id)?.open?.();
   }
-  const startEdit = () => setDraft(dock.sections.map((section) => section.id));
+  const here = (section: DockItem) => !drawer || !AMONG_THE_CHATS.has(section.id);
+  const startEdit = () => setDraft(dock.sections.filter(here).map((section) => section.id));
   const saveEdit = () => {
-    if (draft) dock.saveSections(draft);
+    // What the drawer leaves to the chats keeps its place on a wide window.
+    const kept = drawer ? dock.sections.filter(({ id }) => AMONG_THE_CHATS.has(id)).map(({ id }) => id) : [];
+    if (draft) dock.saveSections([...kept, ...draft]);
     setDraft(null);
   };
   const cancelEdit = () => setDraft(null);
@@ -531,7 +547,7 @@ export function WorkspaceRail({
       </button>
     )
   );
-  const visibleSections = editing ? [] : dock.sections;
+  const visibleSections = editing ? [] : dock.sections.filter(here);
   // Opening a section from the folded rail brings it into view.
   const [reveal, setReveal] = useState<string | null>(null);
   useEffect(() => {
@@ -544,14 +560,18 @@ export function WorkspaceRail({
   return (
     <>
       {drawer && (
-        <PhoneFilesGrip title="More" onClose={drawer.close}>
-          <strong>{active.label}</strong>
-          <button aria-label="Search" onClick={drawer.search}>
-            <Search />
+        <PhoneFilesGrip title="Workspace" onClose={drawer.close}>
+          <button aria-label={active.id === "workspace" ? "Back to chats" : "Back to Workspace"}
+            onClick={active.id === "workspace" ? drawer.chats : () => choose("workspace")}>
+            <ArrowLeft />
           </button>
-          {editButton}
-          {/* The phone has no other header to reach destinations from. */}
-          <Launcher>{launcher}</Launcher>
+          <strong>{active.label}</strong>
+          <span className="lens-phone-signs lens-phone-part">
+            <button aria-label="Search" onClick={drawer.search}>
+              <Search />
+            </button>
+            {editButton}
+          </span>
         </PhoneFilesGrip>
       )}
       <aside
@@ -691,21 +711,30 @@ export function WorkspaceRail({
             editing ? (
               <SectionEditor
                 ids={draft ?? []}
-                available={dock.availableSections}
+                available={dock.availableSections.filter(here)}
                 onChange={setDraft}
                 onReset={() =>
                   setDraft(
                     dock.availableSections
-                      .filter((section) => !section.defaultHidden)
+                      .filter((section) => here(section) && !section.defaultHidden)
                       .map((section) => section.id),
                   )
                 }
               />
             ) : (
               <>
+              {drawer && <PhonePlaceRows places={[
+                ...drawer.places,
+                ...[...plugins].filter(([id]) => !SEEN_ELSEWHERE.has(id)).map(([id, plugin]) =>
+                  ({ name: id === "plugins" ? "Installed plugins" : plugin.label, Icon: Puzzle, open: () => choose(id) })),
+              ]} />}
               {visibleSections.map((section) => {
+                if (drawer && section.id === "projects" && projects)
+                  return <PhoneProjectRows key={section.id} Icon={section.Icon} create={drawer.createProject}
+                    projects={{ ...projects, open: (id) => { projects.open(id); finish(); } }} />;
                 const drawn = <Section
                   key={section.id}
+                  drawer={!!drawer}
                   id={section.id}
                   title={section.label}
                   Icon={section.Icon}
@@ -734,8 +763,8 @@ export function WorkspaceRail({
                 return folded && section.id === "projects" && projects?.folded
                   ? <Fragment key={section.id}>{projects.folded(drawn)}</Fragment> : drawn;
               })}
-              <RailGlide folded={!!folded} />
-              {!folded && dock.availableSections.length > 0 && (
+              {drawer ? footer : <RailGlide folded={!!folded} />}
+              {!drawer && !folded && dock.availableSections.length > 0 && (
                 <button className="lens-ws-add lens-ws-add-section" onClick={startEdit}>
                   <Plus aria-hidden />
                   Add section
@@ -744,13 +773,13 @@ export function WorkspaceRail({
               </>
             )
           ) : companion && current && active.id === companion.kind ? (
-            <CompanionTarget owner={current} kind={companion.kind} />
+            <WholeScreenLeftTarget owner={current} tabId={companion.kind} />
           ) : (
             plugins.get(active.id)?.content
           )}
         </div>
         <footer className="lens-ws-footer">
-          {!folded && footer}
+          {!folded && !drawer && footer}
           {folded ? (
             <FoldedDock
               tabs={dock.tabs}
@@ -761,12 +790,11 @@ export function WorkspaceRail({
                 head?.toggle();
               }}
             />
-          ) : <WorkspaceDock
+          ) : drawer ? null : <WorkspaceDock
             tabs={dock.tabs}
             activeId={active.id}
             onSelect={choose}
             onCustomize={dock.editTabs}
-            onSettings={drawer?.settings}
             preference={
               follow && (
                 <button

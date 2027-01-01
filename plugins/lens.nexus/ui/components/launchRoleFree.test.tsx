@@ -48,6 +48,7 @@ function makeUi(overrides: Partial<NexusSnapshot> = {}) {
   const openAgentSession = vi.fn();
   const refresh = vi.fn().mockResolvedValue(undefined);
   const ui = {
+    readHarnessAvailability: async () => null,
     store: {
       getSnapshot: () => snapshot,
       subscribe: () => () => {},
@@ -84,6 +85,23 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     const [verb, payload] = invoke.mock.calls[0]!;
     expect(verb).toBe("agent_launch");
     expect(payload).not.toHaveProperty("role");
+    expect(payload).toMatchObject({ headless: true });
+  });
+
+  it("launches headed with one press, even after switching through a headless-only program", async () => {
+    const { ui, invoke } = makeUi();
+    ui.readHarnessAvailability = vi.fn().mockResolvedValue({ harnesses: [
+      { kind: "claude", launchable: { headed: true, headless: true } },
+      { kind: "opencode", launchable: { headed: false, headless: true } },
+    ] });
+    render(<LaunchAgentForm ui={ui} onLaunched={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Headed" }));
+    fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "opencode" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Headed" })).toBeNull());
+    fireEvent.change(screen.getByLabelText("Harness"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+    expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({ kind: "claude" }));
+    expect(invoke.mock.calls[0]![1]).not.toHaveProperty("headless");
   });
 
   it("ProjectAgentLauncher omits Role on Edit and Review, omits role from agent_launch, and isolates failed joins", async () => {
@@ -111,6 +129,7 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
       remove: vi.fn(),
     };
     const ui = {
+      readHarnessAvailability: async () => null,
       store: {
         getSnapshot: () => currentSnapshot,
         subscribe: () => () => {},
@@ -157,6 +176,7 @@ describe("Nexus launch surfaces omit Role and project-role info", () => {
     const [verb, payload] = invoke.mock.calls[0]!;
     expect(verb).toBe("agent_launch");
     expect(payload).not.toHaveProperty("role");
+    expect(payload).toMatchObject({ headless: true });
     expect(payload).toMatchObject({ project: "Atlas", projectId: "proj_1" });
     expect(addThreadMember.mock.calls.map(([ch, who]) => [ch, who])).toEqual([
       ["egregore-lens", "Sender"],

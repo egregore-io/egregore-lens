@@ -251,7 +251,7 @@ export function humanAccountStatusLabel(raw: string | null | undefined, fallback
 }
 
 const AGENT_STATUS_LABELS: Record<string, string> = {
-  idle: "Idle",
+  idle: "Quiet",
   busy: "Working",
   working: "Working",
   running: "Working",

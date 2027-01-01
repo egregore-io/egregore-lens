@@ -1,4 +1,4 @@
-import { nexusAddress } from "@/lib/nexusIdentity";
+import { localAgentAlias, nexusAddress, sameNexus } from "@/lib/nexusIdentity";
 // The nexus data layer — PROJECTIONS over `ctx.backend.invoke`, never truth
 // (the gateway/daemon is authoritative). No polling: reads happen on surface
 // demand; live updates arrive via the observe stream (P1.5) and session
@@ -16,7 +16,7 @@ import type {
   NexusSubagent,
   NexusThread,
 } from "./model";
-import { memberIdentity } from "./model";
+import { isHumanMember, isRemoteMember, memberIdentity } from "./model";
 import { emitNexusPluginLog } from "./chatStreamLog";
 import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import { normalizeNexusSubagents } from "@/ui/features/subagents";
@@ -61,6 +61,9 @@ export type LocalNexusFailure = {
 };
 
 export type LocalOlderDaemon = {
+  managed?: boolean;
+  npmManaged?: boolean;
+  servicePath?: string | null;
   pid: number | null;
   detectedVersion: string | null;
   expectedVersion: string | null;
@@ -82,6 +85,8 @@ export type NexusSnapshot = {
   /** Presentation only. A supervisor event cannot authorize a Gateway read. */
   localOwnerNotice?: string | null;
   localStarting?: boolean;
+  /** Nexus did not come up in the time it had. What was sent meanwhile goes back to the person. */
+  localStartEnded?: boolean;
   /** True while the bundled daemon is starting on a fresh install for the first time. */
   localFirstStart?: boolean;
   /** Terminal supervisor failure (e.g. crash loop or version mismatch) surfaced immediately with details. */
@@ -180,6 +185,25 @@ export function isRosterCurrentForAuthority(snapshot: NexusSnapshot): boolean {
   return true;
 }
 
+/** Resolve one saved agent only. The bridge roster and its selected address
+ * are published together for this node, even after discovery disappears. */
+export function localAgentLink(
+  snapshot: NexusSnapshot,
+  saved: string,
+  target: { agentId: string; node?: unknown; sessionId?: unknown },
+): boolean {
+  const status = snapshot.status;
+  if (status?.recordingMode !== "bridge" || !status.nodeId?.trim() ||
+      !isRosterCurrentForAuthority(snapshot) || !status.gatewayUrl) return false;
+  const selected = status.gatewayUrl;
+  if (selected !== LOCAL_BRIDGE_AUTHORITY &&
+      (nexusAddress(saved) !== nexusAddress(selected) || status.localGatewayUrl)) return false;
+  return localAgentAlias(saved, LOCAL_BRIDGE_AUTHORITY, target, snapshot.members.map(member => ({
+    agentId: member.agentId ?? "", sessionId: member.sessionId,
+    local: member.kind === "agent" && !isHumanMember(member) && !isRemoteMember(member),
+  })));
+}
+
 /**
  * True when the snapshot's connected authority has a current threads list for
  * its `sourceEpoch` (with no threads read error). Separate from members so a
@@ -246,11 +270,13 @@ function sourceAuthorityKey(status: NexusStatus | null): string | null {
   ]);
 }
 
+/** Who is looking. On this computer it stays the same person while Nexus is away and nothing can be sent:
+ * the open chats keep their rows. What may be sent is decided by the status and its source epoch. */
 function viewerAuthorityKeyFromStatus(status: NexusStatus | null): string | null {
   if (status?.connected !== true || !status.gatewayUrl) return null;
   return viewerAuthorityKey(
     status.gatewayUrl,
-    status.writeAuthenticated === true,
+    status.writeAuthenticated === true || status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY,
     status.localOperatorName,
     status.localOperatorProject,
   );
@@ -263,6 +289,16 @@ function hasPhoneViewer(status: NexusStatus): boolean {
 
 export function viewerAuthorityKey(gateway: string, authenticated: boolean, name?: string | null, project?: string | null): string {
   return JSON.stringify([gateway, authenticated, name ?? null, project ?? null]);
+}
+
+/** Whether a draft written by `held` still belongs to whoever is here now. A Nexus that is away for a moment
+ * names nobody, and nobody is not another person: only another proved one ends it. */
+export function keepsDraftOfViewer(held: string | null | undefined, now: string | null | undefined, localGateway?: string | null): boolean {
+  if (!held || !now || held === now) return true;
+  const [heldGateway, , heldName, heldProject] = JSON.parse(held) as [string, boolean, string | null, string | null];
+  const [gateway, , name, project] = JSON.parse(now) as [string, boolean, string | null, string | null];
+  if (!sameNexus(heldGateway, gateway, localGateway)) return false;
+  return (name === null || name === heldName) && (project === null || project === heldProject);
 }
 
 type DeletedAgentTombstone = {
@@ -721,6 +757,7 @@ export class NexusStore {
       prev.gatewayOffline !== next.gatewayOffline ||
       prev.localOwnerNotice !== next.localOwnerNotice ||
       prev.localStarting !== next.localStarting ||
+      prev.localStartEnded !== next.localStartEnded ||
       prev.localFirstStart !== next.localFirstStart ||
       prev.localFailure !== next.localFailure ||
       prev.localOlderDaemon !== next.localOlderDaemon ||
@@ -1089,6 +1126,14 @@ export class NexusStore {
   private lastKnownLocalGatewayUrl: string | null = null;
   private discoveredGateway: string | null = null;
   private discoveredGatewayNodeId: string | null = null;
+  private bridgeSourceGeneration: string | null = null;
+  private bridgeGenerationRetryEpoch: number | null = null;
+  private statusInFlightCount = 0;
+
+  /** True while a live status read is currently in flight. */
+  get statusInFlight(): boolean {
+    return this.statusInFlightCount > 0;
+  }
   private lastKnownLocalNodeId: string | null = null;
   private lastGatewayProbeConnected: boolean | null = null;
   private bridgeAgentsSource: {
@@ -1179,6 +1224,12 @@ export class NexusStore {
   /** True once `nexus.status` has completed at least one probe (or offline transition). */
   hasProbedGatewayStatus(): boolean {
     return this.lastGatewayProbeConnected !== null;
+  }
+
+  /** The remembered or proven local Gateway address for a node, if one is known. */
+  knownLocalAddressForNode(nodeId?: string | null): string | null {
+    const node = (nodeId ?? this.snapshot.status?.nodeId ?? "").trim();
+    return node ? this.knownGatewayUrlForNode(node) : null;
   }
 
   private knownGatewayUrlForNode(bridgeNodeId: string): string | null {
@@ -1366,12 +1417,21 @@ export class NexusStore {
     const bridgeTerminalReady = this.bridgeAgentsSource?.isTerminalReady?.() === true;
     const bridgeAgentOpsReady = this.bridgeAgentsSource?.isAgentOpsReady?.() === true;
     const nextStatus: NexusStatus =
-      currentStatus?.connected === true && currentStatus.nodeId?.trim() === bridgeNodeId
+      // A Gateway grant and source generation cannot authorize the local bridge.
+      currentStatus?.connected === true &&
+      currentStatus.recordingMode !== "gateway" &&
+      currentStatus.nodeId?.trim() === bridgeNodeId
         ? {
             ...currentStatus,
+            recordingMode: "bridge",
             nodeId: bridgeNodeId,
             gatewayUrl: resolvedGatewayUrl,
             localGatewayUrl: this.discoveredGateway,
+            ...(this.bridgeSourceGeneration
+              ? { sourceGeneration: this.bridgeSourceGeneration }
+              : currentStatus.sourceGeneration
+                ? { sourceGeneration: currentStatus.sourceGeneration }
+                : {}),
             localOperatorName,
             localOperatorProject,
             ...(currentStatus.writeAuthenticated === true || bridgeSendReady
@@ -1399,9 +1459,10 @@ export class NexusStore {
             configured: true,
             connected: true,
             nodeId: bridgeNodeId,
-            recordingMode: currentStatus?.recordingMode ?? "bridge",
+            recordingMode: "bridge",
             gatewayUrl: resolvedGatewayUrl,
             localGatewayUrl: this.discoveredGateway,
+            ...(this.bridgeSourceGeneration ? { sourceGeneration: this.bridgeSourceGeneration } : {}),
             localOperatorName,
             localOperatorProject,
             ...(bridgeSendReady ? { writeAuthenticated: true } : {}),
@@ -1606,6 +1667,7 @@ export class NexusStore {
       this.lastGatewayProbeConnected = false;
       this.discoveredGateway = null;
       this.discoveredGatewayNodeId = null;
+      this.bridgeSourceGeneration = null;
       this.clearPendingConversationFlush();
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
@@ -2121,7 +2183,7 @@ export class NexusStore {
     let startupCutoff: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
       startupExpired = true;
       if (this.snapshot.localStarting || this.snapshot.localFirstStart) {
-        this.commit({ localStarting: false, localFirstStart: false });
+        this.commit({ localStarting: false, localFirstStart: false, localStartEnded: true });
       }
     }, STARTUP_GRACE_MS);
     const armStartupCutoff = (ms: number) => {
@@ -2129,13 +2191,15 @@ export class NexusStore {
       startupCutoff = setTimeout(() => {
         startupExpired = true;
         if (this.snapshot.localStarting || this.snapshot.localFirstStart) {
-          this.commit({ localStarting: false, localFirstStart: false });
+          this.commit({ localStarting: false, localFirstStart: false, localStartEnded: true });
         }
       }, Math.max(0, ms));
     };
+    const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline;
     const update = (starting: boolean, firstStart = false) => {
       if (starting && startupExpired) return;
       const nextFirst = starting && firstStart;
+      if (this.snapshot.localStartEnded && (starting || connected())) this.commit({ localStartEnded: false });
       if (!!this.snapshot.localStarting !== starting || !!this.snapshot.localFirstStart !== nextFirst) {
         this.commit({ localStarting: starting, localFirstStart: nextFirst });
       }
@@ -2172,6 +2236,9 @@ export class NexusStore {
 
       if (status.state === "older_daemon") {
         const nextOlder: LocalOlderDaemon = {
+          npmManaged: status.olderDaemon?.npmManaged,
+          servicePath: status.olderDaemon?.servicePath,
+          managed: status.olderDaemon?.reason === "external_service",
           pid: status.olderDaemon?.pid ?? status.pid ?? null,
           detectedVersion: status.olderDaemon?.detectedVersion ?? null,
           expectedVersion: status.olderDaemon?.expectedVersion ?? status.expectedNexusVersion ?? null,
@@ -2262,7 +2329,7 @@ export class NexusStore {
       const firstStart = Boolean(status.firstStart);
       if (!starting && !startupExpired) startupExpired = false;
       if (!supervised || status.state !== "healthy") update(starting, firstStart);
-      const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline;
+      else if (this.snapshot.localStartEnded) this.commit({ localStartEnded: false });
       const nextBootId =
         typeof status.daemonBootId === "string" && status.daemonBootId.trim()
           ? status.daemonBootId.trim()
@@ -2696,6 +2763,7 @@ export class NexusStore {
     if (this.snapshot.status === null) this.commit({ loading: true });
     const requestEpoch = this.snapshot.sourceEpoch;
     let status: NexusStatus;
+    this.statusInFlightCount += 1;
     try {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
@@ -2703,6 +2771,7 @@ export class NexusStore {
       this.lastGatewayProbeConnected = false;
       this.discoveredGateway = null;
       this.discoveredGatewayNodeId = null;
+      this.bridgeSourceGeneration = null;
       this.retireStaleDiscovery();
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
@@ -2721,6 +2790,8 @@ export class NexusStore {
         },
       });
       return;
+    } finally {
+      this.statusInFlightCount = Math.max(0, this.statusInFlightCount - 1);
     }
     if (this.disposed) return;
     // The first socket roster can win the race with discovery. In that case
@@ -2729,7 +2800,21 @@ export class NexusStore {
     if (requestEpoch !== this.snapshot.sourceEpoch &&
         !(bridge && this.snapshot.status?.recordingMode === "bridge" &&
           (this.snapshot.status.gatewayUrl === LOCAL_BRIDGE_AUTHORITY ||
-            isLocalHttpGatewayUrl(this.snapshot.status.gatewayUrl)))) return;
+            isLocalHttpGatewayUrl(this.snapshot.status.gatewayUrl)))) {
+      const currentEpoch = this.snapshot.sourceEpoch ?? 0;
+      if (
+        this.snapshot.status?.recordingMode === "bridge" &&
+        this.snapshot.status.connected === true &&
+        !this.snapshot.status.sourceGeneration?.trim() &&
+        !this.bridgeSourceGeneration &&
+        this.bridgeGenerationRetryEpoch !== currentEpoch
+      ) {
+        this.bridgeGenerationRetryEpoch = currentEpoch;
+        // Re-read status under bridge mode when a pre-bridge read resolves after the roster.
+        void this.refresh();
+      }
+      return;
+    }
     const discovered = bridge && isLocalHttpGatewayUrl(status.localGatewayUrl)
       ? normalizeGatewayUrl(status.localGatewayUrl!) : null;
     const discoveredNodeId = discovered
@@ -2737,6 +2822,12 @@ export class NexusStore {
       : null;
     this.discoveredGateway = discovered;
     this.discoveredGatewayNodeId = discoveredNodeId;
+    const nextBridgeGen =
+      bridge && status.connected === true && status.sourceGeneration?.trim()
+        ? status.sourceGeneration.trim()
+        : null;
+    this.bridgeSourceGeneration = nextBridgeGen;
+    if (nextBridgeGen) this.bridgeGenerationRetryEpoch = null;
     this.retireStaleDiscovery();
     const nextProbeConnected = Boolean(
       status.connected && (!bridge || discovered !== null),
@@ -2772,6 +2863,17 @@ export class NexusStore {
       return;
     }
     if (status.recordingMode === "bridge") {
+      if (
+        nextBridgeGen &&
+        this.snapshot.status?.recordingMode === "bridge" &&
+        this.snapshot.status.connected === true &&
+        !this.snapshot.status.sourceGeneration?.trim()
+      ) {
+        // Publish the bridge sourceGeneration immediately even if roster refresh skips or lags.
+        this.commitChanged({
+          status: { ...this.snapshot.status, sourceGeneration: nextBridgeGen },
+        });
+      }
       if (this.bridgeAgentsSource?.isActive()) {
         await this.bridgeAgentsSource.refresh();
       }

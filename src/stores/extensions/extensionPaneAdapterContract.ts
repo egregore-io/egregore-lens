@@ -40,6 +40,7 @@ export const EXTENSION_PANE_ADAPTER_FIELD_POLICY = {
   description: { destination: "launcher-only", required: true },
   HeaderControls: { destination: "pane-contribution", required: false },
   headerInPage: { destination: "pane-contribution", required: false },
+  TabSign: { destination: "pane-contribution", required: false },
   HeaderRightControls: { destination: "pane-contribution", required: false },
   // C36: the descriptor declaration and factory feed the synthesized
   // HeaderControls title seat (docs/contracts/surface-header-descriptor.md).

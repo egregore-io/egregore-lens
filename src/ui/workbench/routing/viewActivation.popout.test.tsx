@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Opening or restoring a pop-out window while the main window holds a takeover
-// view (such as Settings) must never read or delete the main window's saved
+// view (such as Coding Mode) must never read or delete the main window's saved
 // restore snapshot.
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,7 +77,7 @@ afterEach(() => {
 });
 
 describe("per-window takeover restore snapshot isolation", () => {
-  it("mounting a pop-out while main holds Settings preserves main's restore snapshot and workspace", () => {
+  it("mounting a pop-out while main holds Coding Mode preserves main's restore snapshot and workspace", () => {
     const main = mountWindow("main", "/");
     act(() => {
       main.port().replaceRegionSurface("main", {
@@ -89,18 +89,18 @@ describe("per-window takeover restore snapshot isolation", () => {
     });
     expect(mainSurfaceTitle(main.port())).toBe(WORKSPACE_TITLE);
 
-    // Main opens Settings takeover -> writes its displaced workspace snapshot.
-    act(() => requestWorkbenchViewActivation("settings"));
+    // Main opens Coding Mode takeover -> writes its displaced workspace snapshot.
+    act(() => requestWorkbenchViewActivation("coding"));
     expect(mainSurfaceTitle(main.port())).not.toBe(WORKSPACE_TITLE);
     const savedBeforePopout = window.localStorage.getItem(MAIN_RESTORE_KEY);
     expect(savedBeforePopout).toBeTruthy();
 
-    // Flush main's Settings layout to storage before simulating a pop-out boot.
+    // Flush main's Coding Mode layout to storage before simulating a pop-out boot.
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
     // Simulate a separate pop-out OS window booting with its own clean layout while
-    // main still shows Settings (sharing localStorage on the same origin).
+    // main still shows Coding Mode (sharing localStorage on the same origin).
     main.unmount();
     resetViewRestoreSnapshotsForTests();
     const popout = mountWindow(POPOUT_ID, `/?lensWindow=${POPOUT_ID}`);
@@ -111,18 +111,18 @@ describe("per-window takeover restore snapshot isolation", () => {
     // Forgetting the pop-out removes only its own scoped key, leaving main untouched.
     window.localStorage.setItem(
       windowViewRestoreStorageKey(POPOUT_ID),
-      JSON.stringify({ viewId: "settings", layout: "{}", leftPaneContributions: [] }),
+      JSON.stringify({ viewId: "coding", layout: "{}", leftPaneContributions: [] }),
     );
     forgetWindowLayout(POPOUT_ID);
     expect(window.localStorage.getItem(windowViewRestoreStorageKey(POPOUT_ID))).toBeNull();
     expect(window.localStorage.getItem(MAIN_RESTORE_KEY)).toBe(savedBeforePopout);
     popout.unmount();
 
-    // Main exits Settings -> must restore its original workspace, not a blank chat.
+    // Main exits Coding Mode -> must restore its original workspace, not a blank chat.
     resetViewRestoreSnapshotsForTests();
     const mainReloaded = mountWindow("main", "/");
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
-    act(() => requestWorkbenchViewDeactivation("settings"));
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
+    act(() => requestWorkbenchViewDeactivation("coding"));
     expect(mainSurfaceTitle(mainReloaded.port())).toBe(WORKSPACE_TITLE);
     expect(window.localStorage.getItem(MAIN_RESTORE_KEY)).toBeNull();
   });
@@ -130,13 +130,13 @@ describe("per-window takeover restore snapshot isolation", () => {
   it("pop-out window does not report main's takeover view as active on itself", () => {
     window.localStorage.setItem(
       MAIN_RESTORE_KEY,
-      JSON.stringify({ viewId: "settings", layout: "{}", leftPaneContributions: [] }),
+      JSON.stringify({ viewId: "coding", layout: "{}", leftPaneContributions: [] }),
     );
     window.history.replaceState({}, "", `/?lensWindow=${POPOUT_ID}`);
     expect(activeWorkbenchViewIdFromSnapshot()).toBeNull();
 
     window.history.replaceState({}, "", "/");
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
   });
 
   it("caches a verified boot snapshot in session memory when storage reads fail later", () => {
@@ -149,20 +149,20 @@ describe("per-window takeover restore snapshot isolation", () => {
         navProvenance: markNavDriven("reconcile"),
       });
     });
-    act(() => requestWorkbenchViewActivation("settings"));
+    act(() => requestWorkbenchViewActivation("coding"));
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
     main.unmount();
 
-    // Fresh reload of main while Settings is still active in the persisted layout.
+    // Fresh reload of main while Coding Mode is still active in the persisted layout.
     resetViewRestoreSnapshotsForTests();
     const reloaded = mountWindow("main", "/");
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Access is denied.", "SecurityError");
     });
-    expect(activeWorkbenchViewIdFromSnapshot()).toBe("settings");
-    act(() => requestWorkbenchViewDeactivation("settings"));
+    expect(activeWorkbenchViewIdFromSnapshot()).toBe("coding");
+    act(() => requestWorkbenchViewDeactivation("coding"));
     expect(mainSurfaceTitle(reloaded.port())).toBe(WORKSPACE_TITLE);
   });
 });

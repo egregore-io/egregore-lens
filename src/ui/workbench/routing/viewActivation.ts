@@ -405,6 +405,11 @@ export function useWorkbenchViewActivationEvents(): void {
     const view = getWorkbenchView(snapshot.viewId);
     if (!view) {
       writeRestoreSnapshot(null, windowId);
+      // Settings was such a view before it became a tab: the tabs it had put aside come back.
+      const aside = snapshot.viewId === "settings" ? deserializeLayout(snapshot.layout) : null;
+      if (aside && Object.values(layout.state.surfaces).some((surface) => surface.kind === "settings" && surface.regionClaim === "exclusive")) {
+        layout.restoreLayout(aside);
+      }
       return;
     }
     // Trust, but verify: the marker can outlive the takeover (a crash, an

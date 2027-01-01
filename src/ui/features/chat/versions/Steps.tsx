@@ -8,6 +8,7 @@ import { Swaps } from "@/ui/design/motion/Swaps";
 import { formatDuration } from "@/ui/design/utils/duration";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { NexusEnvelopeView, nexusEnvelopeOf, ToolImageThumbnail, toolImagePath } from "../rows/ToolCallRow";
+import { DisclosureBody } from "../rows/tool-call/DisclosureBody";
 import { toolOpenAction } from "../rows/tool-call/openActions";
 import { RawView } from "../rows/tool-call/RawView";
 import { parseShellRun } from "../rows/tool-call/ShellTerminal";
@@ -32,8 +33,8 @@ function Outcome({ chip, text }: { chip: ToolCallChip; text: StepText }) {
   if (chip.status === "error") return <span className="lens-chat-step-end" data-failed="">failed{time ? ` after ${time}` : ""}</span>;
   if (chip.status === "stopped") return <span className="lens-chat-step-end">stopped{time ? ` after ${time}` : ""}</span>;
   if (chip.status === "unknown") return <span className="lens-chat-step-end">Result unavailable</span>;
-  return <span className="lens-chat-step-end"><Swaps name={chip.status} way="fades" at="end" ticks={() => chip.status === "done"}>
-    {chip.status === "running" ? <span data-runs="">running</span> : <span>{text.lines ? <Lines lines={text.lines} /> : text.got || time}</span>}
+  return <span className="lens-chat-step-end"><Swaps name={chip.status} way="fades" at="end">
+    {chip.status === "running" ? <span>running</span> : <span>{text.lines ? <Lines lines={text.lines} /> : text.got || time}</span>}
   </Swaps></span>;
 }
 
@@ -48,13 +49,14 @@ function Where({ text, opens }: { text: StepText; opens: boolean }) {
   return <code className="lens-chat-step-where" title={text.where}>{words}</code>;
 }
 
-function StepLine({ chip, opens }: { chip: ToolCallChip; opens: boolean }) {
+/** `tagged`: with the kind of tool in a word at the end. Only Detailed says it; in Sleek the picture in front is enough. */
+function StepLine({ chip, opens, tagged }: { chip: ToolCallChip; opens: boolean; tagged?: boolean }) {
   const text = stepText(chip);
   return <>
     <b>{text.verb}</b>
     {text.where ? <Where text={text} opens={opens} /> : null}
     <Outcome chip={chip} text={text} />
-    {text.kind === "other" ? null : <span className="lens-chat-step-tag">{text.kind}</span>}
+    {tagged && text.kind !== "other" ? <span className="lens-chat-step-tag">{text.kind}</span> : null}
   </>;
 }
 
@@ -91,8 +93,9 @@ export function StepNote({ rowId, children }: { rowId?: string; children: ReactN
 }
 
 /** A step that opens to what it was asked and what came back. */
-export const OpenStep = memo(function OpenStep({ chip, open, raw, onOpenChange, onRawChange }: {
+export const OpenStep = memo(function OpenStep({ chip, tagged, open, raw, onOpenChange, onRawChange }: {
   chip: ToolCallChip;
+  tagged: boolean;
   open: boolean;
   raw: boolean;
   onOpenChange(id: string, open: boolean): void;
@@ -104,10 +107,10 @@ export const OpenStep = memo(function OpenStep({ chip, open, raw, onOpenChange, 
     <li className="lens-chat-step" data-kind={stepText(chip).kind} data-status={chip.status}>
       <StepIcon chip={chip} />
       <button type="button" className="lens-chat-step-row" aria-expanded={open} onClick={() => onOpenChange(chip.id, !open)}>
-        <StepLine chip={chip} opens={false} />
+        <StepLine chip={chip} opens={false} tagged={tagged} />
       </button>
       {image ? <ToolImageThumbnail path={image} /> : null}
-      {open ? <StepOutput chip={chip} raw={raw} onRawChange={(next) => onRawChange(chip.id, next)} /> : null}
+      <DisclosureBody open={open}><StepOutput chip={chip} raw={raw} onRawChange={(next) => onRawChange(chip.id, next)} /></DisclosureBody>
     </li>
   );
 });

@@ -1,0 +1,1594 @@
+{
+ "pages": [
+  {
+   "id": "identities",
+   "documentation": "identities",
+   "name": "What it does",
+   "title": "Identities",
+   "lead": "A plugin that gives an agent an identity that lasts. The session, the name and the computer can change. The identity stays.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "identitieskeep"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "An example: ",
+        {
+         "code": "builder"
+        },
+        " has worked for three weeks. Every restart gives it a new session, last week you renamed it, and tomorrow it shall work on your laptop. A message from the first day should still lead to the same agent. For that something must stay the same, and this is a number that is given once and never used again. People see the name."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The plugin does not decide what an agent may do. It keeps the rank you have signed. The daemon compares the rank with its table of rights, as described in ",
+        {
+         "page": "identity",
+         "text": "Identity and access"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "what",
+     "title": "What is on the card",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Entry",
+        "What it is for"
+       ],
+       "rows": [
+        [
+         "Number",
+         "Never changes. All else hangs on it"
+        ],
+        [
+         "Name",
+         "For people. You can change it"
+        ],
+        [
+         "State",
+         [
+          {
+           "code": "active"
+          },
+          ", ",
+          {
+           "code": "moving"
+          },
+          ", ",
+          {
+           "code": "moved"
+          },
+          " or ",
+          {
+           "code": "archived"
+          }
+         ]
+        ],
+        [
+         "Rank",
+         [
+          {
+           "code": "privileged"
+          },
+          ", ",
+          {
+           "code": "agent"
+          },
+          " or ",
+          {
+           "code": "restricted"
+          },
+          ", with your signature"
+         ]
+        ],
+        [
+         "Key",
+         "Its public half. The private half lies in the keyring"
+        ],
+        [
+         "Conversation",
+         "The file that belongs to this identity"
+        ],
+        [
+         "Accounts",
+         "Which sign-in it uses for which agent program. Only a reference, never a sign-in"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "off",
+     "title": "Without the plugin",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus works. Agents have a session and a name, can write to each other and are started and stopped as always. What is missing: an identity that can move or be copied, a rank with your signature, the inbox that agents can search, and the command that gives an agent an account."
+      }
+     ]
+    },
+    {
+     "id": "install",
+     "title": "Install it and switch it off",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "It comes with Nexus and is switched on. You can look and switch:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins status identities\nnexus plugins disable identities\nnexus plugins enable identities"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Switching it off deletes nothing. You need not enter your agents by hand: when a session starts, the plugin writes the agent down. Its card is made the first time you use ",
+        {
+         "code": "nexus identities list"
+        },
+        " or another command for it."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "What the plugin declares",
+         [
+          {
+           "code": "nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "The card",
+         [
+          {
+           "code": "src/carrier.rs"
+          }
+         ]
+        ],
+        [
+         "Table of rights",
+         [
+          {
+           "file": "core/crates/nexus-identity/src/permissions.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identitiesuse",
+   "documentation": "identities",
+   "name": "Use it",
+   "title": "Use it",
+   "lead": "Look at your agents, change a rank, make a copy, put one away. These commands are for you; an agent may only look.",
+   "parts": [
+    {
+     "id": "see",
+     "title": "Look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities list            # the active ones; --all shows every one\nnexus identities show builder    # card, rights, last sessions, moves"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Every command takes ",
+        {
+         "code": "--json"
+        },
+        ", for scripts."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "rank",
+     "title": "Name and rank",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities rename builder api-builder\nnexus identities tier api-builder restricted"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Rank",
+        "What it means"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "agent"
+          }
+         ],
+         "The normal one. It writes, reads its messages, uses tools"
+        ],
+        [
+         [
+          {
+           "code": "restricted"
+          }
+         ],
+         "The Gateway lets it only read: agents, messages and search"
+        ],
+        [
+         [
+          {
+           "code": "privileged"
+          }
+         ],
+         "It may also start, stop and set up other agents. Stopping Nexus and connecting computers stay with you"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "A new rank counts from the next request on, also for an agent that is running."
+      }
+     ]
+    },
+    {
+     "id": "fork",
+     "title": "Make a copy",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities fork builder --name builder-two"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The copy gets a number and a key of its own and goes on from the present end of the conversation. From there each has its own. The copy never has a higher rank than ",
+        {
+         "code": "agent"
+        },
+        ", and it has no account, so that it does not use up yours without a decision."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "inbox",
+     "title": "Look into an inbox",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Messages to an agent also lie in an inbox that can be searched:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities inbox search \"database\"\nnexus identities inbox list --state undelivered"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "You see all inboxes. Agents have the same as tools, each only for its own inbox: ",
+        {
+         "code": "inbox__list"
+        },
+        ", ",
+        {
+         "code": "inbox__search"
+        },
+        ", ",
+        {
+         "code": "inbox__read"
+        },
+        " and ",
+        {
+         "code": "inbox__mark_handled"
+        },
+        ". Which other tools an agent may use is decided on the page ",
+        {
+         "page": "hubmay",
+         "text": "Who may use what"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "key",
+     "title": "Change its key",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities rotate-key builder"
+      },
+      {
+       "kind": "text",
+       "words": "Do this if somebody could have read the private key. The old one is refused from the next request on. Number, name and conversation stay."
+      }
+     ]
+    },
+    {
+     "id": "away",
+     "title": "Put one away",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities archive builder"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "An identity is never deleted, so that old messages still have a sender. An archived one gets no more messages, and waiting ones are marked as not deliverable. ",
+        {
+         "code": "nexus identities unarchive builder"
+        },
+        " takes it out again and starts it. If you want to go on with its conversation in another agent, make a copy of it with ",
+        {
+         "code": "fork"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "All commands",
+         [
+          {
+           "code": "src/main.rs"
+          }
+         ]
+        ],
+        [
+         "What each command does",
+         [
+          {
+           "code": "src/service.rs"
+          }
+         ]
+        ],
+        [
+         "The inbox",
+         [
+          {
+           "code": "src/inbox_db.rs"
+          }
+         ]
+        ],
+        [
+         "Giving an agent an account",
+         [
+          {
+           "page": "accountsuse",
+           "text": "Accounts: Use it"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identitiesmove",
+   "documentation": "identities",
+   "name": "Move to another computer",
+   "title": "Move to another computer",
+   "lead": "The agent is active in one place at any time. That is the one rule, and the steps follow from it.",
+   "parts": [
+    {
+     "id": "before",
+     "title": "Before the first move",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "The other computer must know your key, or it cannot tell your agents from forged ones. Copy the file ",
+        {
+         "code": "identities/operator.pub"
+        },
+        " from your Nexus home and name it there. It is the public half and no secret:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities pin-operator ./operator.pub"
+      },
+      {
+       "kind": "text",
+       "words": "If you have already used identities there, that computer has a key of its own. The command puts the new public half in its place, and from then on you set ranks only on the first computer."
+      }
+     ]
+    },
+    {
+     "id": "one",
+     "title": "In one step",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities move builder --to office"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "office"
+        },
+        " is a computer you can reach with ",
+        {
+         "code": "ssh"
+        },
+        ". You choose a password of at least 8 characters for this one move. This is what happens:"
+       ]
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "builder stops here",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "If Nexus cannot end the session, the move does not begin."
+          }
+         ]
+        },
+        {
+         "title": "The bundle is made",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Card, conversation, and the private key, encrypted with your password. The whole is signed."
+          }
+         ]
+        },
+        {
+         "title": "The other side opens it",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "It checks the signature, each file, and whether an agent with this number or name is there already."
+          }
+         ]
+        },
+        {
+         "title": "builder is let go here",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": [
+            "Key and conversation are deleted on this computer. The card stays, with the state ",
+            {
+             "code": "moved"
+            },
+            "."
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "If the way there or a check fails, ",
+        {
+         "code": "builder"
+        },
+        " is active here again by itself."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "hand",
+     "title": "By hand",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Without ",
+        {
+         "code": "ssh"
+        },
+        ", carry the bundle yourself:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities move builder --out builder.zip   # here\nnexus identities move builder.zip                 # there\nnexus identities move builder --finalize          # here, when it has arrived"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Between the first and the last line the agent is ",
+        {
+         "code": "moving"
+        },
+        " and works nowhere. If the bundle is lost, ",
+        {
+         "code": "nexus identities move builder --cancel"
+        },
+        " brings it back. Never cancel after the other side has said yes, or the agent exists twice."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "what",
+     "title": "What goes along, and what stays",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Goes along",
+        "Stays"
+       ],
+       "rows": [
+        [
+         "Number, name, rank",
+         "The recordings that the PACT recorder has written for the agent"
+        ],
+        [
+         "The private key, encrypted",
+         "Sign-ins. Sign in on the other computer once"
+        ],
+        [
+         "The conversation file of the identity",
+         "Your own private key"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The conversation file of an identity is a file of its own, separate from the running recording. ",
+        {
+         "code": "seed"
+        },
+        " makes an identity from a recording and copies the conversation into it. That is for agents that have no identity yet:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities seed --recordings-dir ~/.nexus/recordings/hooks --only builder --dry-run"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Without ",
+        {
+         "code": "--dry-run"
+        },
+        " it does what it has shown."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Steps of a move",
+         [
+          {
+           "code": "src/service.rs"
+          }
+         ]
+        ],
+        [
+         "Making and checking the bundle",
+         [
+          {
+           "code": "src/migration.rs"
+          }
+         ]
+        ],
+        [
+         "Encrypting the key",
+         [
+          {
+           "code": "src/crypto.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identitiesinside",
+   "documentation": "identities",
+   "name": "How it works inside",
+   "title": "How it works inside",
+   "lead": "A card with signatures, a few tables for quick questions, and an inbox. The daemon asks, and checks for itself what matters.",
+   "parts": [
+    {
+     "id": "sign",
+     "title": "Two kinds of signatures",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "You have a key, and each identity has one. Yours says: this rank and this key belong to this number. That of the identity signs its bundle when it moves."
+      },
+      {
+       "kind": "text",
+       "words": "So it does not help to change the card in an editor. The daemon knows the public half of your key and checks the signature under each rank it is told. A rank also has a version that only goes up. An old card with a higher rank from last month is refused."
+      }
+     ]
+    },
+    {
+     "id": "points",
+     "title": "Where Nexus asks it",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Point",
+        "Question or news",
+        "Time limit",
+        "If there is no answer"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "session.resolve"
+          }
+         ],
+         "Who is this: a number, a name or a session?",
+         "200 milliseconds",
+         "Nexus goes on"
+        ],
+        [
+         [
+          {
+           "code": "auth.claims"
+          }
+         ],
+         "Which rank and which rules has it?",
+         "150 milliseconds",
+         "The question ends with an error"
+        ],
+        [
+         [
+          {
+           "code": "session.context"
+          }
+         ],
+         "Which line belongs at the start of a session?",
+         "500 milliseconds",
+         "Nexus goes on"
+        ],
+        [
+         [
+          {
+           "code": "lifecycle.transition"
+          }
+         ],
+         "An agent has started or stopped",
+         "250 milliseconds",
+         "Nexus goes on"
+        ],
+        [
+         [
+          {
+           "code": "mcp.tools"
+          }
+         ],
+         "The tools of the inbox",
+         "2 seconds",
+         "The tool reports a fault"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "A new rank goes the other way. The plugin tells the daemon at once, over the private socket of Nexus, and the daemon changes the running session."
+      }
+     ]
+    },
+    {
+     "id": "inbox",
+     "title": "How a message waits",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "When a direct message is accepted, the daemon writes it down itself and hands the inbox a copy. If the plugin is not there or slow, the message goes its normal way and is not lost."
+      },
+      {
+       "kind": "text",
+       "words": [
+        "When the agent starts again, the daemon takes up to 50 waiting messages from the inbox and puts them into its queue. A message that has been delivered in the meantime is left out. How messages are delivered is told on the page ",
+        {
+         "page": "life",
+         "text": "Messages"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "keeps",
+     "title": "What it writes down",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Where",
+        "What"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "identities/agents/"
+          }
+         ],
+         [
+          "One folder for each identity, with ",
+          {
+           "code": "identity.json"
+          },
+          " and its conversation"
+         ]
+        ],
+        [
+         [
+          {
+           "code": "identities/operator.pub"
+          }
+         ],
+         "The public half of your key"
+        ],
+        [
+         [
+          {
+           "code": "identities_*"
+          },
+          " in ",
+          {
+           "code": "nexus.db"
+          }
+         ],
+         "Agents, sessions, rules, moves. Copies for quick questions"
+        ],
+        [
+         [
+          {
+           "code": "inbox.db"
+          }
+         ],
+         "The inbox"
+        ],
+        [
+         "Keyring of the system",
+         [
+          "The private keys. Without a keyring: ",
+          {
+           "code": "identities/vault/"
+          },
+          ", encrypted with AES-256-GCM"
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Other plugins can read the list of agents as ",
+        {
+         "code": "identities_directory_v1"
+        },
+        ": number, name, rank, state, present session. Keys are not in it."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "never",
+     "title": "What it never does",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "Give a number a second time.",
+        "Delete an identity.",
+        "Set a rank without your key.",
+        "Let an agent look into the inbox of another.",
+        [
+         "Write a password on the command line. It is asked for, or read from an open file with ",
+         {
+          "code": "--passphrase-fd"
+         },
+         "."
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Answers to Nexus",
+         [
+          {
+           "code": "src/plugin_worker.rs"
+          }
+         ]
+        ],
+        [
+         "Signatures",
+         [
+          {
+           "code": "src/crypto.rs"
+          }
+         ]
+        ],
+        [
+         "Keyring and encrypted file",
+         [
+          {
+           "code": "src/vault.rs"
+          }
+         ]
+        ],
+        [
+         "The daemon checks a rank",
+         [
+          {
+           "code": "core/crates/nexus-store/src/repos/session_bindings.rs"
+          }
+         ]
+        ],
+        [
+         "Asking the plugin",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_runtime.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identitieswrong",
+   "documentation": "identities",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "Most messages of this plugin are a refusal with a reason. Nothing has been changed then.",
+   "parts": [
+    {
+     "id": "signs",
+     "title": "What you see",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Message",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "Gateway discovery file ... is missing"
+          }
+         ],
+         [
+          "The Gateway is not running. Only ",
+          {
+           "code": "check-gateway"
+          },
+          " asks it"
+         ],
+         [
+          "Start the Gateway, then look with ",
+          {
+           "code": "nexus identities check-gateway"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "operator-only command refused inside agent session"
+          }
+         ],
+         "An agent has tried it, or you are in the terminal of an agent",
+         "Use a terminal of your own"
+        ],
+        [
+         [
+          {
+           "code": "is currently moving"
+          }
+         ],
+         "A move by hand is not finished",
+         [
+          {
+           "code": "--finalize"
+          },
+          " if it has arrived, else ",
+          {
+           "code": "--cancel"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "has been moved off this machine"
+          }
+         ],
+         "The agent lives on another computer now",
+         "Work with it there"
+        ],
+        [
+         [
+          {
+           "code": "more than one agent is called"
+          }
+         ],
+         "Two running agents have the same name",
+         "Use the number, or rename one"
+        ],
+        [
+         [
+          {
+           "code": "tier downgrade rejected"
+          }
+         ],
+         "The bundle is older than what this computer already knows",
+         "Make a new bundle"
+        ],
+        [
+         [
+          {
+           "code": "operator private key is missing"
+          },
+          ", or ",
+          {
+           "code": "operator.pub does not match"
+          }
+         ],
+         "This computer knows only the public half of your key",
+         "Change ranks and accounts on the computer where your key was made"
+        ],
+        [
+         [
+          {
+           "code": "wrong passphrase or tampered ciphertext"
+          }
+         ],
+         "The password is wrong, or the bundle was damaged",
+         "Try the password again, then make a new bundle"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "keyring",
+     "title": "The keyring is locked",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "If the keyring of the system does not answer, the plugin uses its encrypted file, and stays with it from then on. That way it never looks for a key in the wrong place. You can choose the file from the beginning, for a server without a desktop:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "export NEXUS_IDENTITIES_VAULT=file"
+      },
+      {
+       "kind": "text",
+       "words": "If you have started with the keyring and it is locked for once, unlock it before you use the plugin."
+      }
+     ]
+    },
+    {
+     "id": "look",
+     "title": "Where to look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins status identities\nnexus identities check-gateway\nnexus identities show builder --json"
+      },
+      {
+       "kind": "text",
+       "words": "In the last one you find the sessions and moves of this agent, with the reason why each session ended."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "All kinds of errors",
+         [
+          {
+           "code": "src/error.rs"
+          }
+         ]
+        ],
+        [
+         "The question to the Gateway",
+         [
+          {
+           "code": "src/permissions_gate.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identitiesdev",
+   "documentation": "identities",
+   "name": "Change it, or copy from it",
+   "title": "Change it, or copy from it",
+   "lead": "A program in Rust. It never opens the database of Nexus itself, and it has no table of rights of its own.",
+   "parts": [
+    {
+     "id": "parts",
+     "title": "Where things are",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You want to change",
+        "Look at"
+       ],
+       "rows": [
+        [
+         "What is on the card",
+         [
+          {
+           "code": "src/carrier.rs"
+          }
+         ]
+        ],
+        [
+         "What a command does",
+         [
+          {
+           "code": "src/service.rs"
+          }
+         ]
+        ],
+        [
+         "What Nexus gets as an answer",
+         [
+          {
+           "code": "src/plugin_worker.rs"
+          }
+         ]
+        ],
+        [
+         "Tables and views",
+         [
+          {
+           "code": "src/plugin_db_client.rs"
+          },
+          ", and ",
+          {
+           "code": "storage"
+          },
+          " in the manifest"
+         ]
+        ],
+        [
+         "The bundle of a move",
+         [
+          {
+           "code": "src/migration.rs"
+          }
+         ]
+        ],
+        [
+         "What a rank may do",
+         [
+          "Nexus itself: ",
+          {
+           "file": "core/crates/nexus-identity/src/permissions.rs"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "A card with a field that this version does not know is refused. If you add one, raise the version of the card too."
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "In a folder of its own, with the encrypted file in place of your keyring:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "# in a terminal of its own\nexport NEXUS_HOME=$(realpath \"$(mktemp -d)\")\nexport NEXUS_IDENTITIES_VAULT=file\nnexus daemon run\n\n# in a second one, with the same two lines\ntarget/debug/nexus-identities --plugin-rpc identities.session_resolve \\\n  <<< '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"identities.session_resolve\",\"params\":{\"selector\":\"builder\"}}'"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Without a token for the database the answer is ",
+        {
+         "code": "null"
+        },
+        ". That is right: this point may stay open. For the full way, build a package and use ",
+        {
+         "code": "nexus plugins upgrade identities ./package"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "tests",
+     "title": "Tests",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "# all of them; they use folders of their own and a keyring in RAM\ncargo test"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "File",
+        "What it proves"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "tests/migration_and_fork.rs"
+          }
+         ],
+         "One place at any time; damaged, forged and old bundles are refused"
+        ],
+        [
+         [
+          {
+           "code": "tests/inbox_and_worker.rs"
+          }
+         ],
+         "No message twice, and no agent reads the inbox of another"
+        ],
+        [
+         [
+          {
+           "code": "tests/carrier_and_crypto.rs"
+          }
+         ],
+         "A changed rank is noticed"
+        ],
+        [
+         [
+          {
+           "code": "tests/adopt_core_agent.rs"
+          }
+         ],
+         "Agents with similar names are not mixed up"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The build needs the repository ",
+        {
+         "code": "pactree"
+        },
+        " beside this one, because the plugin reads and makes conversation files."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "copy",
+     "title": "What you can take for your own plugin",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        [
+         {
+          "strong": "One file is the truth, tables are copies."
+         },
+         " If a table is lost, it can be made again from the cards."
+        ],
+        [
+         {
+          "strong": "Reserve first."
+         },
+         " The name is entered before a key is written. If the name is taken, nothing is left over."
+        ],
+        [
+         {
+          "strong": "Take a step back."
+         },
+         " A move that fails half way puts the agent back by itself."
+        ],
+        [
+         {
+          "strong": "Numbers that only go up."
+         },
+         " With a version under the signature, an old valid paper cannot be used again."
+        ],
+        [
+         {
+          "strong": "Views for others."
+         },
+         " What other plugins may read is a view with a version in its name. The tables behind it can change."
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The manifest",
+         [
+          {
+           "code": "nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "Writing a plugin",
+         [
+          {
+           "page": "plugins",
+           "text": "How plugins work"
+          }
+         ]
+        ],
+        [
+         "Trying Nexus in a folder of its own",
+         [
+          {
+           "page": "change",
+           "text": "Changing Nexus"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "identitieskeep": {
+   "says": "The plugin remembers who an agent is. The daemon goes on deciding what it may do.",
+   "height": 300,
+   "zones": [
+    {
+     "name": "On your computer",
+     "x": 23,
+     "y": 0,
+     "w": 54,
+     "h": 300
+    }
+   ],
+   "parts": {
+    "you": {
+     "name": "You",
+     "note": "rename, set the rank",
+     "sign": "person",
+     "tone": "yours",
+     "x": 0,
+     "y": 44,
+     "w": 17,
+     "h": 62,
+     "says": "Only you can change an identity. The plugin signs the change with your key, and refuses the command when it comes from an agent."
+    },
+    "id": {
+     "name": "Identities",
+     "note": "a program of its own",
+     "sign": "person",
+     "tone": "plugin",
+     "main": true,
+     "x": 29,
+     "y": 44,
+     "w": 42,
+     "h": 62,
+     "says": "Keeps a card for each agent: its permanent number, its present name, its rank, and where its conversation lies."
+    },
+    "da": {
+     "name": "Daemon",
+     "note": "decides",
+     "sign": "hex",
+     "x": 25,
+     "y": 196,
+     "w": 16,
+     "h": 62,
+     "says": "Asks to whom a session belongs, tells when an agent starts and stops, and checks your signature under a rank.",
+     "files": [
+      "core/crates/nexus-identity/src/permissions.rs"
+     ]
+    },
+    "inb": {
+     "name": "Inbox",
+     "note": "messages",
+     "sign": "list",
+     "tone": "kept",
+     "x": 42.5,
+     "y": 196,
+     "w": 15,
+     "h": 62,
+     "says": "A database of its own with the messages to each agent. An agent that is not running finds them there when it comes back."
+    },
+    "key": {
+     "name": "Keyring",
+     "note": "private keys",
+     "sign": "key",
+     "tone": "kept",
+     "x": 59,
+     "y": 196,
+     "w": 16,
+     "h": 62,
+     "says": "The keyring of the system holds your key and the private key of each identity. Where there is no keyring, they lie in an encrypted file."
+    },
+    "far": {
+     "name": "Other computer",
+     "note": "the agent moves",
+     "sign": "door",
+     "tone": "outside",
+     "x": 83,
+     "y": 44,
+     "w": 17,
+     "h": 62,
+     "says": "Takes the identity with everything that belongs to it. Afterwards it is no longer active here."
+    }
+   },
+   "lines": [
+    {
+     "from": "you",
+     "to": "id",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "id",
+     "word": "who is it?",
+     "sides": "tb",
+     "out": [
+      3,
+      0
+     ],
+     "in": [
+      -14,
+      0
+     ],
+     "shift": [
+      8,
+      0
+     ]
+    },
+    {
+     "from": "id",
+     "to": "inb",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "id",
+     "to": "key",
+     "sides": "bt",
+     "out": [
+      14,
+      0
+     ],
+     "in": [
+      -3,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "id",
+     "to": "far",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A new rank",
+     "steps": [
+      [
+       "you",
+       "make builder a privileged agent.",
+       "privileged"
+      ],
+      [
+       "id",
+       "signs it with your key and writes it on the card.",
+       "signed"
+      ],
+      [
+       "da",
+       "checks the signature. It counts from the next request.",
+       "signed"
+      ]
+     ]
+    },
+    {
+     "name": "A message for somebody who is away",
+     "steps": [
+      [
+       "da",
+       "has a message for worker, who is not running.",
+       "\"Hi\""
+      ],
+      [
+       "id",
+       "takes it.",
+       "\"Hi\""
+      ],
+      [
+       "inb",
+       "has it.",
+       "\"Hi\""
+      ],
+      [
+       "id",
+       "reads it when worker starts again.",
+       "\"Hi\""
+      ],
+      [
+       "da",
+       "puts it into the queue of the new session.",
+       "\"Hi\""
+      ]
+     ]
+    },
+    {
+     "name": "An agent moves",
+     "steps": [
+      [
+       "id",
+       "packs the card, the key and the conversation of builder.",
+       "builder"
+      ],
+      [
+       "far",
+       "opens the bundle, checks it and says yes.",
+       "builder"
+      ],
+      [
+       "id",
+       "lets go of the key and the conversation here.",
+       "moved"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

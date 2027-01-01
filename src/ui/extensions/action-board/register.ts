@@ -1,6 +1,7 @@
 import { createElement, Fragment, lazy, Suspense, type ComponentProps, type ComponentType, type FC } from "react";
 import { ClipboardList, ListTodo } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution, RailPageFacts, RailPageSource } from "@/ports";
+import { panePickerSourceFrom } from "@/ui/workbench/protocol/panePickerSource";
 import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
@@ -115,6 +116,7 @@ const ActionBoardDetailSurface = lazyComponent(() =>
 const ActionBoardTaskSurface = lazyComponent(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardTaskSurface })),
 );
+const TicketTabSign = lazyComponent(() => import("./TicketTabSign"));
 const ActionBoardHeaderControls = lazyComponent(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardHeaderControls })),
 );
@@ -275,11 +277,20 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
       "ticket-popup",
       ActionBoardTicketModal,
       { escape: true, backdrop: true },
-      { bandClassName: "lens-ticket-popup-layer" },
+      { bandClassName: "lens-ticket-popup-layer", takenApartLater: true },
     );
   }
   host.registerWorkspaceTicketsView?.(WorkspaceTickets);
   host.registerRailPageFacts?.("action-board", boardFacts);
+  host.registerPanePicker?.({
+    id: "board",
+    title: "Action Board",
+    description: "See and move the tasks",
+    order: 60,
+    hue: "amber",
+    drawing: "ribbons",
+    open: { surfaceId: "action-board", defaultRegion: "right", defaultPlacement: "tab" },
+  }, panePickerSourceFrom(() => import("./boardPaneRows").then((m) => m.boardPaneRows)));
   host.dashboardWidgets.register({
     id: "actions",
     title: "Actions",
@@ -335,6 +346,7 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     preferredSlot: "right",
     regionClaim: "shared",
     restorableParams: ["taskRef", "threadRef"],
+    TabSign: TicketTabSign,
     Render: ActionBoardTaskSurface,
   });
   // A decision's comment tile opens here: the decision by its D-<n>, at a thread.

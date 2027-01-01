@@ -50,3 +50,9 @@ export function stageWords(name: string) {
     default: return name;
   }
 }
+
+const WAITS_FIRST = ["review", "waiting", "active", "not_started", "done", "dropped"];
+/** For the phone, where one stage stands under the other: what waits for somebody, then what goes on, then what is to come. */
+export function stageRank(status: string, scope: string): number {
+  return WAITS_FIRST.indexOf(itemKind({ status, egregoreProjectId: scope }) ?? "not_started") * 2 + (status === "backlog" ? 1 : 0);
+}

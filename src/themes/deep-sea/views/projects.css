@@ -1,0 +1,76 @@
+@layer lens-features {
+  .ds-view.ds-projects {
+    block-size: 100%; container: ds-projects / size; color: var(--lens-text-secondary);
+    & > .lens-soft-scroll { block-size: 100%; }
+    & .projects-title { color: inherit; }
+    & .projects-facts { font-size: var(--lens-text-note); }
+
+    /* The surface. */
+    & .ds-surface { position: relative; isolation: isolate; display: grid; gap: 1.375rem 2rem; padding: 1.625rem clamp(1.25rem, 3cqi, 2.875rem) 0; & > * { min-inline-size: 0; } }
+    & .ds-surface-wave { position: absolute; z-index: -1; inset: -4rem 0 auto auto; inline-size: 70%; block-size: 27.5rem; pointer-events: none; }
+    &:not([data-matters], [data-one]) .ds-surface-wave { inline-size: 56%; block-size: 19rem; }
+    & .ds-surface > header { max-inline-size: 38rem; min-block-size: 9rem; & h1 { margin-block: .375rem .625rem; } & > * + .projects-facts { margin-block-start: .625rem; } }
+
+    /* What asks the person lies near; the next one a little further back. The others wait below them in the same place. */
+    & .ds-needs {
+      & .needs-you-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 1.125rem 2.125rem; max-block-size: max(24rem, 62cqb); margin: 0 -.75rem; padding: .25rem .75rem 1.5rem; overflow: hidden auto; overscroll-behavior: contain; }
+      & .needs-you-cards > :not(.lens-button) { border-radius: 22px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 22px 40px -26px var(--ds-drop); }
+      & .needs-you-cards > :first-child:not(.lens-button) { background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+      & .needs-you-cards > :only-of-type { grid-column: 1 / -1; max-inline-size: 44rem; }
+      & .needs-you-cards > :nth-child(2):not(.lens-button) { margin-block-start: 2.5rem; }
+    }
+    & .ds-working { padding: 1rem 1.25rem .875rem; & h2 { margin-block-end: .375rem; font-size: var(--lens-text-lead); & small { margin-inline-start: .375rem; font-weight: 400; letter-spacing: 0; } } }
+
+    & .ds-rows > button {
+      display: flex; align-items: center; gap: .625rem; inline-size: 100%; min-inline-size: 0; min-block-size: 2.25rem; padding: .3125rem .625rem; border-radius: 11px; color: var(--lens-text-primary); font-size: var(--lens-text-sm); text-align: start;
+      &:hover:not(:disabled) { background: var(--ds-lit); }
+      & > svg { flex: none; inline-size: 1.375rem; block-size: 1.375rem; border-radius: 6px; }
+      & > span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      & > b { flex: 0 1 auto; max-inline-size: 45%; overflow: hidden; font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
+      & > small { flex: 0 1 auto; max-inline-size: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    }
+
+    /* The projects float below, the second and the third one deeper. */
+    & .ds-deep { padding: 2.25rem clamp(1.25rem, 3cqi, 2.875rem) 1.5rem; & .lens-view-more { display: block; margin-inline: auto; } }
+    & .ds-forms {
+      display: grid; grid-template-columns: 1.5fr 1.15fr .9fr; align-items: start; gap: 0 1.625rem;
+      & > button {
+        position: relative; display: grid; justify-items: center; min-inline-size: 0; padding-block-end: .625rem; border-radius: 30px; text-align: center; cursor: pointer;
+        & > canvas { display: block; inline-size: 100%; block-size: 18rem; }
+        & > b { display: -webkit-box; max-inline-size: 100%; overflow: hidden; color: var(--lens-text-primary); font-size: 1.375rem; font-weight: 540; letter-spacing: -.02em; line-height: 1.2; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+        & > small { margin-block-start: .1875rem; & em { color: var(--lens-warning-ink); } }
+        & > span[role] { display: flex; gap: 4px; margin-block-start: .5rem; & svg { inline-size: 1.25rem; block-size: 1.25rem; border-radius: 5px; } }
+        &:hover > b { text-decoration: underline; text-underline-offset: 5px; }
+        &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: -2px; }
+      }
+      & > :nth-child(2) { margin-block-start: 3.25rem; & > canvas { block-size: 13rem; } & > b { font-size: 1.1875rem; } }
+      & > :nth-child(3) { margin-block-start: 6.5rem; & > canvas { block-size: 9.5rem; } & > b { font-size: 1.0625rem; } }
+    }
+    & .lens-view-few[data-all] > .ds-forms { --lens-view-list: 78cqb; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 1.25rem; & > :nth-child(n) { margin-block-start: 0; & > canvas { block-size: 9.5rem; } & > b { font-size: 1.0625rem; } } }
+    & .ds-empty { display: grid; justify-items: center; gap: .625rem; & > canvas { inline-size: min(40rem, 100%); block-size: 20rem; } }
+
+    /* The ground. */
+    & .ds-ground { margin-block-start: 1rem; padding: 1.375rem clamp(1.25rem, 3cqi, 2.875rem) 1.5rem; border-radius: 50% 50% 0 0 / 1.625rem 1.625rem 0 0; background: linear-gradient(var(--ds-far), transparent); box-shadow: inset 0 1px 0 var(--ds-edge); & h3 { margin-block-end: .25rem; font-size: var(--lens-text-base); text-align: center; & small { margin-inline-start: .375rem; font-weight: 400; } } & .lens-view-few { display: grid; justify-items: center; } & .ds-rows { inline-size: min(46rem, 100%); } }
+
+    /* One project. */
+    & .ds-one { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 2.5rem; min-block-size: 100cqb; box-sizing: border-box; padding: 1.5rem clamp(1.25rem, 3cqi, 2.875rem) 2rem; & > section { min-inline-size: 0; } & > section:first-child { display: flex; flex-direction: column; gap: .875rem; & > canvas { flex: none; inline-size: 100%; block-size: clamp(14rem, 48cqb, 28rem); margin-block: -1rem -2rem; } & > * { min-inline-size: 0; max-inline-size: 100%; } } }
+    & .projects-now { margin-block-start: 0 !important; } /* lens-style-allow: over the same in projectsRoom.css */
+    & .ds-holds {
+      display: flex; flex-direction: column; & > * { flex: none; }
+      & > section:not(.ds-needs) { position: relative; z-index: 3; padding: 1.125rem 1.25rem 1.25rem; border-radius: 22px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 22px 40px -26px var(--ds-drop); & h2 { font-size: var(--lens-text-lead); letter-spacing: -.02em; } & p { margin-block-start: .375rem; } }
+      & > section:not(.ds-needs) + section { z-index: 2; margin: -.625rem .875rem 0; padding-block-start: 1.75rem; background: var(--ds-2); }
+      & > section:not(.ds-needs) + section + section { z-index: 1; margin-inline: 1.75rem; background: var(--ds-3); }
+      & .needs-you-cards { grid-template-columns: minmax(0, 1fr); max-block-size: none; & > :nth-child(2):not(.lens-button) { margin-block-start: 0; } }
+    }
+  }
+  @container ds-projects (max-width: 760px) {
+    .ds-view.ds-projects {
+      & .ds-surface-wave { inset: -2rem 0 auto auto; inline-size: 90%; block-size: 18rem; opacity: .55; }
+      & .ds-needs .needs-you-cards { grid-template-columns: minmax(0, 1fr); & > :nth-child(2):not(.lens-button) { margin: 0 .875rem; } }
+      & .ds-forms { grid-template-columns: 1.3fr 1fr; & > :nth-child(3) { margin-block-start: 0; } }
+      & .ds-one { grid-template-columns: minmax(0, 1fr); min-block-size: 0; }
+    }
+  }
+  @container ds-projects (max-width: 480px) { .ds-view.ds-projects { & .ds-forms { grid-template-columns: minmax(0, 1fr); & > :nth-child(n) { margin-block-start: 0; & > canvas { block-size: 11rem; } } } } }
+  @media (prefers-reduced-motion: reduce) { .ds-view * { transition: none !important; } }
+}

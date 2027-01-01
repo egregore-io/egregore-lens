@@ -18,6 +18,8 @@ import { NerveDecoArt } from "./NerveDecoArt";
 import { PagesPlace, type PagesParts } from "./PagesPlace";
 import { SearchPassage, type Selection as PassageSelection } from "./SearchPassage";
 import { useNerveSearch } from "./useNerveSearch";
+import { PhonePages } from "./PhonePages";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import "./nerveDeco.css";
 
 const SINGULAR_SECTION: Record<string, string> = {
@@ -112,7 +114,7 @@ export function NerveCoverThumb({
 }: {
   section: string;
   title: string;
-  size: "wide" | "sm" | "xs";
+  size: "wide" | "sm" | "xs" | "row";
 }) {
   return (
     <span className={`nerve-cover is-${size}`} data-section={section} aria-hidden="true">
@@ -351,6 +353,21 @@ export function NerveDecoHome({
   const sectionLabel = (id: string) => sectionLabelFrom(sections, id);
 
   const visibleWriters = allWritersShown ? writers : writers.slice(0, DEFAULT_VISIBLE_WRITERS);
+
+  const phone = usePhoneLayout();
+  if (phone) {
+    const page = ({ doc, hit }: (typeof matched)[number]) => ({
+      doc, section: nerveSectionOfDoc(doc), line: pageSummaryMeta(doc, sections, null), snippet: hit?.match === "body" ? hit.snippet : undefined,
+    });
+    const all = authorFiltered.map(page);
+    return <PhonePages halves={halves} answers={commentAnswers.map(({ threadId, author, doc, at }) => ({ key: threadId, who: resolveAuthor(author) ?? author, title: doc.title, at: shortDate(at), open: () => onOpenDocument({ ...docRefOf(doc) }) }))} query={query} onQuery={setQuery} searching={searching} found={all}
+      empty={loaded && allDocs.length ? null : index.failed ? <p className="lens-phone-none" role="alert">The pages could not be read. {onRefresh && <button type="button" className="lens-phone-all" onClick={onRefresh}>Try again</button>}</p>
+        : <p className="lens-phone-none">{loaded ? "No pages yet." : "Reading the pages…"}</p>}
+      fresh={readPages && !authorFilter ? all.filter(({ doc }) => isUnread(doc)) : []}
+      kinds={documentSections.map(({ id, label }) => ({ id, label, pages: all.filter(({ section }) => section === id) })).filter(({ pages }) => pages.length > 0)}
+      writers={writers} writer={authorFilter} onWriter={name => setAuthorFilter(authorFilter === name ? "" : name)}
+      isUnread={isUnread} open={doc => onOpenDocument(docRefOf(doc))} onTemplates={onOpenTemplates} onBrief={onNewBrief} onReport={onNewReport} />;
+  }
 
   const parts: PagesParts = {
     Head: <header className="nerve-deco-head">
@@ -667,7 +684,8 @@ export function NerveDecoHome({
       ],
       kinds: documentSections.map((sec) => {
         const pages = docsBySection.get(sec.id) ?? [];
-        return { id: sec.id, name: sec.label, count: pages.length, news: Boolean(readPages && pages.some(isUnread)), open: () => onOpenSection(sec.id) };
+        return { id: sec.id, name: sec.label, count: pages.length, news: Boolean(readPages && pages.some(isUnread)), open: () => onOpenSection(sec.id),
+          latest: pages.slice(0, 3).map((doc) => ({ key: doc.path, title: doc.title, when: shortDate(doc.updated_at), news: Boolean(readPages && isUnread(doc)), open: openDoc(doc) })) };
       }),
     }}>
     <div className="lens-nerve-home nerve-deco-home">

@@ -6,9 +6,12 @@
  * `AccountSignInDialog` and account removal to `RemoveAccount`.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { BarFill } from "@/ui/design/motion/Rolls";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
-import { useSideSheet } from "@/ui/design/motion/useSideSheet";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { DetailSheet } from "./DetailSheet";
+import { PhoneProviders } from "./PhoneNexusSettings";
 import {
   useCallback,
   useEffect,
@@ -38,6 +41,7 @@ import { HarnessMark } from "./components/HarnessMark";
 import { Avatar } from "./components/NexusDirectory";
 import { RemoveAccount } from "./components/RemoveAccount";
 import { useNexusSnapshot } from "./hooks";
+import { canReadProxyActivity } from "./proxyActivityStore";
 import {
   ACCOUNTS_CHANGED,
   createNexusManagerClient,
@@ -80,9 +84,7 @@ function observedLabel(iso: string | null, stale: boolean): string {
   const mins = Math.max(0, Math.round((Date.now() - ts) / 60_000));
   if (stale) {
     const d = new Date(ts);
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    return `Last known, ${hh}:${mm}`;
+    return `Last known, ${timeOfDay(d)}`;
   }
   if (mins < 1) return "Checked just now";
   if (mins < 60) return `Checked ${mins} ${mins === 1 ? "minute" : "minutes"} ago`;
@@ -254,6 +256,7 @@ function AccountDetailContent({
   actions,
   singleColumn,
   snapshot,
+  showTraffic,
 }: {
   ui: NexusUi;
   account: ProviderAccountRowModel;
@@ -263,6 +266,7 @@ function AccountDetailContent({
   actions: ProviderManagementHookActions;
   singleColumn?: boolean;
   snapshot: ReturnType<typeof useNexusSnapshot>;
+  showTraffic: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(account.label);
@@ -770,21 +774,23 @@ function AccountDetailContent({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          className="nx-pm-ln"
-          onClick={() => actions.openTrafficSheet(account.id)}
-        >
-          <span className="nx-pm-ln-grow">
-            <span className="nx-pm-nm">Requests today</span>
-            <span className="nx-pm-sm">
-              {account.stateKind === "signin" || account.stateKind === "paused"
-                ? "None"
-                : "See requests and rules"}
+        {showTraffic ? (
+          <button
+            type="button"
+            className="nx-pm-ln"
+            onClick={() => actions.openTrafficSheet(account.id)}
+          >
+            <span className="nx-pm-ln-grow">
+              <span className="nx-pm-nm">Requests today</span>
+              <span className="nx-pm-sm">
+                {account.stateKind === "signin" || account.stateKind === "paused"
+                  ? "None"
+                  : "See requests and rules"}
+              </span>
             </span>
-          </span>
-          <ChevronRight size={15} aria-hidden="true" />
-        </button>
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        ) : null}
 
         {account.hostDefault ? (
           <p className="nx-pm-sm">
@@ -824,10 +830,15 @@ export function ProviderManagementDeco({
   onAccountRequestHandled,
 }: ProviderManagementDecoProps) {
   const look = useSettingsLook();
-  const sideSheet = useSideSheet();
   const snapshot = useNexusSnapshot(ui.store);
   const { state, actions } = useProviderManagement(ui, { initialAccountId });
   const { model, sheet, busyKey, notice } = state;
+  const phone = usePhoneLayout();
+  // Proxy request activity is read through Nexus discovery to the Gateway,
+  // also while chats run over the bridge. In bridge mode show these screens
+  // when Nexus reports a local Gateway address; otherwise only while connected
+  // and not offline. They follow Gateway on/off while Settings stays open.
+  const showTraffic = canReadProxyActivity(snapshot);
 
   useEffect(() => {
     look?.onInner?.(true);
@@ -877,7 +888,7 @@ export function ProviderManagementDeco({
   const days = useMemo(() => nextSevenDayLabels(), []);
   const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
   const managerClient = useMemo(
-    () => (ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend) : null),
+    () => (ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }) : null),
     [ui.ctx?.backend],
   );
 
@@ -1084,8 +1095,8 @@ export function ProviderManagementDeco({
   return (
     <div className="nx-pm-shell" data-testid="providers-deco-page">
       <div className="nx-pm-pane" data-view={state.view}>
-        <PageMotion page={state.view} />
-        <header className="nx-pm-head">
+        {!phone && <PageMotion page={state.view} />}
+        {phone ? <PhoneProviders state={state} actions={actions} /> : <header className="nx-pm-head">
           <div className="nx-pm-head-title">
           <h1>Provider Management</h1>
           {!state.loading && !state.unavailable ? (
@@ -1209,16 +1220,18 @@ export function ProviderManagementDeco({
                 >
                   Side rail and warnings
                 </button>
-                <button
-                  type="button"
-                  className="nx-pm-pop-item"
-                  onClick={() => {
-                    setToolsMenuOpen(false);
-                    actions.openTrafficSheet(null);
-                  }}
-                >
-                  Requests and rules
-                </button>
+                {showTraffic ? (
+                  <button
+                    type="button"
+                    className="nx-pm-pop-item"
+                    onClick={() => {
+                      setToolsMenuOpen(false);
+                      actions.openTrafficSheet(null);
+                    }}
+                  >
+                    Requests and rules
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </span>
@@ -1233,7 +1246,7 @@ export function ProviderManagementDeco({
             Add a provider
           </button>
           </div>
-        </header>
+        </header>}
 
         {state.loading ? (
           <div className="nx-pm-bt" aria-busy="true" data-testid="providers-loading">
@@ -1257,7 +1270,7 @@ export function ProviderManagementDeco({
               Try again
             </button>
           </section>
-        ) : state.view === "cards" ? (
+        ) : phone ? null : state.view === "cards" ? (
           <div key="cards" className="nx-pm-bt" data-testid="providers-cards">
             <section className="nx-pm-tile nx-pm-hero" data-testid="providers-hero">
               <div>
@@ -1405,7 +1418,7 @@ export function ProviderManagementDeco({
               {antigravityGroup ? renderProviderCard(antigravityGroup) : null}
               <div className="nx-pm-cr">
                 {openCodeGroup ? renderProviderCard(openCodeGroup) : null}
-                {!state.search.trim() ? (
+                {showTraffic && !state.search.trim() ? (
                   <button
                     type="button"
                     className="nx-pm-tile nx-pm-traffic-tile"
@@ -1521,6 +1534,7 @@ export function ProviderManagementDeco({
                   busyKey={busyKey}
                   actions={actions}
                   snapshot={snapshot}
+                  showTraffic={showTraffic}
                 />
               ) : (
                 <p className="nx-pm-sm">Choose an account on the left.</p>
@@ -1532,30 +1546,7 @@ export function ProviderManagementDeco({
 
       {/* Account detail slide-over sheet (Cards view) */}
       {sheet.kind === "account" && sheetAccount ? (
-        <>
-          <div
-            className="nx-pm-sheet-backdrop"
-            onClick={actions.closeSheet}
-            aria-hidden="true"
-          />
-          <section
-            ref={sideSheet}
-            className="nx-pm-sheet"
-            role="dialog"
-            aria-label={sheetAccount.label}
-            data-testid="providers-account-sheet"
-          >
-            <button
-              type="button"
-              className="nx-pm-btn nx-pm-sheet-close"
-              data-tone="quiet"
-              data-size="sm"
-              data-icon-only="true"
-              aria-label="Close"
-              onClick={actions.closeSheet}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+        <DetailSheet of="nx-pm" label={sheetAccount.label} testid="providers-account-sheet" onClose={actions.closeSheet}>
             <AccountDetailContent
               ui={ui}
               account={sheetAccount}
@@ -1565,37 +1556,14 @@ export function ProviderManagementDeco({
               actions={actions}
               singleColumn
               snapshot={snapshot}
+              showTraffic={showTraffic}
             />
-          </section>
-        </>
+        </DetailSheet>
       ) : null}
 
       {/* Side rail and warnings sheet */}
       {sheet.kind === "rail" ? (
-        <>
-          <div
-            className="nx-pm-sheet-backdrop"
-            onClick={actions.closeSheet}
-            aria-hidden="true"
-          />
-          <section
-            ref={sideSheet}
-            className="nx-pm-sheet"
-            role="dialog"
-            aria-label="Side rail and warnings"
-            data-testid="providers-rail-sheet"
-          >
-            <button
-              type="button"
-              className="nx-pm-btn nx-pm-sheet-close"
-              data-tone="quiet"
-              data-size="sm"
-              data-icon-only="true"
-              aria-label="Close"
-              onClick={actions.closeSheet}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+        <DetailSheet of="nx-pm" label="Side rail and warnings" testid="providers-rail-sheet" onClose={actions.closeSheet}>
             <h2 className="nx-pm-sheet-title">Side rail and warnings</h2>
 
             <section className="nx-pm-section">
@@ -1752,36 +1720,12 @@ export function ProviderManagementDeco({
                 </span>
               </div>
             </section>
-          </section>
-        </>
+        </DetailSheet>
       ) : null}
 
       {/* Traffic & rules sheet */}
-      {sheet.kind === "traffic" ? (
-        <>
-          <div
-            className="nx-pm-sheet-backdrop"
-            onClick={actions.closeSheet}
-            aria-hidden="true"
-          />
-          <section
-            ref={sideSheet}
-            className="nx-pm-sheet"
-            role="dialog"
-            aria-label="Requests today"
-            data-testid="providers-traffic-sheet"
-          >
-            <button
-              type="button"
-              className="nx-pm-btn nx-pm-sheet-close"
-              data-tone="quiet"
-              data-size="sm"
-              data-icon-only="true"
-              aria-label="Close"
-              onClick={actions.closeSheet}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+      {showTraffic && sheet.kind === "traffic" ? (
+        <DetailSheet of="nx-pm" label="Requests today" testid="providers-traffic-sheet" onClose={actions.closeSheet}>
             <h2 className="nx-pm-sheet-title">Requests today</h2>
             <p className="nx-pm-sm">
               {sheet.accountId && accountById.get(sheet.accountId)
@@ -1856,8 +1800,7 @@ export function ProviderManagementDeco({
                 </p>
               )}
             </section>
-          </section>
-        </>
+        </DetailSheet>
       ) : null}
 
       {/* Sign-in / Add Account — reuses the single bound AccountSignInDialog */}

@@ -49,6 +49,14 @@
         "restorableParams": ["projectId", "repoId", "oid", "branch", "mode", "childOid", "filePath"]
       },
       {
+        "id": "changes",
+        "label": "Changes",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "restorableParams": ["projectId"]
+      },
+      {
         "id": "change-diff",
         "label": "Diff",
         "slot": "right",
@@ -64,6 +72,19 @@
         "headerInset": "offset",
         "listed": false,
         "seat": "commit-window"
+      }
+    ],
+    "panePicker": [
+      {
+        "id": "changes",
+        "surfaceId": "changes",
+        "title": "Changes",
+        "description": "What was built, and what waits for a review",
+        "order": 80,
+        "hue": "green",
+        "drawing": "rings",
+        "live": true,
+        "defaultRegion": "right"
       }
     ],
     "projectIntegrations": [

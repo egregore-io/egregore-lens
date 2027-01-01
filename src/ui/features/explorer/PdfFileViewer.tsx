@@ -8,27 +8,28 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Eraser,
   Highlighter,
   History as HistoryIcon,
   Lock,
-  MessageSquare,
   MoreHorizontal,
   MousePointer2,
   PanelLeft,
+  PenTool,
   PencilLine,
   Pin,
   PinOff,
-  X,
-  PenTool,
   Plus,
   Redo2,
   Search,
   Signature,
   Sparkles,
   StickyNote,
+  TextCursor,
   Type,
   Undo2,
+  X,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -97,6 +98,7 @@ import {
 import { PdfPageSheet, PdfPageThumb, type PdfSearchHit } from "./pdf/PdfPageSheet";
 import { PdfSignDrawer, type SavedVisualSignature } from "./pdf/PdfSignDrawer";
 import { PdfAmbientAiBar } from "./pdf/PdfAmbientAiBar";
+import { PdfSelectionBar, type PdfPick } from "./pdf/PdfSelectionBar";
 import { PdfDock } from "./pdf/PdfDock";
 import { PdfHistoryDrawer } from "./pdf/PdfHistoryDrawer";
 import {
@@ -104,7 +106,9 @@ import {
   type PdfAiSendPhase,
   type PdfInlineAskSelection,
 } from "./pdf/PdfInlineAskPopover";
-import { PdfMarkFloatingCard } from "./pdf/PdfMarkOverlay";
+import { PdfCommentsColumn } from "./pdf/PdfCommentsColumn";
+import { PdfMarkFloatingCard, usePictureInDraft } from "./pdf/PdfMarkOverlay";
+import { useNotesPlacement } from "./review/ReviewNotesRail";
 import { sha256Hex } from "./pdf/pdfSha256";
 import {
   loadVerifiedRenditionBytes as loadVerifiedRenditionBytesShared,
@@ -124,6 +128,8 @@ import {
   useWholeScreenLeftRailMounted,
   useWholeScreenLeftReveal,
   useWholeScreenLeftTabActive,
+  WindowSide,
+  useWholeScreenRightControls,
 } from "@/ui/workbench/wholeScreen";
 import "./pdf/PdfEditor.css";
 
@@ -227,6 +233,8 @@ export interface PdfFileViewerProps {
   onDigitalSignatureDetected?: (signed: boolean) => void;
   onFindReady?: (openFind: (() => void) | null) => void;
   onOpenDefault?: (path: string) => void;
+  /** For the button that opens and shuts the comments. */
+  onComments?: (comments: { count: number; shown: boolean; toggle: () => void } | null) => void;
 }
 
 function labelForAnnotation(ann: PdfAnnotation): string {
@@ -308,6 +316,7 @@ export function PdfFileViewer({
   onDigitalSignatureDetected,
   onFindReady,
   onOpenDefault,
+  onComments,
 }: PdfFileViewerProps) {
   const runtime = useLensRuntimeOptional();
   const rawReviewApi = runtime?.comments?.review;
@@ -434,6 +443,8 @@ export function PdfFileViewer({
   const [reviewFile, setReviewFile] = useState<ReviewFile | null>(null);
   const [reviewSettled, setReviewSettled] = useState(!reviewApi);
   const [inlineSelection, setInlineSelection] = useState<PdfInlineAskSelection | null>(null);
+  const [pick, setPick] = useState<PdfPick | null>(null);
+  const [areaPicture, setAreaPicture] = useState<Promise<File | null> | null>(null);
   const [inlineInitialPrompt, setInlineInitialPrompt] = useState("");
   const [activeSuggestionId, setActiveSuggestionId] = useState<string | null>(null);
   const [activeMarkId, setActiveMarkId] = useState<string | null>(null);
@@ -687,6 +698,8 @@ export function PdfFileViewer({
     setReviewFile(null);
     setReviewSettled(!reviewApi);
     setInlineSelection(null);
+    setPick(null);
+    setAreaPicture(null);
     setInlineInitialPrompt("");
     setActiveSuggestionId(null);
     setActiveMarkId(null);
@@ -2226,13 +2239,18 @@ export function PdfFileViewer({
       }
       if (event.key === "Escape") {
         // Said out loud, so that the pane around it does not act on the same key.
-        if (moreOpen || inlineSelection || tool !== "select") event.preventDefault();
+        if (moreOpen || inlineSelection || pick || tool !== "select") event.preventDefault();
         if (moreOpen) {
           setMoreOpen(false);
           return;
         }
         if (inlineSelection) {
           setInlineSelection(null);
+          return;
+        }
+        if (pick) {
+          setPick(null);
+          document.getSelection()?.removeAllRanges();
           return;
         }
         if (tool !== "select") {
@@ -2252,7 +2270,7 @@ export function PdfFileViewer({
       document.removeEventListener("keydown", onEscape);
       window.removeEventListener("keydown", onOtherKey);
     };
-  }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, tool, revealFind]);
+  }, [doUndo, doRedo, inlineSelection, isBusySaving, moreOpen, pick, tool, revealFind]);
 
   const focusPaneOnPointerDown = (event: React.PointerEvent<HTMLElement>) => {
     const el = event.target instanceof HTMLElement ? event.target : null;
@@ -2497,6 +2515,24 @@ export function PdfFileViewer({
       );
     });
   };
+
+  /** One step, however many lines it has. */
+  const handleHighlightLines = (pageId: string, lines: PdfPick["lines"]) => {
+    runWithLazyEditGrant(() => {
+      pushSnapshot(
+        (draft) => {
+          for (const { x, y, width, height } of lines) {
+            draft.annotations.push({ id: `hl-${crypto.randomUUID()}`, pageId, kind: "highlight", x, y, width, height, swatch });
+          }
+        },
+        { label: "Highlight text" },
+      );
+    });
+  };
+  const choosePick = useCallback((next: PdfPick | null) => {
+    setPick(next);
+    if (next) setInlineSelection(null);
+  }, []);
 
   const textEditUndoIdRef = useRef<string | null>(null);
   const handleUpdateAnnotationText = (id: string, text: string) => {
@@ -3334,15 +3370,16 @@ export function PdfFileViewer({
   );
 
   // Measure popover anchor bounds inside stageShellRef (and re-measure on scroll / resize)
+  const boundTo = inlineSelection ?? pick?.selection ?? null;
   useEffect(() => {
-    if (!inlineSelection) {
+    if (!boundTo) {
       setPopoverBounds({ anchor: null, container: null });
       return;
     }
     const shellEl = stageShellRef.current;
     const stageEl = stageRef.current;
     const sheetEl = stageEl?.querySelector<HTMLElement>(
-      `[data-pdf-page-number="${inlineSelection.page}"]`,
+      `[data-pdf-page-number="${boundTo.shownPage ?? boundTo.page}"]`,
     );
     const measurePopoverBounds = () => {
       if (!shellEl || !sheetEl) {
@@ -3360,7 +3397,7 @@ export function PdfFileViewer({
         setPopoverBounds({ anchor: null, container: null });
         return;
       }
-      const r = inlineSelection.rect;
+      const r = boundTo.rect;
       setPopoverBounds({
         container: { left: 0, top: 0, right: shellRect.width, bottom: shellRect.height },
         anchor: {
@@ -3386,7 +3423,7 @@ export function PdfFileViewer({
       window.removeEventListener("resize", measurePopoverBounds);
       ro?.disconnect();
     };
-  }, [inlineSelection, zoom, railOpen, historyOpen]);
+  }, [boundTo, zoom, railOpen, historyOpen]);
 
   const registerPageEl = useCallback((pageId: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -3459,6 +3496,49 @@ export function PdfFileViewer({
     () => (activeMarkId ? marks.find((m) => m.thread.id === activeMarkId) ?? null : null),
     [activeMarkId, marks],
   );
+  const picture = usePictureInDraft(draftAnchor ? areaPicture : null, file.path);
+  const notesPlacement = useNotesPlacement(docked, "pdf");
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  /** Written in the list, beside the pages. Without a list, or floating, a comment stands beside its mark. */
+  const inList = docked && !notesPlacement.floating;
+  const columnShown = inList && commentsOpen && !wholeScreenActive;
+  const { openTab: openRightTab } = useWholeScreenRightControls();
+  const writing = Boolean(activeMark || draftAnchor);
+  useEffect(() => {
+    if (!inList || !writing) return;
+    if (wholeScreenActive) openRightTab("comments");
+    else setCommentsOpen(true);
+  }, [activeMarkId, draftAnchor, inList, openRightTab, wholeScreenActive, writing]);
+  // The column takes room from the pages: what the new comment is about stays in sight.
+  useEffect(() => {
+    if (!columnShown || !draftAnchor) return;
+    const frame = requestAnimationFrame(() =>
+      stageRef.current?.querySelector(".pdf-mark-rect.is-draft")?.scrollIntoView?.({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [columnShown, draftAnchor]);
+  // A PDF with comments opens with them in sight.
+  const commented = marks.length > 0;
+  useEffect(() => setCommentsOpen(commented), [commented, file.path]);
+  const leaveNote = () => {
+    setActiveMarkId(null);
+    setDraftAnchor(null);
+    setCardMinimized(false);
+  };
+  const dockComments = () => {
+    notesPlacement.toggle?.();
+    setCommentsOpen(true);
+  };
+  const toggleComments = () => {
+    if (notesPlacement.floating) return dockComments();
+    if (commentsOpen) leaveNote();
+    setCommentsOpen(!commentsOpen);
+  };
+  const toggleCommentsRef = useRef(toggleComments);
+  toggleCommentsRef.current = toggleComments;
+  useEffect(() => {
+    onComments?.(wholeScreenActive ? null : { count: marks.length, shown: columnShown, toggle: () => toggleCommentsRef.current() });
+  }, [columnShown, marks.length, onComments, wholeScreenActive]);
+  useEffect(() => () => onComments?.(null), [onComments]);
   const nextMarkNumber = useMemo(
     () => marks.reduce((max, m) => Math.max(max, m.number), 0) + 1,
     [marks],
@@ -3551,6 +3631,78 @@ export function PdfFileViewer({
     setToolsOpen(false);
     setMoreOpen(false);
   };
+  const sendWaiting = (
+    <ReviewSendIsland
+      waiting={waitingItems.length}
+      routes={routing.routes}
+      peerWarning={routing.peerWarning}
+      numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
+      disabledReason={sendWaitingReason}
+      busy={sendingMarkedPages}
+      phase={sendIsland.phase}
+      onSend={() => void handleSendWaiting()}
+    />
+  );
+  const noteCard = (
+    <PdfMarkFloatingCard
+      stageRef={stageShellRef}
+      scrollRef={stageRef}
+      positionKey={file.path}
+      pageCount={pageCount}
+      pages={snapshot.pages}
+      displayWidth={zoomWidthPx}
+      zoom={zoomFactor}
+      jumpSeq={cardJumpSeq}
+      activeMark={activeMark}
+      draftAnchor={draftAnchor}
+      picture={picture}
+      inline={inList}
+      onDock={notesPlacement.floating ? dockComments : undefined}
+      nextMarkNumber={nextMarkNumber}
+      path={file.path}
+      minimized={cardMinimized}
+      onMinimize={() => setCardMinimized(true)}
+      onRestore={() => setCardMinimized(false)}
+      onClose={leaveNote}
+      targets={deliveryTargets}
+      selectedLinkId={reviewOwnerLinkId}
+      ownerSaving={fileOwnerMode && fileOwner?.saving}
+      sendPhase={aiSendPhase}
+      sendError={aiSendError}
+      busy={isBusySaving || sendingMarkedPages}
+      onCreateMark={handleCreateMark}
+      onReplyMark={handleReplyMark}
+      onResolveMark={handleResolveMark}
+      sendBlocked={sendWaitingReason}
+      onSendAndResolve={async (mark) => {
+        const report = await handleSendWaiting(mark.thread.id);
+        if (report && !report.untaken?.length) await handleResolveMark(mark, true);
+      }}
+      onDeleteMark={handleDeleteMark}
+    />
+  );
+  const commentsColumn = (
+    <PdfCommentsColumn
+      marks={marks}
+      pages={snapshot.pages}
+      version={currentVersionNumber}
+      activeId={activeMarkId}
+      onSelect={(mark) => {
+        const displayIdx = resolveMarkDisplayIndex(mark, snapshot.pages);
+        if (displayIdx !== null) scrollToPage(displayIdx);
+        setActiveMarkId(mark.thread.id);
+        setDraftAnchor(null);
+        setCardMinimized(false);
+        setCardJumpSeq((s) => s + 1);
+      }}
+      onLeave={leaveNote}
+      writing={inList && (activeMark || draftAnchor) ? noteCard : null}
+      draft={Boolean(draftAnchor)}
+      placement={docked ? notesPlacement : undefined}
+      onClose={wholeScreenActive ? undefined : toggleComments}
+      send={sendWaiting}
+    />
+  );
   return (
     <section
       ref={pane}
@@ -3660,12 +3812,13 @@ export function PdfFileViewer({
           ) : null}
         </div>
 
-        <div className="pdf-tb-grp">
+        <div className="pdf-tb-grp" role="group" aria-label="Comment">
+          <span className="pdf-tb-name" aria-hidden="true">Comment</span>
           <button
             type="button"
             className="pdf-tb-btn"
             aria-pressed={tool === "select"}
-            title="Select text or region to ask AI"
+            title="Select words, a thing on the page or an area"
             onClick={() => setTool("select")}
           >
             <MousePointer2 size={14} aria-hidden="true" />
@@ -3674,9 +3827,33 @@ export function PdfFileViewer({
           <button
             type="button"
             className="pdf-tb-btn"
+            disabled={loadState !== "ready" || isBusySaving}
+            aria-pressed={tool === "words"}
+            aria-label="Select text"
+            title="Select text"
+            onClick={() => setTool((t) => (t === "words" ? "select" : "words"))}
+          >
+            <TextCursor size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Text</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={loadState !== "ready" || isBusySaving}
+            aria-pressed={tool === "area"}
+            aria-label="Select an area"
+            title="Select an area and comment on it, with its picture"
+            onClick={() => setTool((t) => (t === "area" ? "select" : "area"))}
+          >
+            <Crosshair size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Area</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn"
             disabled={!canMutate}
             aria-pressed={tool === "highlight"}
-            title="Highlight region"
+            title="Highlight text, or an area"
             onClick={() => setTool((t) => (t === "highlight" ? "select" : "highlight"))}
           >
             <Highlighter size={14} aria-hidden="true" />
@@ -3699,28 +3876,6 @@ export function PdfFileViewer({
           </div>
           <button
             type="button"
-            className="pdf-tb-btn pdf-hide-narrow"
-            disabled={!canMutate}
-            aria-pressed={tool === "whiteout"}
-            title="Whiteout visual cover (does not strip underlying text)"
-            onClick={() => setTool((t) => (t === "whiteout" ? "select" : "whiteout"))}
-          >
-            <Eraser size={14} aria-hidden="true" />
-            <span className="pdf-tb-lbl">Whiteout</span>
-          </button>
-          <button
-            type="button"
-            className="pdf-tb-btn"
-            disabled={!canMutate}
-            aria-pressed={tool === "text"}
-            title="Add overlay text box"
-            onClick={() => setTool((t) => (t === "text" ? "select" : "text"))}
-          >
-            <Type size={14} aria-hidden="true" />
-            <span className="pdf-tb-lbl">Text</span>
-          </button>
-          <button
-            type="button"
             className="pdf-tb-btn"
             disabled={!canMutate}
             aria-pressed={tool === "note"}
@@ -3733,13 +3888,29 @@ export function PdfFileViewer({
           <button
             type="button"
             className="pdf-tb-btn"
-            disabled={loadState !== "ready" || isBusySaving}
-            aria-pressed={tool === "comment"}
-            title="Add beside-mark comment"
-            onClick={() => setTool((t) => (t === "comment" ? "select" : "comment"))}
+            disabled={!deliveryTargets.length}
+            title={deliveryTargets.length ? "Ask an agent about this PDF (Ctrl+K)" : deliveryUnavailableReason || "Link an agent to ask about this PDF"}
+            aria-label="Ask about the PDF"
+            onClick={() => { dismissTools(); askInputRef.current?.focus({ preventScroll: true }); }}
           >
-            <MessageSquare size={14} aria-hidden="true" />
-            <span className="pdf-tb-lbl">Comment</span>
+            <Sparkles size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Ask</span>
+          </button>
+        </div>
+
+        <div className="pdf-tb-grp" role="group" aria-label="Edit">
+          <span className="pdf-tb-name" aria-hidden="true">Edit</span>
+          <button
+            type="button"
+            className="pdf-tb-btn"
+            disabled={!canMutate}
+            aria-pressed={tool === "text"}
+            aria-label="Add text"
+            title="Add overlay text box"
+            onClick={() => setTool((t) => (t === "text" ? "select" : "text"))}
+          >
+            <Type size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Text</span>
           </button>
           <button
             type="button"
@@ -3751,6 +3922,17 @@ export function PdfFileViewer({
           >
             <PenTool size={14} aria-hidden="true" />
             <span className="pdf-tb-lbl">Draw</span>
+          </button>
+          <button
+            type="button"
+            className="pdf-tb-btn pdf-hide-narrow"
+            disabled={!canMutate}
+            aria-pressed={tool === "whiteout"}
+            title="Whiteout visual cover (does not strip underlying text)"
+            onClick={() => setTool((t) => (t === "whiteout" ? "select" : "whiteout"))}
+          >
+            <Eraser size={14} aria-hidden="true" />
+            <span className="pdf-tb-lbl">Whiteout</span>
           </button>
           <button
             type="button"
@@ -3768,7 +3950,7 @@ export function PdfFileViewer({
             type="button"
             className="pdf-tb-btn"
             disabled={isBusySaving || loadState !== "ready" || undoStack.length === 0}
-            title={topUndoLabel ? `Undo: ${topUndoLabel} (⌘Z)` : "Undo (⌘Z)"}
+            title={topUndoLabel ? `Undo: ${topUndoLabel} (Ctrl Z)` : "Undo (Ctrl Z)"}
             aria-label="Undo"
             onClick={() => void doUndo()}
           >
@@ -3778,7 +3960,7 @@ export function PdfFileViewer({
             type="button"
             className="pdf-tb-btn"
             disabled={isBusySaving || loadState !== "ready" || redoStack.length === 0}
-            title={topRedoLabel ? `Redo: ${topRedoLabel} (⇧⌘Z)` : "Redo (⇧⌘Z)"}
+            title={topRedoLabel ? `Redo: ${topRedoLabel} (Ctrl Shift Z)` : "Redo (Ctrl Shift Z)"}
             aria-label="Redo"
             onClick={() => void doRedo()}
           >
@@ -3791,7 +3973,7 @@ export function PdfFileViewer({
             type="button"
             className={`pdf-save-btn${isDirty ? " is-dirty" : ""}`}
             disabled={!editable || !isDirty || isBusySaving || aiSendPhase === "saving"}
-            title={isDirty ? "Save PDF changes (⌘S)" : "All changes saved"}
+            title={isDirty ? "Save PDF changes (Ctrl S)" : "All changes saved"}
             onClick={() => void handleManualSave()}
           >
             {aiSendPhase === "saving"
@@ -4067,31 +4249,7 @@ export function PdfFileViewer({
           );
         }}
         marks={marks}
-        activeMarkId={activeMarkId}
-        onSelectMark={(mark) => {
-          const displayIdx = resolveMarkDisplayIndex(mark, snapshot.pages);
-          if (displayIdx !== null) {
-            scrollToPage(displayIdx);
-          }
-          setActiveMarkId(mark.thread.id);
-          setDraftAnchor(null);
-          setCardMinimized(false);
-          setCardJumpSeq((s) => s + 1);
-        }}
-        sendFooter={
-          wholeScreenActive ? (
-            <ReviewSendIsland
-              waiting={waitingItems.length}
-              routes={routing.routes}
-              peerWarning={routing.peerWarning}
-              numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
-              disabledReason={sendWaitingReason}
-              busy={sendingMarkedPages}
-              phase={sendIsland.phase}
-              onSend={() => void handleSendWaiting()}
-            />
-          ) : null
-        }
+        comments={wholeScreenActive ? commentsColumn : null}
         annotations={snapshot.annotations}
         onSelectPage={scrollToPage}
       />
@@ -4157,12 +4315,11 @@ export function PdfFileViewer({
         </aside>
         )}
 
+        <div className="pdf-reading">
         <div className="pdf-stage-shell" ref={stageShellRef}>
           {docked ? (
             <PdfDock tool={tool} onTool={setTool} canMark={canMutate}
               percent={Math.round(zoomFactor * 100)} onSmaller={nextZoom(false)} onLarger={nextZoom(true)} onFit={() => setZoom("fit")}
-              askReason={deliveryTargets.length ? null : deliveryUnavailableReason || "Link an agent to ask about this PDF"}
-              onAsk={() => { dismissTools(); askInputRef.current?.focus({ preventScroll: true }); }}
               toolsId={toolsId} toolsShown={toolsVisible} attention={pendingSuggestions.length > 0}
               onTools={() => { if (toolsVisible) dismissTools(); else setToolsOpen(true); }} />
           ) : null}
@@ -4242,21 +4399,17 @@ export function PdfFileViewer({
                       setCardMinimized(false);
                       setCardJumpSeq((s) => s + 1);
                     }}
-                    activeSelection={inlineSelection}
-                    onSelectRegion={(sel) => {
-                      setInlineInitialPrompt("");
-                      setInlineSelection(sel);
-                      setAiSendError(null);
-                      if (aiSendPhase === "error") setAiSendPhase("idle");
-                    }}
-                    onClearSelection={() => setInlineSelection(null)}
-                    onStartCommentAnchor={(anchor) => {
+                    pick={pick?.pageId === item.id ? pick : null}
+                    onPick={choosePick}
+                    onHighlightLines={handleHighlightLines}
+                    onStartCommentAnchor={(anchor, picture) => {
                       setInlineSelection(null);
+                      setPick(null);
+                      setAreaPicture(picture ?? null);
                       setActiveMarkId(null);
                       setDraftAnchor(anchor);
                       setCardMinimized(false);
                       setCardJumpSeq((s) => s + 1);
-                      setTool("select");
                     }}
                   />
                 );
@@ -4273,6 +4426,37 @@ export function PdfFileViewer({
               </div>
             )}
           </div>
+
+          {pick && !inlineSelection && popoverBounds.anchor && popoverBounds.container ? (
+            <PdfSelectionBar
+              key={`${pick.pageId}:${pick.selection.rect.x}:${pick.selection.rect.y}:${pick.selection.quote ?? ""}`}
+              pick={pick}
+              anchor={popoverBounds.anchor}
+              container={popoverBounds.container}
+              canHighlight={canMutate}
+              onComment={() => {
+                const { page, rect, anchorKey, quote } = pick.selection;
+                setPick(null);
+                setActiveMarkId(null);
+                setAreaPicture(null);
+                setDraftAnchor({ page, ...rect, ...(anchorKey ? { key: anchorKey } : {}), ...(quote ? { quote } : {}) });
+                setCardMinimized(false);
+                setCardJumpSeq((s) => s + 1);
+              }}
+              onHighlight={() => {
+                handleHighlightLines(pick.pageId, pick.lines);
+                setPick(null);
+                document.getSelection()?.removeAllRanges();
+              }}
+              onAsk={() => {
+                setInlineInitialPrompt("");
+                setInlineSelection(pick.selection);
+                setPick(null);
+                setAiSendError(null);
+                if (aiSendPhase === "error") setAiSendPhase("idle");
+              }}
+            />
+          ) : null}
 
           {/* Select-to-Ask AI Popover */}
           <PdfInlineAskPopover
@@ -4302,6 +4486,7 @@ export function PdfFileViewer({
             onSwitchToComment={(sel) => {
               setInlineSelection(null);
               setActiveMarkId(null);
+              setAreaPicture(null);
               setDraftAnchor({
                 page: sel.page,
                 x: sel.rect.x,
@@ -4320,76 +4505,35 @@ export function PdfFileViewer({
             }}
           />
 
-          {/* The page's one Send island, bottom right (docked inside the Comments drawer in whole-screen). */}
-          {wholeScreenActive ? null : (
-            <ReviewSendIsland
-              waiting={waitingItems.length}
-              routes={routing.routes} peerWarning={routing.peerWarning}
-              numberOf={(id) => marks.find((m) => m.thread.id === id)?.number ?? 0}
-              disabledReason={sendWaitingReason}
-              busy={sendingMarkedPages}
-              phase={sendIsland.phase}
-              onSend={() => void handleSendWaiting()}
-            />
-          )}
+          {/* The one Send of the PDF: here, or under the comments while their column is open. */}
+          {wholeScreenActive || columnShown ? null : sendWaiting}
 
-          {/* Beside-Mark Floating Comment Card */}
-          <PdfMarkFloatingCard
-            stageRef={stageShellRef}
-            scrollRef={stageRef}
-            positionKey={file.path}
-            pageCount={pageCount}
-            pages={snapshot.pages}
-            displayWidth={zoomWidthPx}
-            zoom={zoomFactor}
-            jumpSeq={cardJumpSeq}
-            activeMark={activeMark}
-            draftAnchor={draftAnchor}
-            nextMarkNumber={nextMarkNumber}
-            path={file.path}
-            minimized={cardMinimized}
-            onMinimize={() => setCardMinimized(true)}
-            onRestore={() => setCardMinimized(false)}
-            onClose={() => {
-              setActiveMarkId(null);
-              setDraftAnchor(null);
-              setCardMinimized(false);
-            }}
-            targets={deliveryTargets}
-            selectedLinkId={reviewOwnerLinkId}
-            ownerSaving={fileOwnerMode && fileOwner?.saving}
-            sendPhase={aiSendPhase}
-            sendError={aiSendError}
-            busy={isBusySaving || sendingMarkedPages}
-            onCreateMark={handleCreateMark}
-            onReplyMark={handleReplyMark}
-            onResolveMark={handleResolveMark}
-            sendBlocked={sendWaitingReason}
-            onSendAndResolve={async (mark) => {
-              const report = await handleSendWaiting(mark.thread.id);
-              if (report && !report.untaken?.length) await handleResolveMark(mark, true);
-            }}
-            onDeleteMark={handleDeleteMark}
-          />
+          {inList ? null : noteCard}
+        </div>
+        {columnShown ? commentsColumn : null}
         </div>
 
         {/* Unified History & Undo Drawer */}
-        <PdfHistoryDrawer
-          open={historyOpen}
-          onClose={() => setHistoryOpen(false)}
-          undoEntries={undoStack}
-          redoEntries={redoStack}
-          canUndo={!isBusySaving && loadState === "ready" && undoStack.length > 0}
-          canRedo={!isBusySaving && loadState === "ready" && redoStack.length > 0}
-          onUndo={() => void doUndo()}
-          onRedo={() => void doRedo()}
-          versions={visibleVersions}
-          currentVersionNumber={currentVersionNumber}
-          pendingSuggestionsCount={pendingSuggestions.length}
-          restoringVersion={restoringVersion}
-          busy={isBusySaving}
-          onRestoreVersion={(ver) => void handleRestoreVersion(ver)}
-        />
+        {historyOpen ? (
+          <WindowSide id="history" label="History">
+            <PdfHistoryDrawer
+              open={historyOpen}
+              onClose={() => setHistoryOpen(false)}
+              undoEntries={undoStack}
+              redoEntries={redoStack}
+              canUndo={!isBusySaving && loadState === "ready" && undoStack.length > 0}
+              canRedo={!isBusySaving && loadState === "ready" && redoStack.length > 0}
+              onUndo={() => void doUndo()}
+              onRedo={() => void doRedo()}
+              versions={visibleVersions}
+              currentVersionNumber={currentVersionNumber}
+              pendingSuggestionsCount={pendingSuggestions.length}
+              restoringVersion={restoringVersion}
+              busy={isBusySaving}
+              onRestoreVersion={(ver) => void handleRestoreVersion(ver)}
+            />
+          </WindowSide>
+        ) : null}
       </div>
 
       {/* Always-present Docked Ambient AI Bar (Cmd/Ctrl+K) */}

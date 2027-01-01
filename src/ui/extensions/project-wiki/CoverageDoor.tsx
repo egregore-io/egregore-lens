@@ -12,7 +12,7 @@ export function CoverageDoor({ scope }: { scope: CoverageScope }) {
   const label = scope.ticket_id ? "Affected guides" : scope.slug ? "Contributing tickets" : "Documentation coverage";
   return <>
     <Button ref={trigger} size="sm" variant="ghost" aria-haspopup="dialog" onClick={() => setOpen(true)}>{label}</Button>
-    {open && <DialogFrame title={label} size="large" panelClassName="lens-coverage-dialog"
+    {open && <DialogFrame title={label} kind="shows" size="large" panelClassName="lens-coverage-dialog"
       onClose={() => setOpen(false)} closeLabel="Close coverage" returnFocusTo={trigger.current} closeOnOverlayMouseDown>
       <Suspense fallback={<p role="status">Reading documentation records…</p>}>
         <Coverage key={JSON.stringify(scope)} scope={scope}/>

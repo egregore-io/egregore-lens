@@ -58,7 +58,7 @@
   .lens-access-count, .lens-access-key > b {
     position: absolute; right: -5px; top: -5px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px;
     background: var(--lens-surface-selected); color: var(--lens-text-primary); box-shadow: 0 0 0 2px var(--lens-bg-primary);
-    font: 500 .78125rem/19px var(--lens-font-ui); font-variant-numeric: tabular-nums; text-align: center;
+    font: 500 var(--lens-text-note)/19px var(--lens-font-ui); font-variant-numeric: tabular-nums; text-align: center;
   }
   .lens-access-new { position: absolute; right: -2px; top: -2px; width: 9px; height: 9px; border-radius: 50%; background: var(--lens-text-primary); box-shadow: 0 0 0 2px var(--lens-bg-primary); }
   .lens-access-held {
@@ -103,8 +103,8 @@
     box-shadow: inset 0 0 0 1px var(--lens-border-strong), var(--drop);
   }
   .lens-access-hand:is(:hover, :focus-visible) strong { color: var(--lens-text-primary); }
-  .lens-access-fan:has(.lens-access-hand:hover) .lens-access-hand:not(:hover) > span { transform: translateY(5px); }
-  .lens-access-fan:has(.lens-access-hand:hover) .lens-access-key { opacity: .3; }
+  .lens-access-fan[data-over-hand] .lens-access-hand:not(:hover) > span { transform: translateY(5px); }
+  .lens-access-fan[data-over-hand] .lens-access-key { opacity: .3; }
   @keyframes lens-access-deal { from { opacity: 0; transform: rotate(0) translateY(-20px); } }
 
   /* Lists */
@@ -114,7 +114,7 @@
   .lens-access .lens-icon-button:not(.lens-access-conversation *) { flex: none; color: var(--lens-text-muted); }
   .lens-access .lens-icon-button:not(.lens-access-conversation *) svg { width: 14px; height: 14px; }
   .lens-access .lens-icon-button:not(.lens-access-conversation *):is(:hover, :focus-visible, [aria-pressed="true"]):not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
-  .lens-access-rows { min-height: 0; overflow: auto; padding: 2px 8px 10px; list-style: none; scrollbar-width: thin; }
+  .lens-access-rows { min-height: 0; overflow: auto; padding: 2px 8px 10px; list-style: none; }
   .lens-access-row {
     display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 1px 12px; align-items: center; width: 100%; padding: 10px;
     border: 0; border-radius: 12px; background: none; color: var(--lens-text-secondary); font: inherit; text-align: start;
@@ -146,7 +146,7 @@
   .lens-access-passing > .lens-button[data-lens-variant="primary"]:not(:disabled) { border: 0; border-radius: 16px; background: var(--lens-key-light, var(--lens-text-primary)); color: var(--lens-key-ink); }
 
   /* The card is the one of the pages; here it lies on the plate and needs none of its own. */
-  .lens-access-card { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .lens-access-card { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .lens-access-card .lens-need { padding: 16px 18px 14px; background: none; box-shadow: none; }
   .lens-access-card .lens-need-by { margin-inline-end: 32px; }
   .lens-access .lens-access-close { position: absolute; right: 10px; top: 14px; z-index: 1; }

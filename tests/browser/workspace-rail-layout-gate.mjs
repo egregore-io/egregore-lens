@@ -1074,9 +1074,10 @@ export async function runRailGate() {
       // The phone shell re-renders its nav once the runtime settles; retry the tap.
       const drawer = page.locator("[data-phone-more-drawer]");
       for (let attempt = 0; attempt < 5 && !(await drawer.isVisible().catch(() => false)); attempt += 1) {
-        await nav.getByRole("button", { name: "More", exact: true }).tap({ timeout: 4000 }).catch(() => {});
+        await nav.getByRole("button", { name: "Chats", exact: true }).tap({ timeout: 4000 }).catch(() => {});
         await page.waitForTimeout(300);
       }
+      await drawer.getByRole("button", { name: "Workspace", exact: true }).tap();
       await drawer.evaluate(
         (node) => Promise.all(node.getAnimations().map((a) => a.finished)));
       await waitForSections(page);

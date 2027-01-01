@@ -89,7 +89,7 @@ function installGracefulBridgeQuit({ app, bridge, extraStoppers = [], timeoutMs 
   let stopped = false;
 
   app.on("before-quit", (event) => {
-    if (stopped) return;
+    if (stopped || event?.defaultPrevented) return;
     if (quitting) {
       if (event && typeof event.preventDefault === "function") {
         event.preventDefault();

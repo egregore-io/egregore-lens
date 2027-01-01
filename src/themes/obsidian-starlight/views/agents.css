@@ -66,7 +66,7 @@
 /* With little width nobody can go round it: the moon stands above them. */
 @container sl-agents (max-width: 899px) {
   .sl-view.sl-agents {
-    & .sl-agents-sky { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: .625rem; padding: .5rem 1rem 1rem; overflow: auto; scrollbar-width: thin; }
+    & .sl-agents-sky { flex: 1; display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: .625rem; padding: .5rem 1rem 1rem; overflow: auto; }
     & .sl-agents-orbits { display: none; }
     & .sl-moon:not([data-far])::before { content: none; }
     & .sl-moon, & .sl-moon[data-far], & .sl-moon[data-far] ~ .sl-moon[data-far] { position: relative; inset: auto; translate: none; }

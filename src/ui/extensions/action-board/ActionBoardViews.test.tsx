@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { KanbanBoard, TickTickActionList, TriageRow } from "./ActionBoardViews";
+import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
+import { PhoneLanes } from "./PhoneBoard";
+import { PhoneTicketRow } from "./PhoneTicketRow";
 
 let restoreOverlay: (() => boolean) | undefined;
 vi.mock("@/lib/phoneHistory", () => ({
@@ -30,7 +32,7 @@ afterEach(() => {
 });
 
 describe("task aliases in rows", () => {
-  it("opens the original close action on hold while a nested status control stays direct", () => {
+  it("opens the original close action on hold", () => {
     document.documentElement.dataset.lensMobile = "true";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.useFakeTimers();
@@ -39,11 +41,8 @@ describe("task aliases in rows", () => {
       const onSelect = vi.fn();
       const onCloseTicket = vi.fn();
       const unnumbered = { ...item, ref: null };
-      render(<TriageRow phone selected={false} item={unnumbered} projectColor={null} onMove={onMove}
-        onSelect={onSelect} onCloseTicket={onCloseTicket} onReopenTicket={vi.fn()} />);
-      fireEvent.click(screen.getByRole("button", { name: "Close Write the notes…" }));
-      expect(onCloseTicket).toHaveBeenCalledOnce();
-      expect(onMove).not.toHaveBeenCalled();
+      render(<PhoneTicketRow item={unnumbered} onMove={onMove}
+        onOpen={onSelect} onCloseTicket={onCloseTicket} onReopenTicket={vi.fn()} />);
       const title = screen.getByText(item.title);
       const row = title.closest("[role=button]");
       fireEvent(title, new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
@@ -53,6 +52,7 @@ describe("task aliases in rows", () => {
       expect(restoreOverlay).toBeUndefined();
       fireEvent.click(within(menu).getByRole("button", { name: "Close…" }));
       expect(onCloseTicket).toHaveBeenCalledWith(unnumbered, row);
+      expect(onMove).not.toHaveBeenCalled();
       expect(onSelect).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
@@ -61,50 +61,25 @@ describe("task aliases in rows", () => {
     }
   });
 
-  it("keeps the phone toolbar focused and its status filter when ranked matches replace rows", () => {
-    document.documentElement.dataset.lensMobile = "true";
-    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-    try {
-      const done: ActionItem = { ...item, id: "d", ref: "T-8", title: "Published", status: "done" };
-      const props = { items: [item, done], selectedId: null, onMove: vi.fn(), onSelect: vi.fn() };
-      const toolbar = { searching: false, render: (statuses: React.ReactNode) => <div>{statuses}<input type="search" /></div> };
-      const { rerender } = render(<TickTickActionList {...props} phoneToolbar={toolbar} />);
-      fireEvent.click(screen.getByRole("button", { name: "Done 1" }));
-      const input = screen.getByRole("searchbox");
-      input.focus();
-      const results = vi.fn((_matches: ActionItem[]) => <div>Matches</div>);
-      rerender(<TickTickActionList {...props} phoneToolbar={{ ...toolbar, searching: true, results }} />);
-      expect(document.activeElement).toBe(input);
-      expect(results).toHaveBeenLastCalledWith([done]);
-      fireEvent.click(screen.getByRole("button", { name: "All 2" }));
-      expect(results).toHaveBeenLastCalledWith([item, done]);
-    } finally {
-      delete document.documentElement.dataset.lensMobile;
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("filters the phone list, previews a tap and opens the original ticket on a double tap", async () => {
+  it("shows one stage at a time on the phone, previews a tap and opens the original ticket on a double tap", async () => {
     document.documentElement.dataset.lensMobile = "true";
     vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} })));
     try {
       const onSelect = vi.fn();
-      const done: ActionItem = { ...item, id: "d", ref: "T-8", title: "Published", status: "done", description: "**Ready** for review.",
+      const done: ActionItem = { ...item, id: "d", ref: "T-8", title: "Published", status: "done", description: "**Ready** for review, see lens://project/p1/plans/tiered-delivery.",
         priority: "high", assignee: { type: "profile", id: "mika" } };
-      render(<TickTickActionList items={[item, done]} selectedId={null} onMove={vi.fn()} onSelect={onSelect} />);
-      const all = screen.getByRole("button", { name: "All 2" });
-      expect(all.getAttribute("aria-pressed")).toBe("true");
-      fireEvent.click(screen.getByRole("button", { name: "Done 1" }));
+      render(<PhoneLanes items={[item, done]} scope={null}>{rows => rows.map(row => <PhoneTicketRow key={row.id} item={row}
+        onOpen={() => onSelect(row.id)} onReopenTicket={vi.fn()} onCloseTicket={vi.fn()} onMoveToIdeas={vi.fn()} />)}</PhoneLanes>);
+      expect(screen.getByText(item.title)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /^Done/ }));
       expect(screen.queryByText(item.title)).toBeNull();
-      expect(document.querySelector(".lens-board-mobile-owner .lens-abl-own")).toBeTruthy();
-      expect(screen.getByText("High")).toBeTruthy();
+      expect(document.querySelector(".lens-phone-ticket .lens-abl-own")).toBeTruthy();
       const title = screen.getByText(done.title);
       fireEvent.click(title);
       expect(onSelect).not.toHaveBeenCalled();
       const preview = screen.getByRole("dialog");
       expect(within(preview).getByText(done.title)).toBeTruthy();
-      expect(within(preview).getByText("Ready for review.")).toBeTruthy();
-      expect(within(preview).queryByText("Priority · High")).toBeNull();
+      expect(within(preview).getByText("Ready for review, see Tiered delivery.")).toBeTruthy();
       expect(onSelect).not.toHaveBeenCalled();
       fireEvent.click(within(preview).getByRole("button", { name: "Close" }));
       fireEvent.click(title, { detail: 1 });
@@ -120,7 +95,7 @@ describe("task aliases in rows", () => {
       expect(onSelect).toHaveBeenCalledTimes(1);
       fireEvent.click(within(menu).getByRole("button", { name: "Close" }));
       expect(restoreOverlay).toBeUndefined();
-      fireEvent.click(all);
+      fireEvent.click(screen.getByRole("button", { name: /^To do/ }));
       expect(screen.getByText(item.title)).toBeTruthy();
     } finally {
       delete document.documentElement.dataset.lensMobile;

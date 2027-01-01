@@ -1087,6 +1087,12 @@ class ActionItem(BaseModel):
     # Output only (D6): projected from the active review round's
     # ``reviewed_by`` link in ``board_links`` — never a stored reviewer field.
     activeReview: dict[str, Any] | None = None
+    # Output only (D6): projected from the ticket's standing planned
+    # ``reviewed_by`` link or project default reviewer — never stored in item_json.
+    plannedReviewerId: str | None = None
+    plannedReviewerSource: str | None = None
+    # Input only on create: standing or active reviewer to link via ``reviewed_by``.
+    reviewerId: str | None = None
     acceptance_criteria: str = ""
     origin: ActionItemOrigin = ActionItemOrigin()
     parent_id: str | None = None

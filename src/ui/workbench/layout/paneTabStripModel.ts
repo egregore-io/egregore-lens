@@ -38,6 +38,13 @@ export function computeTabOverflow(
   return { visible, hidden: all.filter((index) => !visible.includes(index)) };
 }
 
+/** Where only a few tabs have a place: the open one, and so many of the others from the end, where new ones come in. */
+export function openAndLastTabs(count: number, activeIndex: number, others: number): { visible: number[]; hidden: number[] } {
+  const rest = Array.from({ length: count }, (_, index) => index).filter((index) => index !== activeIndex);
+  const hidden = rest.slice(0, Math.max(0, rest.length - others));
+  return { visible: Array.from({ length: count }, (_, index) => index).filter((index) => !hidden.includes(index)), hidden };
+}
+
 export type PaneDropZone = PaneEdge | "center";
 
 /**

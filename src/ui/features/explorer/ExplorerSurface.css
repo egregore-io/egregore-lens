@@ -1,6 +1,5 @@
-.explorer-surface {
-  --explorer-head-height: 32px;
-  --explorer-head-control-height: 28px;
+.explorer-surface,
+.lens-ws-right-slot .file-version-rail {
   --file-version-accent: var(--lens-accent);
   --file-version-accent-soft: color-mix(
     in srgb,
@@ -9,6 +8,11 @@
   );
   --file-version-border: var(--lens-border-subtle);
   --file-version-surface: var(--lens-bg-secondary);
+}
+
+.explorer-surface {
+  --explorer-head-height: 32px;
+  --explorer-head-control-height: 28px;
   display: grid;
   height: 100%;
   min-height: 0;
@@ -1109,7 +1113,6 @@
   gap: var(--lens-space-1);
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .file-preview-tab-shell {
@@ -1990,7 +1993,7 @@
 }
 
 .files-pane-head:hover .files-pane-path-strip,
-.lens-surface-frame:has(> .lens-surface-frame-row:hover) .files-pane-path-strip,
+.lens-surface-frame-row:hover ~ * .files-pane-path-strip,
 .files-pane-head:has(:focus-visible) .files-pane-path-strip,
 .files-pane-path-strip:focus-within,
 .files-pane-path-strip[data-revealed="true"] {
@@ -2209,3 +2212,20 @@ html[data-lens-phone] {
     min-width: 44px;
   }
 }
+
+/* The list of files as a page of the phone: under one large title, without the bar of the open file. */
+html[data-lens-phone] .explorer-surface[data-phone-page] {
+  background: var(--phone-ground);
+  & .files-rail-head { display: none; }
+  & .explorer-browser-scroll { height: 100%; padding-block-end: 24px; scrollbar-width: none; }
+  & .file-path-bar { height: var(--phone-box); margin-block: 4px 8px; border-radius: var(--phone-box-round); & input { font-size: max(16px, 1rem); } }
+  & .explorer-browser-workspace { border: 0; }
+}
+html[data-lens-phone] .explorer-surface {
+  & .editor-project-files { padding: 0 var(--phone-side); }
+  & .editor-project-files-title, & .explorer-browser-workspace > h2 { margin: 0; padding-inline: 0; line-height: var(--phone-press); color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+  & .explorer-browser-workspace > h2 { padding-inline: var(--phone-side); }
+  & .editor-project-files-row { min-height: 44px; gap: 12px; border-radius: 0; color: var(--lens-text-primary); font-size: 1rem; background: none; & svg { width: 17px; height: 17px; } }
+  & .editor-project-files-children { margin-inline-start: 8px; border: 0; }
+}
+html[data-lens-phone] .explorer-browser-workspace .file-tree-pane > .lens-input { width: auto; min-height: var(--phone-press); margin: 0 var(--phone-side) 6px; padding-inline: 16px; border-radius: 22px; font-size: max(16px, 1rem); }

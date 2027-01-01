@@ -11,7 +11,8 @@ import {
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import type { ExtensionAssistantMessage } from "@/ports";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import { surfaceUserActionError } from "@/ui/extensions/host";
+import { captureIntoEmpty, surfaceUserActionError, useCommentVoice } from "@/ui/extensions/host";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 
 export interface ExtensionAssistantComposerProps {
   chat?: ChatContract | null;
@@ -44,6 +45,10 @@ export function ExtensionAssistantComposer({
   const [draft, setDraft] = useState("");
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [heard, setHeard] = useState("");
+  const phone = usePhoneLayout();
+  const Voice = useCommentVoice();
   const submitInFlightRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const historyProps = { [historyAttribute]: true };
@@ -123,6 +128,7 @@ export function ExtensionAssistantComposer({
           </PopoverContent>
         </Popover>
         <Textarea
+          ref={field}
           autoFocus
           disabled={resolvedDisabled}
           rows={1}
@@ -133,9 +139,10 @@ export function ExtensionAssistantComposer({
             event.preventDefault();
             void submit();
           }}
-          placeholder={resolvedPlaceholder}
+          placeholder={heard || resolvedPlaceholder}
           className="lens-ext-composer-textarea"
         />
+        {phone && Voice && !draft && !resolvedDisabled ? <Voice fallback={<></>} capture={captureIntoEmpty(() => field.current, setHeard, setDraft)} /> : null}
         <IconButton
           type="button"
           title={submitLabel}

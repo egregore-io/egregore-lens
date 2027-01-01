@@ -7,6 +7,7 @@
  * forward-compatible bridge fields without fabricating missing numbers or text.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { humanProjectName } from "@/lib/humanLabels";
 import { jobCadence, jobNeedsAttention, jobSearchText, jobStatus } from "./JobParts";
 import {
@@ -504,7 +505,7 @@ export function clockTime(iso: string | null, nowMs: number): string {
   const ms = iso ? Date.parse(iso) : Number.NaN;
   if (!Number.isFinite(ms)) return "";
   const at = new Date(ms);
-  const time = `${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")}`;
+  const time = timeOfDay(at, { hour: "numeric", minute: "2-digit" }, "en-GB");
   if (at.toDateString() === new Date(nowMs).toDateString()) return time;
   return `${at.getDate()} ${at.toLocaleString("en-US", { month: "short" })}, ${time}`;
 }

@@ -24,12 +24,10 @@ import { isGenericLocalActor, isOpaqueSessionId } from "@/lib/humanLabels";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import {
   SOURCE_LABEL,
-  PRIORITY_LABEL,
   statusLabel,
   actionDisplayTitle,
   addDays,
   storyCards,
-  taskType,
   subtasksByStory,
   toDateKey,
   waitingOnLabel,
@@ -46,18 +44,15 @@ import {
 
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta, ActionItemSignals } from "./ActionBoardCard";
-import { BoardMarks, BoardProgress } from "./BoardProgress";
-import { LibraryColumns, Owner } from "./ActionBoardList";
+import { LibraryColumns } from "./ActionBoardList";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
 import { JiraChip } from "./jira/JiraChip";
 import { UncountedTag, useListContext } from "./ActionBoardList";
-import { listComparator, listSignals, subtaskProgress, type ListSort } from "./actionBoardListModel";
+import { listComparator, listSignals, type ListSort } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
 import { useActionBoardVirtualList } from "./useActionBoardVirtualList";
-import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
-import { usePhoneTicketRow } from "./PhoneTicketRow";
 import { countedActionItems } from "./actionBoardColumns";
 import "./action-board-mobile.css";
 import "./boardLibraryKanban.css";
@@ -244,8 +239,6 @@ export function useFoldChoices(key: string, scope: string | null, foldedByDefaul
 export function TickTickActionList({
   flat = false,
   sort = "triage",
-  singleStatus = false,
-  phoneToolbar,
   inline,
   compact = false,
   items,
@@ -258,14 +251,8 @@ export function TickTickActionList({
   allItems,
   onCreateSubtask,
 }: {
-  phoneToolbar?: {
-    searching: boolean;
-    render: (statuses: ReactNode) => ReactNode;
-    results?: (filtered: ActionItem[]) => ReactNode;
-  };
   flat?: boolean;
   sort?: ListSort;
-  singleStatus?: boolean;
   inline?: InlineTask;
   compact?: boolean;
   items: ActionItem[];
@@ -289,8 +276,8 @@ export function TickTickActionList({
   const whole = allItems ?? items;
   // Stories and standalone rows; a story whose subtask alone matched shows with it revealed.
   const { cards, revealed } = useMemo(
-    () => (singleStatus ? { cards: items, revealed: new Set<string>() } : storyCards(items, whole)),
-    [items, singleStatus, whole],
+    () => storyCards(items, whole),
+    [items, whole],
   );
   // A subtask opens in a task tab of its own when it has a ref (it has no row to open under).
   const openTask = useOpenTaskTabOptional();
@@ -309,16 +296,12 @@ export function TickTickActionList({
   );
   const attempt = useMemo(() => boardAttempt(setError), []);
   const rowClose = useBoardRowCloseHost({ items: whole, onError: setError });
-  const ungrouped = flat && !singleStatus;
   const groups = useMemo(
     () =>
       statusColumns(cards, scope)
-        // Phone Kanban is the same ranked column as desktop. Only List has a separate sort picker.
-        .map((group) =>
-          singleStatus || ungrouped ? group : { ...group, items: [...group.items].sort(listComparator(sort)) },
-        )
+        .map((group) => flat ? group : { ...group, items: [...group.items].sort(listComparator(sort)) })
         .filter((group) => group.items.length > 0),
-    [cards, scope, singleStatus, ungrouped, sort, columnsRevision],
+    [cards, scope, flat, sort, columnsRevision],
   );
   // Done sections start folded: finished work is reference, not the list to work from.
   const doneSections = useMemo(
@@ -326,22 +309,9 @@ export function TickTickActionList({
     [groups],
   );
   const { isFolded, toggleFold } = useFoldChoices(FOLDED_GROUPS_KEY, scope, (status) => doneSections.has(status));
-  const phone = usePhoneLayout() && !compact && !inline;
-  const [phoneFilter, setPhoneFilter] = useState<{ scope: string | null; status: string } | null>(null);
-  const active = (!ungrouped && phone && phoneFilter?.scope === scope
-    ? groups.find(group => group.status === phoneFilter.status) : undefined) ??
-    (singleStatus ? groups[0] : undefined);
-  const missingPhoneFilter = !ungrouped && phone && phoneToolbar?.searching && phoneFilter?.scope === scope;
   const visibleGroups = useMemo(
-    () =>
-      active
-        ? [active]
-        : missingPhoneFilter
-          ? []
-          : ungrouped && groups.length
-            ? [{ ...groups[0], items: [...cards].sort(listComparator(sort)) }]
-            : groups,
-    [active, missingPhoneFilter, ungrouped, groups, cards, sort],
+    () => flat && groups.length ? [{ ...groups[0], items: [...cards].sort(listComparator(sort)) }] : groups,
+    [flat, groups, cards, sort],
   );
 
   type TriageGroup = (typeof groups)[number];
@@ -353,15 +323,15 @@ export function TickTickActionList({
   const virtualEntries = useMemo<TriageVirtualEntry[]>(() => {
     const next: TriageVirtualEntry[] = [];
     for (const group of visibleGroups) {
-      if (!phone && !ungrouped) next.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
-      if (phone || ungrouped || !isFolded(group.status)) {
+      if (!flat) next.push({ kind: "group-head", key: `head:${group.status}`, estimatePx: 34, group });
+      if (flat || !isFolded(group.status)) {
         for (const item of group.items) {
-          next.push({ kind: "item", key: `item:${item.id}`, estimatePx: phone ? 124 : projectNames ? 68 : 38, group, item });
+          next.push({ kind: "item", key: `item:${item.id}`, estimatePx: projectNames ? 68 : 38, group, item });
         }
       }
     }
     return next;
-  }, [visibleGroups, phone, ungrouped, projectNames, foldKey]);
+  }, [visibleGroups, flat, projectNames, foldKey]);
 
   const renderGroupHead = (group: TriageGroup) => (
     <SectionHeaderCount
@@ -393,13 +363,10 @@ export function TickTickActionList({
   const renderItem = (item: ActionItem) => (
     <div className="lens-board-triage-item" data-open={inline?.openId === item.id ? "true" : undefined}>
       <TriageRow
-        library={!!projectNames && !phone}
+        library={!!projectNames}
         disclosureProps={disclosure(item, inline)}
         item={item}
         compact={compact}
-        phone={phone}
-        phoneList={phone && !singleStatus}
-        subtasks={stories.get(item.id)}
         projectName={projectNames?.get(item.egregoreProjectId || item.project || "")}
         projectColor={
           item.project ? (projectColors.get(item.project) ?? null) : null
@@ -414,7 +381,7 @@ export function TickTickActionList({
       {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
       {inline?.openId === item.id && inline.content}
       {/* An open task lists its own subtasks: the folded line steps aside. */}
-      {singleStatus || inline?.openId === item.id ? null : <StorySubtasks
+      {inline?.openId === item.id ? null : <StorySubtasks
         story={item}
         subtasks={stories.get(item.id) ?? []}
         defaultOpen={revealed.has(item.id)}
@@ -428,43 +395,18 @@ export function TickTickActionList({
     </div>
   );
 
-  const statuses = phone && !ungrouped && (
-      <div role="group" aria-label={said(scope, "Filter tickets by status")} className="lens-board-mobile-filters">
-        {!singleStatus && <button type="button" aria-pressed={!active} onClick={() => setPhoneFilter(null)}>
-          All {countedActionItems(cards).length}
-        </button>}
-        {groups.map(group => (
-          <button key={group.status} type="button" aria-pressed={active === group}
-            onClick={() => setPhoneFilter({ scope, status: group.status })}>
-            {group.column?.name ?? group.label ?? statusLabel(group.status)} {countedActionItems(group.items).length}
-          </button>
-        ))}
-      </div>
-    );
-  if (phone && phoneToolbar?.results) {
-    // Filter tickets directly, before story roll-up can hide matching children.
-    const narrowed = singleStatus || phoneFilter?.scope === scope
-      ? statusColumns(items, scope).find(group => group.status === active?.status)?.items ?? []
-      : items;
-    return <>{phoneToolbar.render(statuses)}{phoneToolbar.results(narrowed)}</>;
-  }
   return (
     <>
-    {phone && phoneToolbar ? phoneToolbar.render(statuses) : statuses}
-    {projectNames && !phone && <LibraryColumns projectId={scope} />}
+    {projectNames && <LibraryColumns projectId={scope} />}
     <VirtualizedTriageRows
       virtualEntries={virtualEntries}
       visibleGroups={visibleGroups}
-      phone={phone}
-      ungrouped={ungrouped}
+      flat={flat}
       isFolded={isFolded}
       renderGroupHead={renderGroupHead}
       renderItem={renderItem}
       headerContent={
         <>
-          {phone && phoneToolbar && !visibleGroups.length && (
-            <p role="status">{said(scope, phoneToolbar.searching ? "No matching tickets" : "No tickets yet")}</p>
-          )}
           <TicketOwnerNamesSource projectIds={scope === null ? items.map((item) => item.egregoreProjectId) : [scope]} />
           {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
           {rowClose.noticeBanner}
@@ -484,8 +426,7 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
 >({
   virtualEntries,
   visibleGroups,
-  phone,
-  ungrouped,
+  flat,
   isFolded,
   renderGroupHead,
   renderItem,
@@ -494,8 +435,7 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
 }: {
   virtualEntries: readonly TEntry[];
   visibleGroups: readonly TGroup[];
-  phone: boolean;
-  ungrouped: boolean;
+  flat: boolean;
   isFolded: (status: string) => boolean;
   renderGroupHead: (group: TGroup) => ReactNode;
   renderItem: (item: ActionItem) => ReactNode;
@@ -505,7 +445,7 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
   const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } =
     useActionBoardVirtualList(virtualEntries);
   return (
-    <div ref={containerRef} data-lens-opening-pending={pendingProbe ? "" : undefined} className="lens-board-triage" data-phone-list={phone || undefined}>
+    <div ref={containerRef} data-lens-opening-pending={pendingProbe ? "" : undefined} className="lens-board-triage">
       {headerContent}
       {pendingProbe ? null : virtualize ? (
         <div
@@ -545,8 +485,8 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
           className="lens-board-triage-group"
           data-status={group.status}
         >
-          {!phone && !ungrouped && renderGroupHead(group)}
-          {!phone && !ungrouped && isFolded(group.status) ? null : group.items.map((item) => (
+          {!flat && renderGroupHead(group)}
+          {!flat && isFolded(group.status) ? null : group.items.map((item) => (
             <Fragment key={item.id}>
               {renderItem(item)}
             </Fragment>
@@ -564,8 +504,7 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
 >(props: {
   virtualEntries: readonly TEntry[];
   visibleGroups: readonly TGroup[];
-  phone: boolean;
-  ungrouped: boolean;
+  flat: boolean;
   isFolded: (status: string) => boolean;
   renderGroupHead: (group: TGroup) => ReactNode;
   renderItem: (item: ActionItem) => ReactNode;
@@ -576,11 +515,8 @@ const VirtualizedTriageRows = memo(function VirtualizedTriageRows<
 /** One list row; the Projects view renders the same row. */
 export const TriageRow = memo(function TriageRow({
   library = false,
-  subtasks,
   disclosureProps,
   compact = false,
-  phone = false,
-  phoneList = false,
   item,
   onMove,
   onSelect,
@@ -594,9 +530,6 @@ export const TriageRow = memo(function TriageRow({
   library?: boolean;
   disclosureProps?: ReturnType<typeof disclosure>;
   compact?: boolean;
-  phone?: boolean;
-  phoneList?: boolean;
-  subtasks?: readonly ActionItem[];
   item: ActionItem;
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
   onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
@@ -617,7 +550,6 @@ export const TriageRow = memo(function TriageRow({
         ? "agent"
         : ownerDisplay(item.egregoreProjectId, rawWaitingOn).name || rawWaitingOn
     : "";
-  const progress = phone && !phoneList && subtasks && subtaskProgress(subtasks);
   const done = isDone(item);
   // Follows its board's columns (a memoised row too: the outline), so "done" is current.
   useActionColumnsRevision();
@@ -630,10 +562,6 @@ export const TriageRow = memo(function TriageRow({
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
-  const { gesture, sheet } = usePhoneTicketRow({
-    item, onCloseTicket, onReopenTicket, onMoveToIdeas,
-    onOpen: () => onSelect(item.id),
-  });
   const statusButton = (
     <button
       type="button"
@@ -653,16 +581,13 @@ export const TriageRow = memo(function TriageRow({
     </button>
   );
   return (
-    <>
     <ClickableRow
-      {...gesture}
       {...disclosureProps}
       className={cn("lens-board-triage-row", library && "lens-abl-row")}
       data-kind={library ? itemKind(item) : undefined}
       data-status={library ? item.status : undefined}
       data-has-menu={library && onCloseTicket && onReopenTicket ? "true" : undefined}
       data-stage={statusStage(item.status, item.egregoreProjectId || "")}
-      data-board-type={phone ? taskType(item)?.toLowerCase() || "ticket" : undefined}
       data-selected={selected ? "true" : "false"}
       data-done={done ? "true" : "false"}
       onPress={() => onSelect(item.id)}
@@ -685,21 +610,7 @@ export const TriageRow = memo(function TriageRow({
           <ActionItemSignals item={item} />
         </span>
       </span> : <span className="lens-board-triage-title" title={title}>{title}</span>}
-      {phone && <>
-        <span className="lens-board-mobile-head">
-          <JiraChip sync={item.jira} compact />
-          <span className="ab-triage-stage">{libraryStageLabel(item)}</span>
-          <BoardMarks item={item} />
-          {["urgent", "high"].includes(item.priority) && <span className="lens-board-mobile-priority">{PRIORITY_LABEL[item.priority]}</span>}
-        </span>
-        <BoardProgress item={item} compact list={phoneList} />
-        <span className="lens-board-mobile-owner">
-          {progress && <span>{progress.done}/{progress.total} subtasks</span>}
-          <Owner item={item} reviewing={item.status === "in_review"} library={!!projectName} />
-          {(projectName || item.project) && <span className="lens-board-card-project">· {projectName || item.project}</span>}
-        </span>
-      </>}
-      {!library && !phone && !compact && (
+      {!library && !compact && (
         <>
           {item.linearKey ? (
             <span className="lens-board-triage-key">{item.linearKey}</span>
@@ -727,14 +638,12 @@ export const TriageRow = memo(function TriageRow({
           </span>}
         </>
       )}
-      {!phone && <ActionItemMeta library={library} item={item} />}
+      <ActionItemMeta library={library} item={item} />
       {library && <ChevronRight className="abl-arrow" aria-hidden="true" />}
       {onCloseTicket && onReopenTicket ? (
         <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </ClickableRow>
-    {sheet}
-    </>
   );
 });
 
@@ -1431,7 +1340,7 @@ export function CalendarProjection({
   );
 }
 
-function actionCalendarKey(item: ActionItem) {
+export function actionCalendarKey(item: ActionItem) {
   if (item.scheduledStart) return item.scheduledStart.slice(0, 10);
   if (item.dueDate) return item.dueDate;
   return "";

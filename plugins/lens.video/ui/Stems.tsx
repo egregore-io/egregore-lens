@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { FPS } from "./cut";
+import { decodeSound, measureSound, SOUND_RATE, SoundTooLong } from "./audio";
 import { useMedia } from "./media";
 import {
   resolveSoundChannel,
@@ -107,14 +108,13 @@ function SoundLayerRow({
             if (!file || !store) return;
             set("Loading…");
             try {
-              if (file.size > 32 * 1024 * 1024 || !file.type.startsWith("audio/")) throw Error();
-              const data = await new OfflineAudioContext(1, 1, 24000).decodeAudioData(await file.arrayBuffer());
-              if (!data.duration || data.duration > 1800) throw Error();
+              if (!file.type.startsWith("audio/")) throw Error("Choose a sound file.");
+              await measureSound(file, SOUND_RATE);
               const id = await store.putMedia(file);
               onMedia({ name: file.name.slice(0, 120), id });
               set("");
-            } catch {
-              set("Choose decodable audio up to 32 MiB and 30 minutes.");
+            } catch (reason) {
+              set(reason instanceof Error ? reason.message : "This sound could not be loaded.");
             }
           }}
         />
@@ -241,8 +241,8 @@ export function useStemBuffers(
         .then((buffers) => {
           if (!ctl.signal.aborted) set({ buffers });
         })
-        .catch(() => {
-          if (!ctl.signal.aborted) set({ buffers: {}, error: "Audio lane unavailable" });
+        .catch((reason) => {
+          if (!ctl.signal.aborted) set({ buffers: {}, error: reason instanceof SoundTooLong ? reason.message : "Audio lane unavailable" });
         });
     }
     return () => ctl.abort();
@@ -258,12 +258,14 @@ export async function loadAudioLayerBuffers(
 ): Promise<Buffers> {
   const buffers: Buffers = {};
   const byMediaId = new Map<string, AudioBuffer>();
+  let held = 0;
   const decodeMedia = async (mediaId: string): Promise<AudioBuffer> => {
     let decoded = byMediaId.get(mediaId);
     if (!decoded) {
       const blob = await store.getMedia(mediaId, signal);
-      decoded = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await blob.arrayBuffer());
+      decoded = await decodeSound(blob, SOUND_RATE, held);
       signal.throwIfAborted();
+      held += decoded.length * decoded.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
       byMediaId.set(mediaId, decoded);
     }
     buffers[mediaId] = decoded;

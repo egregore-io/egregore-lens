@@ -189,6 +189,7 @@ export function LeftRail({
       data-testid={folded ? "rail-spine" : "merged-rail"}
       data-folded={folded ? "" : undefined}
       data-whole-screen={wholeScreen ? "true" : undefined}
+      data-settings={settings.active || undefined}
     >
       <div className="lens-lr-top">
         <button
@@ -349,7 +350,7 @@ export function LeftRail({
               const shown = activeOwnTab?.id === tab.id;
               return (
                 <Side key={tab.id} shown={shown}>
-                  <OwnHalf shown={shown}>{tab.content}</OwnHalf>
+                  <OwnHalf id={tab.id} shown={shown}>{tab.content}</OwnHalf>
                 </Side>
               );
             })
@@ -388,7 +389,7 @@ function Side({ shown, children }: { shown: boolean; children: ReactNode }) {
   );
 }
 
-function OwnHalf({ shown, children }: { shown: boolean; children: ReactNode }) {
+function OwnHalf({ id, shown, children }: { id: string; shown: boolean; children: ReactNode }) {
   const roll = useRef<HTMLDivElement>(null);
   useSlidingPlate(roll);
   useListGlide(roll, shown);
@@ -404,6 +405,7 @@ function OwnHalf({ shown, children }: { shown: boolean; children: ReactNode }) {
       ref={roll}
       data-shown={shown || undefined}
       data-half="window"
+      data-tab={id}
     >
       {children}
     </div>

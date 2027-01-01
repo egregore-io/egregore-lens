@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { LENS_NEEDS_YOU_REFRESH_EVENT } from "@/lib/protocol";
+import { PhonePlace } from "@/ui/workbench/frame/phonePlaces";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import type { NeedsYouItem, NeedsYouListResult } from "@/runtime/types/projects";
 import type { WaitingAgentRequest } from "@/ports/attention";
@@ -199,7 +200,7 @@ function wrap(children: ReactNode) {
   const runtime = createTestRuntime({
     actionItems: { listNeedsYou, resolveNeedsYou } as never,
   });
-  return <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>;
+  return <LensRuntimeProvider runtime={runtime}><PhonePlace name="needs" className="" />{children}</LensRuntimeProvider>;
 }
 
 const pill = () => screen.getByRole("button", { name: /^Needs you/ });
@@ -287,7 +288,7 @@ describe("NeedsYouBadge", () => {
     render(wrap(<NeedsYouBadge requests={[]} />));
     fireEvent.click(await screen.findByRole("button", { name: /^Needs you/ }));
     const panel = screen.getByRole("dialog", { name: "Needs you" });
-    expect(panel.textContent).toContain("oldest first");
+    expect(panel.textContent).toContain("Oldest first");
     expect(await within(panel).findByRole("article", { name: "Decision D-14" })).toBeTruthy();
     expect(decisionCard.props.at(-1)).toMatchObject({ decisionRef: "D-14", projectId: "lens", allPages: true });
     expect(within(panel).getByText("1/2")).toBeTruthy();
@@ -530,7 +531,7 @@ describe("NeedsYouBadge", () => {
   });
 });
 
-describe("phone Needs you strip", () => {
+describe("the number at the top of the phone", () => {
   const accountId = "acc_01MA4YHMDMG13N000000000000";
   const link = `lens://settings/accounts?action=sign_in&harness=agy&accountId=${accountId}`;
   const linked = (sign_in_url: string) => ({
@@ -579,12 +580,11 @@ describe("phone Needs you strip", () => {
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("names the account in the phone strip and sheet and keeps a real agent target", async () => {
+  it("names the account in the sign and the card and keeps a real agent target", async () => {
     open = [{ ...systemSignIn, metadata: { ...systemSignIn.metadata, agentName: "peer", sessionId: "s_peer" } }];
     render(wrap(<NeedsYouBadge requests={[]} />));
     const strip = await screen.findByRole("button", { name: /Needs you: 1 · System · Antigravity, Personal Google: sign in again/ });
-    expect(strip.querySelector(".lens-request-avatar")).toBeNull();
-    expect(strip.querySelector(".lucide-shield")).toBeTruthy();
+    expect(strip.textContent).toBe("1");
     fireEvent.click(strip);
     const sheet = await screen.findByRole("dialog");
     expect(within(sheet).getByText("System")).toBeTruthy();
@@ -596,32 +596,28 @@ describe("phone Needs you strip", () => {
     open = [{ ...systemSignIn, agent_name: name, metadata: { harness: "agy", accountLabel: null } }];
     render(wrap(<NeedsYouBadge requests={[]} />));
     const strip = await screen.findByRole("button", { name: /System · Antigravity: sign in again/ });
-    expect(strip.querySelector(".lens-request-avatar")).toBeNull();
-    expect(strip.textContent).not.toContain("acc_work");
+    expect(strip.getAttribute("aria-label")).not.toContain("acc_work");
   });
 
   it.each([["peer", undefined], ["nexus-daemon", "unknown"], ["nexus-accounts", "agent"]])(
-    "keeps the avatar for %s with kind %s", async (name, requesterKind) => {
+    "names %s with kind %s", async (name, requesterKind) => {
       open = [{ ...command, agent_name: name!, metadata: { requesterKind } }];
       render(wrap(<NeedsYouBadge requests={[]} />));
       const strip = await screen.findByRole("button", { name: /Needs you: 1/ });
-      expect(strip.querySelector(".lens-request-avatar")).toBeTruthy();
-      expect(strip.textContent).toContain(name);
+      expect(strip.getAttribute("aria-label")).toContain(name);
     },
   );
 
-  it("opens on the blocking agent without reordering the sheet or replaying the sweep", async () => {
+  it("opens on the blocking agent without reordering the card", async () => {
     open = [command];
     render(wrap(<NeedsYouBadge requests={[permission("perm", T0 - 60_000)]} />));
     const strip = await screen.findByRole("button", { name: "Needs you: 2 · Bot · git push origin main · 1m" });
-    const sweep = strip.querySelector(".lens-request-sweep");
-    expect(sweep).toBeTruthy();
     fireEvent.click(strip);
     const sheet = await screen.findByRole("dialog", { name: "Needs you" });
     expect(within(sheet).getByText("2/2")).toBeTruthy();
     expect(within(sheet).getByRole("button", { name: "Allow" })).toBeTruthy();
     fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
-    expect(pill().querySelector(".lens-request-sweep")).toBe(sweep);
+    expect(pill()).toBe(strip);
   });
 
   it("prefers an expiring question, then falls back to the oldest and vanishes at zero", async () => {
@@ -633,10 +629,10 @@ describe("phone Needs you strip", () => {
     const refresh = () => act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
     open = [decision];
     refresh();
-    await waitFor(() => expect(strip.textContent).toContain("Sync default"));
-    expect(strip.textContent).toContain("needs you");
+    await waitFor(() => expect(strip.getAttribute("aria-label")).toContain("Sync default"));
+    expect(strip.textContent).toBe("1");
     open = [];
     refresh();
-    await waitFor(() => expect(document.querySelector(".lens-request-strip")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Needs you/ })).toBeNull());
   });
 });

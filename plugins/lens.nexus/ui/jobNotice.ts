@@ -31,7 +31,7 @@ export type StructuredNoticeSummary = Readonly<{
 const WATCHER_SOURCE_RE = /(?:^|[-_.])(watch|watcher|monitor|healthcheck|health-check)$|watch/i;
 const REMINDER_SOURCE_RE = /remind|alarm|timer|schedule/i;
 const ROUTINE_SOURCE_RE =
-  /^(?:pm-notice|build-queue|auto-continue|mockup-comments|lens\.action-board)$|(?:^|[-_.])(cron|job|routine|sweep|digest|sync|notice|queue|bot|comments)$/i;
+  /^(?:pm-notice|auto-continue|mockup-comments|lens\.action-board)$|(?:^|[-_.])(cron|job|routine|sweep|digest|sync|notice|queue|bot|comments)$/i;
 
 const WATCHER_BODY_RE = /^(?:build\s+box\s+alert|watcher\s+alert|watch\s+alert)\b/i;
 const REMINDER_BODY_RE = /^(?:hourly|daily|weekly|scheduled)?\s*reminder\b/i;

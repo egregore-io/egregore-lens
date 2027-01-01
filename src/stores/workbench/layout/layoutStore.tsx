@@ -1,3 +1,4 @@
+import { useSteadyHandle } from "@/lib/steadyHandle";
 import { notifySurfaceOpenRequested, notifySurfaceRevealed } from "./surfaceReveal";
 import { docksIntoWholeScreen } from "./wholeScreenRail";
 import { isAssetReload } from "@/lib/chunkRecovery";
@@ -357,6 +358,7 @@ function showBesideWholeScreen(state: WorkbenchLayoutState): void {
 }
 
 const LayoutPortContext = createContext<LayoutPort | null>(null);
+const LayoutOnPressContext = createContext<LayoutPort | null>(null);
 
 function hydrateInitialLayout(windowId: string = MAIN_WINDOW_ID): WorkbenchLayoutState {
   if (isPopoutWindowId(windowId)) {
@@ -1521,15 +1523,23 @@ export function LayoutStoreProvider({
   );
 
   return (
-    <LayoutPortContext.Provider value={value}>
-      {children}
-    </LayoutPortContext.Provider>
+    <LayoutOnPressContext.Provider value={useSteadyHandle(value)}>
+      <LayoutPortContext.Provider value={value}>
+        {children}
+      </LayoutPortContext.Provider>
+    </LayoutOnPressContext.Provider>
   );
 }
 
 /** The layout port, or null outside a LayoutStoreProvider (a surface that only sometimes opens tabs). */
 export function useLayoutPortOptional(): LayoutPort | null {
   return useContext(LayoutPortContext);
+}
+
+/** The same port for a part that only acts on a press, a chip for example: it is not drawn again when the layout
+ * changes. Read its state in the press, never while drawing. */
+export function useLayoutOnPress(): LayoutPort | null {
+  return useContext(LayoutOnPressContext);
 }
 
 export function useLayoutPort(): LayoutPort {

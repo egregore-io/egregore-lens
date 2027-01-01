@@ -1524,6 +1524,9 @@
     & > * { flex: none; }
   }
 
+  /* Beside its page the list is a column; alone in the left rail it fills the rail. */
+  .lens-settings-page > .lens-settings-sidebar:not(:last-child) { width: 16rem; }
+
   .lens-settings-nav {
     display: flex;
     flex-direction: column;

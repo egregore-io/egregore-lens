@@ -6,12 +6,12 @@ import { getRailShellState, resetRailShellForTests, setRailShellMode, useRailShe
 import { followEdge } from "@/ui/workbench/layout/edgeMoves";
 import { FoldMotion } from "./FoldMotion";
 
-type Move = { name: string; frames: Keyframe[]; timing: KeyframeAnimationOptions; reverse: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn>; onfinish?: () => void };
+type Move = { name: string; frames: Keyframe[]; timing: KeyframeAnimationOptions; reverse: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn>; pause: () => void; play: () => void; onfinish?: () => void };
 let moves: Move[] = [];
 
 function setUp(reduced = false) {
   Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
-    const move: Move = { name: this.hasAttribute("data-plate-picture") ? "picture" : this.className, frames, timing, reverse: vi.fn(), cancel: vi.fn() };
+    const move: Move = { name: this.hasAttribute("data-plate-picture") ? "picture" : this.className, frames, timing, reverse: vi.fn(), cancel: vi.fn(), pause: vi.fn(), play: vi.fn() };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;

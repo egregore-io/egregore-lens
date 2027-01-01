@@ -185,6 +185,7 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+        fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
         fn CreateNamedPipeW(
             lp_name: *const u16,
             dw_open_mode: u32,
@@ -731,10 +732,37 @@ mod imp {
         }
     }
 
+    fn client_pid(pipe: &PipeHandle) -> Option<u32> {
+        if !pipe.is_server {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: the server owns the connected instance throughout this query.
+        let ok = unsafe { GetNamedPipeClientProcessId(pipe.handle, &mut pid) };
+        (ok != 0 && pid != 0).then_some(pid)
+    }
+
+    #[test]
+    fn connected_pipe_identifies_its_local_client() {
+        let name = format!(r"\\.\pipe\lens-peer-{}", std::process::id());
+        let server = PipeHandle {
+            handle: create_pipe_instance(&name, true).unwrap(),
+            is_server: true,
+            closed: AtomicBool::new(false),
+        };
+        let client = connect_pipe(&name).unwrap();
+        assert_eq!(client_pid(&server), Some(std::process::id()));
+        assert_eq!(client_pid(&client.inner), None);
+    }
+
     fn handle_pipe_client(mut stream: PipeStream, service: Arc<BridgeService>) {
         stream.set_read_timeout(Some(Duration::from_secs(5)));
         let mut write_stream = stream.clone();
-        let Some(identity) = negotiate_hello(&mut stream, &mut write_stream, None, &service) else {
+        let Some(pid) = client_pid(&stream.inner) else {
+            return;
+        };
+        let Some(identity) = negotiate_hello(&mut stream, &mut write_stream, Some(pid), &service)
+        else {
             return;
         };
         stream.set_read_timeout(None);

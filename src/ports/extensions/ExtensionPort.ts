@@ -26,6 +26,8 @@ import type {
   ProjectDetail,
   ProjectMeta,
 } from "@/runtime/types/projects";
+import type { PanePickerContribution } from "@/ui/workbench/protocol/panePickerContribution";
+import type { PanePickerSource } from "@/ui/workbench/protocol/panePickerSource";
 import type { SettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import type { PluginSurfaceWholeScreenDeclaration } from "@/plugin/manifest";
 import type {
@@ -155,6 +157,8 @@ export type ExtensionSurfaceContribution = {
   HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
   /** The page itself shows all that its HeaderControls say, so alone in the middle it needs no bar. */
   headerInPage?: boolean;
+  /** The mark of one open thing on its tab, such as the stage of a ticket. A theme shows it instead of the page's icon. */
+  TabSign?: ComponentType<{ params: Readonly<Record<string, unknown>> }>;
   HeaderRightControls?: ComponentType<ExtensionHeaderControlsProps>;
   /**
    * Declares that this surface supplies a header descriptor for the H0 title
@@ -412,6 +416,8 @@ export type ExtensionHost = {
   registerWorkspaceTicketsView?: (Component: ComponentType) => () => void;
   /** What a page of this extension says about itself at the foot of the left rail. Asked only while the rail shows it. */
   registerRailPageFacts?: (surfaceId: string, source: RailPageSource) => () => void;
+  /** Offers a window of this extension on the page "New pane", with what it says there. */
+  registerPanePicker?: (entry: Omit<PanePickerContribution, "owner">, source?: PanePickerSource) => void;
   surfaces: ExtensionSurfaceRegistry;
   toasts: ExtensionToastRegistry;
   views: ExtensionViewRegistry;

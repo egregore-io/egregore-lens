@@ -8,7 +8,8 @@ export async function dictate(backend: Backend, binding: string, signal: AbortSi
   onRecording: (stop: () => void) => void, onFinish: () => void, current: () => boolean,
   context: {before: string; selection: string; after: string; recent: string},
   trace?: (stage: string) => void,
-  onPreview?: (text: string) => void) {
+  onPreview?: (text: string) => void,
+  onStream?: (stream: MediaStream) => void) {
   signal.throwIfAborted();
   const handle = await backend.invoke<Handle>("model_listen", {...JSON.parse(binding), ...context});
   const release = cancellation(backend, handle, signal);
@@ -29,7 +30,7 @@ export async function dictate(backend: Backend, binding: string, signal: AbortSi
       if (ack?.preview && !signal.aborted && current()) {
         onPreview?.(ack.preview);
       }
-    });
+    }, onStream);
     signal.throwIfAborted();
     if (!current()) throw Error("Draft changed");
     onFinish();

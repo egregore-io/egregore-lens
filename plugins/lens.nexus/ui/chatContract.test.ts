@@ -46,6 +46,37 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it("draws rows it has seen before exactly as new ones, whatever the message lookup says by then", () => {
+    const base = { ...ROWS[0], markdownSettled: true };
+    const tool = (key: string, name: string, args: object, result = "") => ({
+      ...base, key, body: "", tool: { id: key, name, args: JSON.stringify(args), status: "done", result },
+    });
+    const rows: NexusConversationRow[] = [
+      { ...base, key: "ask", mine: true, body: "Do it", clientMessageId: "lens:nexus:1" },
+      { ...base, key: "thought", channel: "reasoning", body: "Think" },
+      tool("read", "Read", { path: "/tmp/a.md" }, "text"),
+      tool("sent", "nexus__reply", { text: "hello" }, "sent m_0123456789abcdef (fanout 2)"),
+      tool("comment", "Bash", { command: "lens-cmd thread reply TH-41 'Done'" }, "ok"),
+      { ...base, key: "answer", body: "Done", recordedTurnEnded: true },
+    ];
+    const message = { id: "m_0123456789abcdef", from: "peer", body: "hello" } as never;
+    let resolved: never | null = null;
+    const build = (given: NexusConversationRow[]) => JSON.stringify(buildNexusChatContract({
+      chatPlane, mode: "session", target: "integrator", operatorName: "principal", rows: given, inFlight: false,
+      resolveMessage: () => resolved, onSubmit: async () => {},
+    }).core.transcript);
+    const asNew = () => build(structuredClone(rows));
+    expect(build(rows)).toBe(asNew());
+    resolved = message;
+    expect(build(rows)).toBe(asNew());
+    expect(build(rows)).toContain('"fanout":2');
+    resolved = null;
+    rows[2]!.tool!.status = "error";
+    rows[5] = { ...rows[5]!, body: "Done, and more" };
+    expect(build(rows)).toBe(asNew());
+    expect(build(rows)).not.toContain('"fanout":2');
+  });
+
   describe("Claude Code no-op turn", () => {
     const row = (key: string, body: string, props: Partial<NexusConversationRow> = {}): NexusConversationRow => ({
       ...ROWS[0], key, body, markdownSettled: true, ...props,

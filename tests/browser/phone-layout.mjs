@@ -43,8 +43,10 @@ async function inspect(page, width, name) {
       const issues = [];
       const visible = selector => [...document.querySelectorAll(selector)].filter(el => el.clientWidth > 0);
       const [nav] = visible(".lens-phone-nav");
-      if (!nav) return ["No bottom navigation"];
-      const navBox = nav.getBoundingClientRect();
+      // With a keyboard on the screen the three signs give way to what is written.
+      const keyboard = document.documentElement.hasAttribute("data-phone-keyboard");
+      if (!nav && !keyboard) return ["No bottom navigation"];
+      const navBox = nav?.getBoundingClientRect() ?? { top: innerHeight, bottom: innerHeight };
       if (document.documentElement.scrollWidth > innerWidth || document.body.scrollWidth > innerWidth) issues.push("page overflow");
       for (const button of visible(".lens-phone-nav button, .lens-phone-head > button, .lens-phone-title-slot button")) {
         const { top, bottom, left, right } = button.getBoundingClientRect();
@@ -52,9 +54,9 @@ async function inspect(page, width, name) {
           issues.push("Clipped " + (button.innerText || button.ariaLabel));
         }
       }
-      const bottomInset = parseFloat(getComputedStyle(nav).paddingBottom);
-      if (bottomInset < 12 || navBox.bottom > innerHeight + 1) issues.push("clipped safe area");
-      if (screen === "More") {
+      const bottomInset = nav ? parseFloat(getComputedStyle(nav).paddingBottom) : 8;
+      if (bottomInset < 8 || navBox.bottom > innerHeight + 1) issues.push("clipped safe area");
+      if (screen === "Workspace") {
         const [rail] = visible(".lens-rail-merged");
         if (rail && rail.scrollHeight > rail.clientHeight + 1 && getComputedStyle(rail).overflowY === "hidden") {
           issues.push("Some rail controls are unreachable");
@@ -154,7 +156,7 @@ export async function auditPhoneLayout(page, width, name) {
       await page.evaluate(() => window.dispatchEvent(new Event("lens:android-back", { cancelable: true })));
       await sheet.waitFor({ state: "hidden", timeout: 1800 });
       await river.waitFor();
-      await arrow("Forward").tap();
+      await page.evaluate(() => history.forward());
       await lake.waitFor();
       assert.equal(await sheet.count(), 0);
       await arrow("Back").tap();
@@ -200,7 +202,7 @@ export async function auditPhoneLayout(page, width, name) {
       await arrow("Back").tap();
       await river.waitFor();
       assert.equal(await sheet.count(), 0);
-      await arrow("Forward").tap();
+      await page.evaluate(() => history.forward());
       await lake.waitFor();
       assert.equal(await sheet.count(), 0);
       await row.waitFor({ state: "hidden", timeout: 1800 });

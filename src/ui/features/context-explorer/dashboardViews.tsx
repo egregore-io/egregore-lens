@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { CopySign } from "@/ui/design/motion/CopyWords";
 import type { ReactNode } from "react";
 import type { OverseerEvent } from "@/ports";
@@ -168,12 +169,14 @@ export function ContextDashboard({
         </DashboardPanel>
       </div>
 
-      <DashboardPanel
-        title="Scaffold Tokens"
-        subtitle="Rendered scaffold XML contribution to the current context"
-      >
-        <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
-      </DashboardPanel>
+      {egregoreChatEnabled && (
+        <DashboardPanel
+          title="Scaffold Tokens"
+          subtitle="Rendered scaffold XML contribution to the current context"
+        >
+          <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
+        </DashboardPanel>
+      )}
 
       <DashboardPanel
         title="Transaction Phases"

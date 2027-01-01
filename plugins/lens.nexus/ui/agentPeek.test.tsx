@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Agent peek — (1) pin/unpin so it stays open, (2) no duplicated last message,
-// (3) clearer status line ("Idle" instead of "Not on anything the app knows of"),
+// (3) clearer status line ("Quiet" instead of "Not on anything the app knows of"),
 // (4) Operator's sent message stays in order above the reply without clientMessageId duplication.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -245,7 +245,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
     ]);
   });
 
-  it("shows 'Idle' instead of 'Not on anything the app knows of' when agent has no current work", async () => {
+  it("shows 'Quiet' instead of 'Not on anything the app knows of' when agent has no current work", async () => {
     registerFakeAgentKind({
       name: "Drafter",
       harness: "claude",
@@ -270,7 +270,7 @@ describe("Agent peek pin, deduplication, status line, and message ordering", () 
       fireEvent.focus(chip);
     });
     await screen.findByRole("dialog", { name: /Drafter/i });
-    expect(await screen.findByText("Idle")).toBeTruthy();
+    expect(await screen.findByText("Quiet")).toBeTruthy();
     expect(screen.queryByText(/Not on anything the app knows of/i)).toBeNull();
   });
 

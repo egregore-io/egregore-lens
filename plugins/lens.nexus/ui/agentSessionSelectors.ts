@@ -18,7 +18,8 @@
 
 import { describeHarnessNotice, describeSystemNotice } from "./chatRowEvents";
 import type { BridgeOpenQuestion } from "./bridgeAgents";
-import { parseInjectedSystemNotice } from "./injectedSystemNotice";
+import { inputWords } from "./programWords";
+import { hasRecordedOperatorOrigin, parseInjectedSystemNotice } from "./injectedSystemNotice";
 import { withoutLookedAt } from "@/lib/lookedAt";
 import { unwrapPastedContent } from "./pastedContent";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
@@ -914,6 +915,8 @@ export function inputInWords(raw: string): Readonly<{ words: string; byPerson: b
     const words = own.map(({ name, says }) => (says ? `${name}, ${says}` : name)).join("; ").trim();
     return words ? { words, byPerson: false } : null;
   }
+  const cleaned = inputWords(text);
+  if (cleaned !== text) return { words: cleaned.trim() || "Program note", byPerson: false };
   const words = text.replace(/\n*^Attachments:\n(?:- |  )[\s\S]*$/m, "").trim();
   if (words) return { words, byPerson: true };
   const files = [...text.matchAll(/^- ([^:\n]+):/gm)].map(([, name]) => name!);
@@ -987,7 +990,7 @@ export function selectChatTimelineEvents(
       row.channel !== "command" &&
       row.text.trim()
     ) {
-      const said = inputInWords(row.text);
+      const said = hasRecordedOperatorOrigin({ ...row, clientMessageId: row.messageId }) ? { words: row.text, byPerson: true } : inputInWords(row.text);
       if (!said) continue;
       events.push({
         id: `${said.byPerson ? "you" : "notice"}:${rowId}`,

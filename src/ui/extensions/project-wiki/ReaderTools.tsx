@@ -61,6 +61,6 @@ export function ReaderMenu({ inspecting, editing, count, onInspect, onSource, on
 }
 
 export function ReaderSource({ source, onClose }: { source: string; onClose(): void }) {
-  return createPortal(<DialogFrame title="Saved Markdown" size="large" panelClassName="nr-source"
+  return createPortal(<DialogFrame title="Saved Markdown" kind="shows" size="large" panelClassName="nr-source"
     onClose={onClose} closeOnOverlayMouseDown><pre>{source}</pre></DialogFrame>, document.body);
 }

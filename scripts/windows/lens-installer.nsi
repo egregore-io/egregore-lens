@@ -4,7 +4,7 @@
 ; and size against build-time install-manifest.txt before swap, stops only
 ; processes running from our own install directory on upgrade, swaps atomically
 ; with a 30-second lock-retry loop (never showing NSIS's Abort/Retry/Ignore
-; modal), restores the previous installation on failure, and launches Lens.
+; modal), restores the previous installation on failure, and creates a Start menu shortcut.
 
 Unicode True
 RequestExecutionLevel user
@@ -41,7 +41,7 @@ InstallDir "$LOCALAPPDATA\Programs\Egregore Lens"
 Icon "${ICON_FILE}"
 UninstallIcon "${ICON_FILE}"
 
-; One-click experience: show the immediate progress window, then close and launch.
+; One-click experience: show the immediate progress window, then close.
 ShowInstDetails nevershow
 AutoCloseWindow true
 SilentInstall normal
@@ -310,6 +310,17 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
+  File "/oname=$PLUGINSDIR\nexus-cli.ps1" "nexus-cli.ps1"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\nexus-cli.ps1" -InstallDir "$INSTDIR"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Could not update the Nexus terminal command. $\r$\n$1" /SD IDOK
+    SetErrorLevel 1
+  ${Else}
+    SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000
+  ${EndIf}
+
   ; 5. Remove old backup directory best-effort (never blocks launch if Defender holds a handle).
   ${If} $HadExisting == 1
     RMDir /r "$BackupDir"
@@ -318,10 +329,11 @@ Section "Install"
     ${EndIf}
   ${EndIf}
 
-  ; 6. Launch Lens directly with no terminal window.
-  Push "install_ok launching=$INSTDIR\${APP_EXE}"
+  ; Launch from the interactive shell so the desktop's parent survives setup.
+  Push "install_ok start_menu"
   Call WriteInstallLog
-  Exec '"$INSTDIR\${APP_EXE}"'
+  IfSilent +2
+  MessageBox MB_OK|MB_ICONINFORMATION "Installation complete. Open ${APP_NAME} from the Start menu."
 SectionEnd
 
 Section "Uninstall"
@@ -335,6 +347,17 @@ Section "Uninstall"
   nsExec::ExecToStack /TIMEOUT=25000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-own-processes.ps1" "$INSTDIR"'
   Pop $0
   Pop $1
+
+  File "/oname=$PLUGINSDIR\nexus-cli.ps1" "nexus-cli.ps1"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\nexus-cli.ps1" -InstallDir "$INSTDIR" -Remove'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Could not update the Nexus terminal command. $\r$\n$1" /SD IDOK
+    SetErrorLevel 1
+  ${Else}
+    SendMessage 0xffff 0x001A 0 "STR:Environment" /TIMEOUT=5000
+  ${EndIf}
 
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$INSTDIR\Uninstall.exe"

@@ -76,6 +76,11 @@
   min-width: 0;
 }
 
+.pdf-tb-name {
+  padding-inline: 0.375rem 0.125rem;
+  color: var(--lens-text-faint);
+  font-size: 0.75rem;
+}
 .pdf-tb-div {
   width: 1px;
   height: 16px;
@@ -798,7 +803,7 @@
 
 /* Container Queries — Zero Clipping at 570 / 630 / 736px */
 @container pdf-editor (max-width: 780px) {
-  .pdf-hide-narrow { display: none; }
+  .pdf-hide-narrow, .pdf-tb-name { display: none; }
   .pdf-more-wrap { display: inline-flex; }
   .pdf-rail { width: 132px; min-width: 132px; }
   .pdf-stage { padding: var(--lens-space-2); }
@@ -815,7 +820,56 @@
    ========================================================================== */
 
 /* Shared Stage Shell for Floating Cards / Inline Popover */
+.pdf-reading {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.pdf-comments {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  container-type: normal;
+
+  & > .review-rail { flex: 1 1 auto; border: 0; }
+  & .review-icon.review-rail-placement,
+  & .review-icon.review-rail-close:only-of-type { margin-inline-start: auto; }
+  /* With one author there is nobody to choose between. */
+  & .review-filters:has(.review-author-filter:only-child) { display: none; }
+}
+.pdf-reading > .pdf-comments {
+  flex: 0 0 290px;
+  border-inline-start: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+.pdf-comment-about {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0 0.5rem 0.5rem 2.4375rem;
+
+  & > q {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    padding-inline-start: 0.5rem;
+    border-inline-start: 2px solid var(--lens-border-strong);
+    color: var(--lens-text-muted);
+    font-size: 0.75rem;
+    quotes: none;
+  }
+}
+@container pdf-editor (max-width: 760px) {
+  .pdf-reading { flex-direction: column; }
+  .pdf-reading > .pdf-comments {
+    flex: 0 0 44%;
+    border-inline-start: 0;
+    border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+}
+
 .pdf-stage-shell {
+  container: pane-dock-room / inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1899,10 +1953,114 @@
   color: var(--lens-danger);
 }
 
-.pdf-overlay-layer.is-selecting {
-  pointer-events: auto;
-  cursor: crosshair;
+/* The words of the page, unseen over its picture. The sizes are what the PDF library sets on each word. */
+.pdf-text {
+  position: absolute;
+  isolation: isolate;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
 }
+
+.pdf-text[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdf-text[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdf-text[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+
+.pdf-text :is(span, br) {
+  position: absolute;
+  z-index: 1;
+  color: transparent;
+  white-space: pre;
+  transform-origin: 0 0;
+}
+
+.pdf-text > span {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-text ::selection {
+  background: color-mix(in srgb, var(--lens-tool-nexus) 32%, transparent);
+  color: transparent;
+}
+
+/* Behind the words: over them it would take the pointer. */
+.pdf-text-rest {
+  position: absolute;
+  z-index: 0;
+  inset: 100% 0 0;
+  cursor: default;
+}
+
+.pdf-text[data-selecting] .pdf-text-rest { top: 0; }
+
+.pdf-sheet-wrap { user-select: none; }
+.pdf-sheet-wrap[data-selecting] { cursor: crosshair; }
+.pdf-sheet-wrap[data-selecting] .pdf-text span { cursor: text; user-select: text; }
+
+.pdf-sheet-wrap[data-words] { cursor: text; }
+.pdf-sheet-wrap[data-words] .pdf-text { user-select: text; }
+
+.pdf-element-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border: var(--lens-border-width) solid color-mix(in srgb, var(--lens-tool-nexus) 70%, transparent);
+  border-radius: var(--lens-radius-xs);
+  pointer-events: none;
+}
+
+.pdf-picked-words {
+  position: absolute;
+  background: color-mix(in srgb, var(--lens-tool-nexus) 10%, transparent);
+  pointer-events: none;
+}
+
+.pdf-pick-bar {
+  position: absolute;
+  z-index: var(--lens-z-popover);
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: var(--lens-border-width) solid var(--lens-border-focus);
+  border-radius: var(--lens-radius-md);
+  background: var(--lens-surface-raised);
+  box-shadow: var(--lens-shadow-popover);
+}
+
+.pdf-pick-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 var(--lens-space-2);
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font: inherit;
+  font-size: var(--lens-text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pdf-pick-bar button:hover:not(:disabled) { background: var(--lens-surface-hover); color: var(--lens-text-primary); }
+.pdf-pick-bar button[data-first] { color: var(--lens-text-primary); }
+.pdf-pick-bar button:disabled { opacity: 0.45; cursor: default; }
+.pdf-pick-bar button:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: -2px; }
 
 .pdf-select-region {
   position: absolute;
@@ -1939,6 +2097,9 @@
   .pdf-ann-del,
   .pdf-search-layer,
   .pdf-select-region,
+  .pdf-element-outline,
+  .pdf-picked-words,
+  .pdf-pick-bar,
   .pdf-live-drag-box,
   .pdf-draw-path.is-live,
   .pdf-mark-rect.is-draft
@@ -2071,4 +2232,15 @@
   height: 0.3125rem;
   border-radius: 50%;
   background: currentColor;
+}
+
+.lens-ws-right-slot .pdf-history-backdrop {
+  display: none;
+}
+
+.lens-ws-right-slot .pdf-history-drawer {
+  position: static;
+  width: auto;
+  min-width: 0;
+  max-width: none;
 }

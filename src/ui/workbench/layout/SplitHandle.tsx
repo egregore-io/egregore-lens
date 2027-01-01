@@ -80,6 +80,8 @@ export function SplitHandle({
 
     // Read container geometry BEFORE setPanelDragActive mutates global state/DOM.
     let cachedRect = container.getBoundingClientRect();
+    // A theme may put the rail on the right: then its share grows to the left.
+    const mirrored = Boolean(prevEl?.classList.contains("lens-tiled-rail") && prevEl.getBoundingClientRect().left > handle.getBoundingClientRect().left);
     setPanelDragActive(true, axis === "row" ? "vertical" : "horizontal");
     const refreshRect = () => {
       cachedRect = container.getBoundingClientRect();
@@ -91,7 +93,7 @@ export function SplitHandle({
           ? (clientX - rect.left) / rect.width
           : (clientY - rect.top) / rect.height;
       if (!Number.isFinite(raw)) return 0.5;
-      return Math.min(0.98, Math.max(0.02, raw));
+      return Math.min(0.98, Math.max(0.02, mirrored ? 1 - raw : raw));
     };
 
     const startX = typeof initialX === "number" && Number.isFinite(initialX) ? initialX : 0;

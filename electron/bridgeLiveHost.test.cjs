@@ -365,7 +365,7 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       daemonBootId: "boot_multi_win",
       cutoffSeq: 10,
       snapshot: {
-        bootId: "boot_multi_win",
+        bootId: "live-stream",
         openTurns: [
           {
             sessionId: "s_1",
@@ -418,6 +418,23 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       },
     });
 
+    const failure = { action: "recording_fallback_notice", sessionId: "s_1",
+      agentId: "a_1", severity: "error", reason: "proxy_backup_write_failed", startedAt: 100, createdAt: 100 };
+    const recovery = { ...failure, severity: "info", reason: "proxy_backup_write_resumed", createdAt: 110 };
+    const unread = data => emitFromClient({ type: "event", event: "live.unread", data: { bootId: "live-stream", data } });
+    unread(failure);
+    const nativeFailure = { ...failure, reason: "native_recording_write_failed" };
+    unread(nativeFailure);
+    unread({ ...recovery, reason: "native_recording_write_resumed" });
+    unread(nativeFailure);
+    emitFromClient({ type: "event", event: "live.snapshot",
+      data: { bootId: "foreign", data: { channelHeads: [recovery] } } });
+    unread({ ...recovery, startedAt: 90 });
+    unread({ ...recovery, agentId: "other" });
+    unread({ ...failure, sessionId: "recovered" });
+    unread({ ...recovery, sessionId: "recovered" });
+    unread({ ...failure, sessionId: "recovered" });
+    for (let i = 0; i < 513; i++) unread({ sessionId: "busy-" + i, unreadCount: 1 });
     // 09:30 — Live agent status & unread updates arrive.
     emitFromClient({
       type: "event",
@@ -515,6 +532,12 @@ describe("bridgeLiveHost IPC request allowlist", () => {
       "incomplete receipt must never evict unsaved turn from late-window catch-up",
     );
 
+    assert.equal(win2Sub.snapshot.bootId, "live-stream");
+    assert.deepEqual(win2Sub.snapshot.channelHeads.map(head => [head.sessionId, head.reason]), [
+      ["s_1", "proxy_backup_write_failed"],
+      ["s_1", "native_recording_write_resumed"],
+      ["recovered", "proxy_backup_write_resumed"],
+    ]);
     // Window 2 MUST also receive latest live state events (agent_status, unread).
     assert.ok(
       win2.received.some((m) => m.type === "event" && m.event === "live.agent_status" && m.data?.data?.presence === "busy"),

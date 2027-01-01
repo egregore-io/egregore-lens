@@ -11,8 +11,22 @@ const CATCHES_UP = 420;
 const WAIT_AT_MOST = 80;
 /** So often are the marks looked at, in ms. Much less often, and one sees the steps on a fast screen. */
 const LOOKS = 10;
+/** What began longer ago than this when it is first drawn was there before: an old message, or a chat one comes back to. */
+const JUST_BEGUN = 2500;
 /** An answer that is as long as this when it is first seen has begun long ago. */
 const BEGUN = 400;
+/** The pieces that were drawn lately, by their id: a chat one leaves and comes back to draws them anew. */
+const drawn = new Set<string>();
+const REMEMBERS = 500;
+/** Does this piece of an answer begin now, before one's eyes? One that does not say when it began was there before. */
+export function beginsNow(id: string | undefined, began: number | null | undefined): boolean {
+  const before = id === undefined || drawn.has(id);
+  if (id !== undefined && !before) {
+    drawn.add(id);
+    if (drawn.size > REMEMBERS) drawn.delete(drawn.values().next().value!);
+  }
+  return !before && typeof began === "number" && Math.abs(Date.now() - began) < JUST_BEGUN;
+}
 
 /** What has a ground, a line or a sign of its own beside its words: it comes with the first of them. */
 const DRAWN = "a, code, pre, table, li, blockquote, .lens-chat-code, .lens-chat-table";
@@ -90,7 +104,8 @@ export class WordFade {
   /** Told once the text is on the page and before it is painted, whenever that is. */
   private watch = new MutationObserver(() => this.grown());
 
-  constructor(private root: HTMLElement) {}
+  /** `fresh`: it begins now, so its first words are new too. Otherwise only what still comes is. */
+  constructor(private root: HTMLElement, private fresh = true) {}
 
   /** The answer is being written now, or not any more. */
   set(writes: boolean) {
@@ -105,7 +120,7 @@ export class WordFade {
   private grown() {
     const text = this.root.textContent ?? "";
     if (!text && this.seen < 0) return;
-    if (this.seen < 0) this.seen = text.length > BEGUN ? text.length : 0;
+    if (this.seen < 0) this.seen = this.fresh && text.length <= BEGUN ? 0 : text.length;
     if (!canMark() || !canMove(this.root)) {
       this.seen = text.length;
       return;

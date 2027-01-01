@@ -78,6 +78,5 @@ it("opens every window with the shared component, and never the browser's own", 
   const own = sources.filter((path) => /aria-modal="true"/.test(read(path)));
   expect(own.sort()).toEqual(OWN_MARKUP);
   expect(sources.filter((path) => /\bwindow\.(confirm|alert|prompt)\(/.test(read(path)))).toEqual([]);
-  // The tabs of the phone reopen with the browser's Forward key, which needs the native element. The frame draws it.
-  expect(sources.filter((path) => /<dialog\b/.test(read(path)))).toEqual(["src/ui/workbench/chrome/MobileHeader.tsx"]);
+  expect(sources.filter((path) => /<dialog\b/.test(read(path)))).toEqual([]);
 });

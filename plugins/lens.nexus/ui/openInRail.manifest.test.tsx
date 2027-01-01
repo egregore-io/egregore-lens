@@ -381,17 +381,13 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 
-describe("agent row Float through the installed manifest", () => {
-  it("floats a Fleet session and focuses the same window from the agent rail", async () => {
+describe("opening an existing agent from different menus", () => {
+  it("keeps one session when the Fleet and agent rows open it in the rail", async () => {
     const { current } = await mountWorkbench();
-    await openFromMenu(fleetRow(), "Float");
-    const [first] = current().layout.state.floating;
-    expect(first).toBeTruthy();
-    expect(current().layout.state.surfaces[first!.ref.surfaceId]).toMatchObject({
-      extensionSurfaceId: "nexus-conversation", params: AGENT_A_SESSION,
-    });
-    await openFromMenu(railRow(), "Float");
-    expect(current().layout.state.floating.map(f => f.id)).toEqual([first!.id]);
+    await openFromMenu(fleetRow(), "Open in rail");
+    expectRailShowsAgentAChat(current);
+    await openFromMenu(railRow(), "Open in rail");
+    expectRailShowsAgentAChat(current);
     expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
   });
@@ -400,7 +396,7 @@ describe("agent row Float through the installed manifest", () => {
 describe("opening an agent session in the rail keeps its chat there", () => {
   it("rail row menu, nothing open yet: the rail's active tab is the chat and no Brief opens", async () => {
     const { current } = await mountWorkbench();
-    await openFromMenu(railRow(), "Open agent session in rail");
+    await openFromMenu(railRow(), "Open in rail");
     expectRailShowsAgentAChat(current);
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
   });
@@ -409,7 +405,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
     await openFromMenu(railRow(), "Details");
-    await openFromMenu(railRow(), "Open agent session in rail");
+    await openFromMenu(railRow(), "Open in rail");
     expectRailShowsAgentAChat(current);
     // No second Brief; the existing one did not come forward.
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
@@ -420,14 +416,14 @@ describe("opening an agent session in the rail keeps its chat there", () => {
 
   it("project Fleet row menu, fresh and after opening in main: the rail's active tab is the chat", async () => {
     const { current } = await mountWorkbench();
-    await openFromMenu(fleetRow(), "Open agent session in rail");
+    await openFromMenu(fleetRow(), "Open in rail");
     expectRailShowsAgentAChat(current);
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
 
     // Back to main (no Brief), then rail again from the Fleet row.
-    await openFromMenu(fleetRow(), "Open agent session in main");
+    await openFromMenu(fleetRow(), "Open");
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
-    await openFromMenu(fleetRow(), "Open agent session in rail");
+    await openFromMenu(fleetRow(), "Open in rail");
     expectRailShowsAgentAChat(current);
     expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
     expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
@@ -518,10 +514,10 @@ describe("opening an agent session in the rail keeps its chat there", () => {
       target: "implementer", agentId: "a_implementer", sessionId: "s_2", gatewayUrl: A,
     }));
     expect(current().layout.state.regions.right.activeSurfaceId).toBe(brief);
-    await openFromMenu(railRow(), "Open agent session in rail");
+    await openFromMenu(railRow(), "Open in rail");
     const sideChat = current().layout.state.regions.right.activeSurfaceId;
     const third = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^third/i });
-    await openFromMenu(third, "Open agent session in main");
+    await openFromMenu(third, "Open");
     expect(current().layout.state.regions.right.activeSurfaceId).toBe(sideChat);
     expectRailShowsAgentAChat(current);
     fireEvent.click(screen.getByRole("tab", { name: "Session" }));
@@ -530,7 +526,7 @@ describe("opening an agent session in the rail keeps its chat there", () => {
 
   it("the explicit Details action still opens the Brief over the rail chat", async () => {
     const { current } = await mountWorkbench();
-    await openFromMenu(railRow(), "Open agent session in rail");
+    await openFromMenu(railRow(), "Open in rail");
     expectRailShowsAgentAChat(current);
 
     await openFromMenu(railRow(), "Details");
@@ -550,8 +546,8 @@ describe("opening an agent session in the rail keeps its chat there", () => {
 });
 
 // (Operator, item 4): an ordinary open replaces main's one thing; the
-// explicit way to tab something in is the right-click "Open as tab in main".
-describe("Open as tab in main", () => {
+// explicit way to tab something in is the right-click "Open tab".
+describe("Open tab", () => {
   function mainPaneTabs(current: () => Probe): string[] {
     const leaf = mainPaneLeaf(current().layout.state);
     return leaf ? leafTabIds(leaf) : [];
@@ -569,7 +565,7 @@ describe("Open as tab in main", () => {
     expect(mainStrip()).toBeNull();
 
     const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
-    await openFromMenu(agentBRow, "Open as tab in main");
+    await openFromMenu(agentBRow, "Open tab");
 
     const state = current().layout.state;
     const agentBSurface = state.regions.main.activeSurfaceId!;
@@ -584,7 +580,7 @@ describe("Open as tab in main", () => {
     const { current } = await mountWorkbench();
     await openInMainFromRail(current);
     const agentBRow = within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^implementer/i });
-    await openFromMenu(agentBRow, "Open agent session in main");
+    await openFromMenu(agentBRow, "Open");
     const agentBSurface = current().layout.state.regions.main.activeSurfaceId!;
     expect(mainPaneTabs(current)).toEqual([agentBSurface]);
     expect(mainStrip()).toBeNull();
@@ -592,9 +588,9 @@ describe("Open as tab in main", () => {
 });
 
 // (Operator): "Move to center" replaces main's one thing like any
-// ordinary open; the replaced chat keeps its draft. "Open as tab in main" is
+// ordinary open; the replaced chat keeps its draft. "Open tab" is
 // the way to put it beside.
-describe("Move to center replaces; Open as tab in main tabs in", () => {
+describe("Move to center replaces; Open tab tabs in", () => {
   function mainPaneTabs(current: () => Probe): string[] {
     const leaf = mainPaneLeaf(current().layout.state);
     return leaf ? leafTabIds(leaf) : [];
@@ -617,7 +613,7 @@ describe("Move to center replaces; Open as tab in main tabs in", () => {
     const agentASurface = current().layout.state.regions.main.activeSurfaceId!;
     await waitFor(() => expect(mainComposer()).toBeTruthy());
     fireEvent.change(mainComposer(), { target: { value: "draft for sender" } });
-    await openFromMenu(agentBRow(), "Open agent session in rail");
+    await openFromMenu(agentBRow(), "Open in rail");
     const agentBSurface = current().layout.state.regions.right.activeSurfaceId!;
     expect(current().layout.state.surfaces[agentBSurface]?.params).toMatchObject({ target: "implementer" });
     return { agentASurface, agentBSurface };
@@ -643,12 +639,12 @@ describe("Move to center replaces; Open as tab in main tabs in", () => {
     expect(mainStrip()).toBeNull();
   });
 
-  it("Open as tab in main on B in the rail, with A in main: main = [A, B] and the strip shows", async () => {
+  it("Open tab on B in the rail, with A in main: main = [A, B] and the strip shows", async () => {
     addAgentB();
     const { current } = await mountWorkbench();
     const { agentASurface, agentBSurface } = await agentAInMainAgentBInRail(current);
 
-    await openFromMenu(agentBRow(), "Open as tab in main");
+    await openFromMenu(agentBRow(), "Open tab");
     expect(mainPaneTabs(current)).toEqual([agentASurface, agentBSurface]);
     expect(current().layout.state.surfaces[agentBSurface]?.tabbedIn).toBe(true);
     expect(mainStrip()).not.toBeNull();

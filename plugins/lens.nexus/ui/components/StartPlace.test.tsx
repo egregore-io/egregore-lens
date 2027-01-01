@@ -14,8 +14,11 @@ function Page(more: Partial<Parameters<typeof FirstChatView>[0]>) {
 
 afterEach(async () => { cleanup(); await wearShipped(null); delete window.lensElectron; vi.clearAllMocks(); });
 
-it("asks what to do in a theme that draws the page, and everything still starts a chat", async () => {
-  await wearShipped("obsidian-starlight");
+/** The themes that arrange this page themselves. */
+const DRAWN = ["obsidian-starlight", "paper"];
+
+it.each(DRAWN)("asks what to do in a theme that draws the page, and everything still starts a chat (%s)", async (theme) => {
+  await wearShipped(theme);
   render(<Page />);
   expect(screen.getByRole("heading", { level: 1, name: "What shall we do?" })).toBeTruthy();
   expect(document.querySelector("[data-lens-opening-mark]")).not.toBeNull();
@@ -28,20 +31,20 @@ it("asks what to do in a theme that draws the page, and everything still starts 
   expect(did.role).toHaveBeenCalled();
 });
 
-it("does not ask while nothing can answer, and says what helps", async () => {
-  await wearShipped("obsidian-starlight");
+it.each(DRAWN)("does not ask while nothing can answer, and says what helps (%s)", async (theme) => {
+  await wearShipped(theme);
   render(<Page choices={[]} unavailable />);
   expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Look again" }));
   expect(did.refresh).toHaveBeenCalledOnce();
 });
 
-it("keeps what was written and the place to write when the theme comes a moment later", async () => {
+it.each(DRAWN)("keeps what was written and the place to write when the theme comes a moment later (%s)", async (theme) => {
   window.lensElectron = {} as never;
   render(<Page />);
   fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Paint" } });
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
-  await wearShipped("obsidian-starlight");
+  await wearShipped(theme);
   const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
   expect(field.value).toBe("Paint");
   expect(document.activeElement).toBe(field);

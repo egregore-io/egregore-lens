@@ -332,16 +332,16 @@
   }
 
   :is(.lens-menu-content, .lens-popover-content, .lens-hovercard-content, .lens-tooltip-content)[data-state="closed"] {
-    animation: lens-into-corner 80ms var(--lens-easing-standard) forwards;
+    animation: lens-into-corner 90ms var(--lens-easing-standard) forwards;
     pointer-events: none;
   }
 
   @keyframes lens-out-of-corner {
-    from { opacity: 0; transform: scale(0.88); }
+    from { opacity: 0; transform: scale(0.86); }
   }
 
   @keyframes lens-into-corner {
-    to { opacity: 0; transform: scale(0.95); }
+    to { opacity: 0; transform: scale(0.94); }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -436,6 +436,8 @@
     outline: 0;
     user-select: none;
   }
+
+  .lens-menu-item > small { font-size: var(--lens-text-note); }
 
   :where(:root[data-lens-layout="quiet"]) .lens-menu-item {
     min-height: 2.1875rem;

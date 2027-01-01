@@ -16,6 +16,8 @@ type ShellState = Readonly<{
   sections: Readonly<Record<string, string>>;
   projectId: string | null;
   focus: SettingsFocusRequest | null;
+  /** On the phone the list of all pages is a page of its own. */
+  atList: boolean;
 }>;
 
 const STORAGE_KEY = "lens.settings.shell.v1";
@@ -24,7 +26,7 @@ let seq = 0;
 let state: ShellState = readPersisted();
 
 function readPersisted(): ShellState {
-  const empty: ShellState = { sections: {}, projectId: null, focus: null };
+  const empty: ShellState = { sections: {}, projectId: null, focus: null, atList: true };
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
     if (!raw) return empty;
@@ -39,6 +41,7 @@ function readPersisted(): ShellState {
       sections,
       projectId: typeof parsed.projectId === "string" ? parsed.projectId : null,
       focus: null,
+      atList: true,
     };
   } catch {
     return empty;
@@ -91,8 +94,12 @@ export function requestSettingsFocus(
 ): SettingsFocusRequest {
   seq += 1;
   const focus = { ...request, seq };
-  update({ ...state, focus }, false);
+  update({ ...state, focus, atList: false }, false);
   return focus;
+}
+
+export function showSettingsList(atList = true): void {
+  if (state.atList !== atList) update({ ...state, atList }, false);
 }
 
 export function clearSettingsFocus(request: SettingsFocusRequest): void {
@@ -116,5 +123,5 @@ export function useSettingsShellState(): ShellState {
 
 export function resetSettingsShellStoreForTest(): void {
   seq = 0;
-  update({ sections: {}, projectId: null, focus: null }, true);
+  update({ sections: {}, projectId: null, focus: null, atList: true }, true);
 }

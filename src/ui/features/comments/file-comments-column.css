@@ -45,7 +45,6 @@
   padding: 0 calc(var(--comments-m) - 0.75rem) 0.75rem;
   overflow: auto;
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
 
   & > ul { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
   & > ul + ul { margin-block-start: 0.5rem; }

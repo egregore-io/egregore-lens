@@ -121,7 +121,7 @@ describe("shared status mapping", () => {
 
   it("leaves online, busy and offline agents unchanged", () => {
     expect(agentStatus("busy")).toEqual({ label: "Working", tone: "good" });
-    expect(agentStatus("online")).toEqual({ label: "Idle", tone: "default" });
+    expect(agentStatus("online")).toEqual({ label: "Quiet", tone: "default" });
     expect(agentStatus("offline")).toEqual({ label: "Offline", tone: "default" });
     expect(presenceLabel("offline")).toBe("Offline");
     expect(presenceBucket("busy")).toBe("working");
@@ -168,7 +168,7 @@ describe("Fleet rail", () => {
     expect(within(linker).getByText("Offline")).toBeTruthy();
     expect(linker.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("off");
     const onlineRow = screen.getByRole("button", { name: /watcher/ });
-    expect(within(onlineRow).getByText("Idle")).toBeTruthy();
+    expect(within(onlineRow).getByText("Quiet")).toBeTruthy();
     expect(onlineRow.querySelector(".nx-av-mark")?.getAttribute("data-presence")).toBe("on");
   });
 });
@@ -280,7 +280,7 @@ describe("agent brief", () => {
     expect(supervisionLabel(facts("needs_setup"))).toBe(SIGN_IN_REQUIRED_LABEL);
     // Others unchanged.
     expect(briefState(facts("offline"), false).label).toBe("Offline");
-    expect(briefState(facts("online"), false).label).toBe("Idle");
+    expect(briefState(facts("online"), false).label).toBe("Quiet");
     expect(supervisionLabel(facts("offline"))).toBe("Offline");
   });
 });

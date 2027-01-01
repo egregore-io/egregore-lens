@@ -19,8 +19,8 @@ function page(html: string) {
   const plate = document.querySelector("main")!;
   const all = [...plate.querySelectorAll<HTMLElement>("[data-was]")];
   const at = (name: "was" | "now"): Places => new Map(all.map((element) => {
-    const [left, width] = element.dataset[name]!.split(",").map(Number) as [number, number];
-    return [element, new DOMRect(left, 0, width, 100)];
+    const [left, width, height = 100] = element.dataset[name]!.split(",").map(Number) as [number, number, number?];
+    return [element, new DOMRect(left, 0, width, height)];
   }));
   return { plate, was: at("was"), now: at("now"), box: new DOMRect(0, 0, 600, 100), find: (name: string) => plate.querySelector<HTMLElement>(name)! };
 }
@@ -37,6 +37,23 @@ it("a quote goes along with its bar, and so does a list with its marks", () => {
 it("the ground of the page itself does not hold back what stands on it", () => {
   const { plate, was, now, box, find } = page(`<div style="background-color: red" data-was="0,1000" data-now="0,600"><p data-was="200,600" data-now="50,500">Words</p></div>`);
   expect(new LaidOnce().partWays(box, plate, was, now).get(find("p"))).toBe(150);
+});
+
+it("a row in a box that cuts off goes with its icon, and a table with its lines", () => {
+  const { plate, was, now, box, find } = page(`<div data-was="0,1000" data-now="0,600">
+    <section style="overflow-x: hidden" data-was="200,600,40" data-now="50,500,40"><svg data-was="200,20" data-now="50,20"></svg>
+      <p class="row" data-was="220,580" data-now="70,480"><b data-was="220,30" data-now="70,30">Ran</b><i data-was="760,40" data-now="510,40">shell</i></p></section>
+    <table data-was="200,600" data-now="50,500"><tbody data-was="200,600" data-now="50,500"><tr data-was="200,600" data-now="50,500">
+      <td data-was="200,300" data-now="50,250">One</td><td data-was="500,300" data-now="300,250">Two</td></tr></tbody></table>
+  </div>`);
+  const ways = new LaidOnce().partWays(box, plate, was, now, "x", true, 1000);
+  expect([...ways]).toEqual([[find("section"), 150], [find("table"), 150]]);
+});
+
+it("what stands in the middle of a box that does not move glides on its own", () => {
+  const { plate, was, now, box, find } = page(`<section style="overflow-x: hidden" data-was="100,900,80" data-now="100,500,80"><p data-was="300,500" data-now="150,400">Words</p></section>`);
+  const ways = new LaidOnce().partWays(box, plate, was, now, "x", false);
+  expect(ways.get(find("p"))).toBe(150);
 });
 
 it("a page that scrolls reaches further, so that its words can start where they stood", () => {

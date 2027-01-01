@@ -8,7 +8,7 @@ import type {
 import type { SessionBriefTelemetry } from "@/ui/features/sessionBrief/telemetryContract";
 import { harnessKind, isLivePresence, type NexusMember, type NexusRuntime } from "./model";
 import { NO_COMPACTION_SIGNAL_HARNESSES } from "./harnesses";
-import { parseRuntimeModelReport, type ModelEvidence, type RuntimeModelReport } from "./runtimeTelemetry";
+import { countedCapacity, parseRuntimeModelReport, type ModelEvidence, type RuntimeModelReport } from "./runtimeTelemetry";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 import type { SessionModelSnapshot } from "./sessionModelState";
 import {
@@ -294,9 +294,11 @@ export function resolveBriefContextFact({
       derived && primaryMetric?.provenance === "native"
         ? "derived"
         : primaryMetric?.provenance;
+    const limit = usedTokens == null ? capTokens
+      : countedCapacity(usedTokens.value, usedPct?.value ?? (remaining ? 100 - remaining.value : undefined), capTokens);
     return {
       ...(usedTokens != null ? { used: usedTokens.value } : {}),
-      ...(capTokens != null ? { max: capTokens } : {}),
+      ...(limit != null ? { max: limit } : {}),
       ...(remainingPercent !== undefined ? { remainingPercent } : {}),
       ...(provenance ? { provenance } : {}),
     };

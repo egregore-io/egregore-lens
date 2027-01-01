@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Hand, MessageSquare, Monitor, Smartphone, Type } from "lucide-react";
 import { DockBreak, DockButton, DockZoom, PaneDock } from "@/ui/workbench/listPane/PaneDock";
 import type { ReviewTools } from "./review/reviewTypes";
@@ -7,7 +8,7 @@ const REVIEW_MOST = 1.6;
 const NAMES = { image: "Tools for the picture", html: "Tools for the page", pdf: "Tools for the PDF" } as const;
 
 /** A picture that is looked at. `onNote` is absent where nothing can be noted. */
-export function PictureDock({ percent, onSmaller, onLarger, onFit, onNote }: Parameters<typeof DockZoom>[0] & { onNote?: () => void }) {
+export function PictureDock({ percent, onSmaller, onLarger, onFit, onNote, children }: Parameters<typeof DockZoom>[0] & { onNote?: () => void; children?: ReactNode }) {
   return (
     <PaneDock label={NAMES.image}>
       {onNote ? (
@@ -18,6 +19,7 @@ export function PictureDock({ percent, onSmaller, onLarger, onFit, onNote }: Par
         </>
       ) : null}
       <DockZoom percent={percent} onSmaller={onSmaller} onLarger={onLarger} onFit={onFit} />
+      {children}
     </PaneDock>
   );
 }

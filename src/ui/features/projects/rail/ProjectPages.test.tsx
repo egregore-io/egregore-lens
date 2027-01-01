@@ -53,7 +53,9 @@ it("unfolds the guides while somebody reads in them, with the chapters of the op
   fireEvent.click(screen.getByRole("button", { name: "Chats" }));
   expect(open).toHaveBeenLastCalledWith({ tab: "nerve-center", page: null, section: "knowledge-base/lens/chats" });
   view.rerender(show("knowledge-base/nexus/messages", "Nexus"));
-  expect(screen.getByRole("button", { name: "Proxy" })).toBeTruthy();
+  // Its documentation brings its own list of pages; the rail has the one line.
+  expect(screen.getByRole("button", { name: "Knowledge Base" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("button", { name: "Proxy" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Video editor" })).toBeNull();
   view.rerender(show(null, "Harbour"));
   expect(screen.queryByRole("button", { name: "Knowledge Base" })).toBeNull();

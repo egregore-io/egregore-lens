@@ -4,10 +4,15 @@ import {
   type MobileConnectionDetail,
 } from "@/runtime/mobile";
 import "@/ui/design/foundations/tokens.css";
+import "@/ui/design/patterns/phone/phoneMeasures.css";
+import "@/ui/design/patterns/phone/phoneParts.css";
 import "./mobile.css";
 import { phoneLoadsSlowly, subscribePhoneLoading } from "@/lib/phoneLoading";
 import { decodeBase64BytesOrThrow } from "@/lib/base64";
 import { installPhoneViewport } from "./phoneViewport";
+
+/** What the screen loses in height, in px, before it is taken for a keyboard. */
+const KEYBOARD_AT_LEAST = 120;
 
 /** How long "Connected" stays up after the phone recovers on its own. */
 export const CONNECTED_NOTICE_MS = 3000;
@@ -118,6 +123,8 @@ export function connectWorkbench() {
     let lastHeight = "";
     let lastTop = "";
     let viewportRaf = 0;
+    let width = 0;
+    let tallest = 0;
     const sync = () => {
       viewportRaf = 0;
       if (viewport.scale > 1.01) return;
@@ -125,6 +132,10 @@ export function connectWorkbench() {
       const nextTop = viewport.offsetTop + "px";
       if (nextHeight !== lastHeight) {
         lastHeight = nextHeight;
+        // Turned round it is another screen. On the same one only a keyboard takes so much.
+        if (viewport.width !== width) { width = viewport.width; tallest = 0; }
+        tallest = Math.max(tallest, viewport.height);
+        html.toggleAttribute("data-phone-keyboard", tallest - viewport.height > KEYBOARD_AT_LEAST);
         html.style.setProperty("--mobile-height", nextHeight);
       }
       if (nextTop !== lastTop) {
@@ -162,8 +173,13 @@ export function connectWorkbench() {
   dot.className = "lens-connection-dot";
   dot.onclick = () => {
     message.hidden = !message.hidden;
-    dot.setAttribute("aria-expanded", String(!message.hidden));
+    sayIfWordsShow();
   };
+  // On the phone the pages leave room for the line while it can be read.
+  function sayIfWordsShow() {
+    dot.setAttribute("aria-expanded", String(!message.hidden));
+    html.toggleAttribute("data-phone-line", !bar.hidden && !message.hidden);
+  }
   let unlocking = false;
   let unlockFailed = false;
   unlock.onclick = () => {
@@ -235,7 +251,7 @@ export function connectWorkbench() {
     enter.textContent = auth ? "Sign in" : "Reopen Lens";
     dot.hidden = stopped;
     message.hidden = !(stopped || reconnecting || recovered || slow);
-    dot.setAttribute("aria-expanded", String(!message.hidden));
+    sayIfWordsShow();
     const text = auth && stopped
       ? (unlockFailed ? "Passkey unlock failed" : "Session locked")
       : (slow && !detail.offline ? slowLoadingText(detail) : connectionText(detail)) +

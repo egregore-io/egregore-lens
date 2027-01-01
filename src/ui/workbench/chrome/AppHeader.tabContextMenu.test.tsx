@@ -33,6 +33,10 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  vi.useRealTimers();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   while (registered.length > 0) await registered.pop()?.dispose();

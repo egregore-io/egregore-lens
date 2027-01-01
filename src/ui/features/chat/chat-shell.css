@@ -101,6 +101,15 @@
     z-index: 10;
   }
 
+  /* How wide the rails are is for the header. A chat reads none of it, and handed down it would have every word styled anew
+     each time a rail opens or shuts. */
+  .lens-chat-shell-root {
+    --lens-header-rail-width: initial;
+    --lens-header-side-width: initial;
+    --side-panel-width-px: initial;
+    --rail-panel-width-px: initial;
+  }
+
   /* Under Obsidian Deco the plate and its light are seen through the chat. The text
      fades out by itself where the header and the message box stand. */
   :root[data-lens-layout="quiet"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-shell-root {
@@ -113,11 +122,13 @@
       --fade-bottom: var(--lens-copilot-bottom-occlusion, 0px);
       mask:
         linear-gradient(
-          transparent calc(var(--fade-top) * 0.44), black var(--fade-top),
+          transparent var(--fade-from, calc(var(--fade-top) * 0.44)), black var(--fade-top),
           black calc(100% - var(--fade-bottom)), transparent calc(100% - var(--fade-bottom) * 0.54)
         ) left / calc(100% - var(--lens-scrollbar-gutter, 12px)) 100% no-repeat,
         linear-gradient(black 0 0) right / var(--lens-scrollbar-gutter, 12px) 100% no-repeat;
     }
+    /* Notices lie on the plate too: the text ends where they begin. */
+    > .lens-chat-panel-header:has(.nx-banner) ~ .lens-chat-shell-history .lens-copilot__messages { --fade-from: calc(var(--fade-top) - 20px); }
   }
 
   /* The bar over the message box comes and goes with every turn. Its room is always kept, so
@@ -595,6 +606,7 @@
   z-index: 11;
   background: var(--lens-bg-primary);
 }
+:root[data-lens-layout="quiet"]:not([data-lens-phone]) .lens-tiled-root .lens-chat-panel-header { background: none; }
 
 /* Drop machine READY / TOKENS footer telemetry on phone-width panes. */
 @container (max-width: 26rem) {
@@ -687,8 +699,9 @@
   transition: none !important;
 }
 
-[data-lens-copilot][data-covered] > :not(.lens-chat-still, .lens-chat-skeleton-shell) {
-  visibility: hidden;
+[data-lens-copilot][data-covered] > :is(.lens-copilot__messages, .lens-copilot__latest, .lens-copilot__suggestions) {
+  /* Not seen and not pressed. As `visibility` it would be handed down, and all of the chat styled once more to show it. */
+  clip-path: inset(100%);
 }
 
 .lens-chat-skeleton-shell[data-late="true"] {

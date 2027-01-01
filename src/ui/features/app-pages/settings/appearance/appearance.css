@@ -42,6 +42,8 @@
 
   .lens-look-dock { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.875rem clamp(1.625rem, 2.4cqi, 2.25rem); align-items: end; margin-block-start: auto; }
   .lens-look-layer { min-width: 0; & > b { display: block; margin-block-end: 0.5rem; font-size: 0.875rem; font-weight: 500; color: var(--lens-text-secondary); } }
+  /* Whatever the picture has behind them. */
+  .lens-look-dock .lens-look-layer > b { inline-size: fit-content; margin-inline-start: -0.5rem; padding: 0.0625rem 0.5rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-bg-primary) 72%, transparent); }
   .lens-look-set { display: contents; }
 
   .lens-look-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1.64fr)) repeat(2, minmax(0, 1fr)); gap: 0.625rem; max-width: 44.875rem; }
@@ -180,7 +182,7 @@
     padding: 1.25rem 1.375rem;
     overflow: auto;
     border-radius: var(--lens-plate-radius);
-    background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-surface-raised);
+    background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-sheet-ground);
     box-shadow: var(--lens-plate-rim), inset 0 0 0 1px var(--lens-border-default), 0 20px 50px -20px var(--lens-stage-base);
     &:focus { outline: 0; }
     & > header { display: flex; align-items: center; justify-content: space-between; margin-block-end: 0.5rem; }
@@ -190,6 +192,8 @@
     & .lens-rows { margin-block-start: 0; }
     & .lens-rows-head { min-height: 0; margin: 0; }
     & .lens-row { min-height: 2.875rem; padding: 0.3125rem 0; column-gap: 0.625rem; }
+    /* Beside a long name of a graphics card its words would lie under it. */
+    & .lens-row[data-stacked] { display: block; & > .lens-row-control { justify-content: flex-start; margin-block-start: 0.375rem; } }
     & .lens-row-text > b { font-size: 0.96875rem; font-weight: 500; }
     & .lens-row-actions { gap: 0 0.125rem; margin: 0.375rem 0 0 -0.5625rem; & > .lens-row-button { min-height: 2rem; padding-inline: 0.5625rem; font-size: 0.875rem; } }
     & .lens-row-colour[data-unset] > input { width: 7.6em; }
@@ -232,7 +236,6 @@
     margin: 0.25rem -0.5rem 0.625rem;
     padding: 2px;
     overflow: auto;
-    scrollbar-width: thin;
     & small { display: block; margin: 0.75rem 0.5rem 0.1875rem; font-size: 0.8625rem; color: var(--lens-text-muted); }
     & button {
       display: block;
@@ -255,3 +258,35 @@
   }
   @media (prefers-reduced-motion: reduce) { .lens-look-room > header > h1, .lens-look-switch, .lens-look-switch::after { transition: none; } }
 }
+
+/* On the phone: the themes in one line that is pulled sideways, the colours two beside each other. */
+html[data-lens-phone] .lens-look {
+  & .lens-look-page { container-type: normal; background: var(--phone-ground); scrollbar-width: none; }
+  & .lens-look-room { display: block; min-height: 0; padding: 0 var(--phone-side) 32px; }
+  & .lens-phone-title { margin-inline: calc(var(--phone-side) * -1); }
+  & .lens-look-ground { height: 10rem; & > .lens-picture { height: 100%; } &::after { background: linear-gradient(color-mix(in srgb, var(--phone-ground) 10%, transparent), var(--phone-ground) 92%); } }
+  & .lens-look-figure { right: -20%; top: -30%; width: 90%; height: 20rem; }
+  & .lens-look-dock.lens-look-dock { display: block; justify-self: stretch; max-width: none; margin: 0; padding: 0; background: none; box-shadow: none; }
+  & .lens-look-layer { margin-block-end: 22px; & > b { margin-block-end: 8px; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; } }
+  & [data-layer="theme"] > b { display: none; }
+  & .lens-look-rest { display: block; }
+  & .lens-look-tiles { display: flex; gap: 10px; max-width: none; margin: 10px calc(var(--phone-side) * -1) 0; padding: 4px var(--phone-side) 6px; overflow-x: auto; scrollbar-width: none; }
+  & .lens-look-tile { flex: 0 0 76px; font-size: var(--phone-small); color: var(--lens-text-muted); & > i { height: 68px; margin-block-end: 7px; border-radius: 16px; } &[aria-checked="true"] { color: var(--lens-text-primary); font-weight: 520; } &:is([aria-checked="true"], [data-chosen]) > i { box-shadow: 0 0 0 2px var(--phone-ground), 0 0 0 4px var(--lens-text-primary); } }
+  & .lens-look-bar { background: var(--lens-surface-inset); & > button { min-height: var(--phone-press); height: auto; font-size: 0.96875rem; &[aria-checked="true"] { background: var(--phone-chosen); font-weight: 520; } } }
+  & .lens-look-colours { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  & .lens-look-colour { height: 46px; padding-inline: 10px 14px; gap: 9px; background: none; font-size: 0.96875rem; color: var(--lens-text-primary); & > span { overflow: hidden; text-overflow: ellipsis; } &:is([aria-checked="true"], [data-chosen]) { background: none; box-shadow: inset 0 0 0 2px var(--lens-text-primary); } }
+  & .lens-look-swatch { width: 20px; height: 20px; }
+  & .lens-look-tools { position: static; gap: 8px; }
+}
+html[data-lens-phone] .lens-look-panel-sheet {
+  & h3 { margin: 18px 0 4px; color: var(--lens-text-muted); font: 400 var(--phone-small)/1.4 var(--lens-font-ui); }
+  & .lens-look-bar > button { min-height: var(--phone-press); font-size: 0.96875rem; }
+}
+/* The same switch as in every other row of the phone. */
+html[data-lens-phone] .lens-look-switch {
+  width: 46px; height: 28px; background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); box-shadow: none;
+  &::before { content: ""; position: absolute; inset: -8px; }
+  &::after { inset: 3px auto auto 3px; width: 22px; height: 22px; }
+  &[aria-checked="true"] { background: var(--phone-key-face); &::after { transform: translateX(18px); background: var(--phone-key-ink); } }
+}
+html[data-lens-phone] .lens-look-panel-sheet .lens-row-colour > input:not([type="color"]) { width: 8.5em; }

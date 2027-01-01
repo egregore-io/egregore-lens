@@ -1,4 +1,4 @@
-"""Safe local Git branch merge executor and compare-and-swap undo for Git Manager.
+"""Safe local Git branch merge executor and compare-and-swap undo for Change Management.
 
 All multi-change merges stage every merge commit before touching any branch ref
 or user worktree:

@@ -387,3 +387,30 @@ test("tells when a local server is added to the list or leaves it, and not when 
   registry.unregisterLocalhost(5173);
   assert.equal(told, 2);
 });
+
+test("sends the asked part of a video, and nothing but that one file", async () => {
+  const folder = await makeTempDir("lens-artifact-video-");
+  const film = path.join(folder, "film.mp4");
+  const beside = path.join(folder, "beside.mp4");
+  await fsp.writeFile(film, "0123456789");
+  await fsp.writeFile(beside, "private");
+  const registry = createArtifactServerRegistry();
+  try {
+    registry.registerRoot("project", film);
+    await registry.start("project");
+    const url = registry.urlForPath("project", film, film);
+    const ask = async (range) => {
+      const response = await fetch(url, { headers: { range } });
+      return [response.status, response.headers.get("content-range"), await response.text()];
+    };
+    assert.deepEqual(await ask("bytes=2-4"), [206, "bytes 2-4/10", "234"]);
+    assert.deepEqual(await ask("bytes=7-"), [206, "bytes 7-9/10", "789"]);
+    assert.deepEqual(await ask("bytes=-2"), [206, "bytes 8-9/10", "89"]);
+    assert.deepEqual(await ask("bytes=10-"), [416, "bytes */10", ""]);
+    assert.throws(() => registry.urlForPath("project", beside, film));
+    assert.equal((await fetch(url.replace("film.mp4", "beside.mp4"))).status, 403);
+  } finally {
+    await registry.stopAll();
+    await fsp.rm(folder, { recursive: true, force: true });
+  }
+});

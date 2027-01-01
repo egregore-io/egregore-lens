@@ -110,6 +110,20 @@ export function humanErrorMessage(error: unknown, fallback = "Something went wro
     return "A similar task already exists on the board.";
   }
 
+  // Known Nexus command/session refusals: replace wire internals with plain words.
+  if (/\b(?:idempotency key|command id) already belongs to a different command request\b/i.test(text)) {
+    return "This message couldn't be resent under its previous request because the agent's session changed. Send it again as a new message.";
+  }
+  if (/expectedSessionId\/expectedRuntimeId did not become active/i.test(text)) {
+    return "The agent did not finish starting up in time.";
+  }
+  if (/cannot retry a prompt whose delivery outcome is uncertain/i.test(text)) {
+    return "We couldn't confirm whether this message arrived, so it cannot be retried automatically.";
+  }
+  if (/target runtime stopped before delivery/i.test(text)) {
+    return "The agent's session stopped before this message was delivered.";
+  }
+
   // Strip trailing PAYLOAD JSON blobs and leading [lens:...] wire code tags.
   const payloadIdx = text.search(/\s*PAYLOAD:\s*[\[{]/);
   if (payloadIdx >= 0) {
@@ -129,6 +143,10 @@ export function humanErrorMessage(error: unknown, fallback = "Something went wro
 
   if (/^nexus gateway (?:is )?unreachable\b/i.test(text)) {
     return "Couldn't reach the Nexus Gateway. Check that it is running and try again.";
+  }
+
+  if (/no healthy nexus gateway|candidates tried:|nexus gateway not configured/i.test(text)) {
+    return "The local Nexus service is not reachable right now.";
   }
 
   if (text.startsWith("{") && text.endsWith("}")) {

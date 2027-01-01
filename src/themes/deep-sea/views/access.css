@@ -1,0 +1,59 @@
+/* Without a layer, as the button and what it opens (easeOfAccess.css): what lies in a layer could not always reach over it. */
+.lens-access[data-window-by-theme="deep-sea"] { --plate: var(--ds-near); --drop: 0 34px 60px -28px var(--ds-drop); --line: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line); --well: inset 0 0 0 1px var(--ds-edge); }
+:root[data-window-by-theme="deep-sea"]:not([data-lens-phone]) {
+  /* It floats in the water beside the places, below every pane. */
+  &[data-lens-access] [data-region="right-wrap"] .lens-composer-under { padding-inline-end: 0; }
+  & .lens-access {
+    inset: auto 16px 6px auto; inline-size: 54px; block-size: 54px; opacity: 1;
+    & .lens-access-button { border-radius: 50%; &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 4px; } &:disabled { opacity: 1; } }
+    &:is([data-face="button"], [data-face="fan"]) { & .lens-access-body { inline-size: 100%; block-size: 100%; } & .lens-access-plate { border-radius: 50%; background: radial-gradient(circle at 50% 36%, var(--ds-1), var(--ds-3) 72%); box-shadow: 0 0 0 4px var(--ds-edge), 0 14px 26px -12px var(--ds-drop); } }
+  }
+
+  /* Opened, the scope grows into the corner. */
+  & .lens-access-fan {
+    position: absolute; inset: auto 5px 5px auto; inline-size: 44px; block-size: 44px;
+    &::before, &::after { content: ""; position: absolute; inset: auto -216px -216px auto; z-index: -1; box-sizing: border-box; inline-size: 476px; block-size: 476px; border-radius: 50%; pointer-events: none; }
+    &::before { background: radial-gradient(closest-side, var(--ds-3) 62%, color-mix(in srgb, var(--ds-3) 90%, transparent)); box-shadow: inset 0 0 0 1.5px var(--lens-accent), 0 0 60px -10px var(--ds-drop); }
+    &::after { background: repeating-conic-gradient(from -.25deg, var(--lens-accent) 0 .5deg, transparent .5deg 3deg); opacity: .6; mask: radial-gradient(closest-side, transparent 95%, black 95.5% 98.6%, transparent 99%), radial-gradient(closest-side, transparent 80.4%, black 80.6% 81%, transparent 81.2%), radial-gradient(closest-side, transparent 51%, black 51.2% 51.6%, transparent 51.8%); }
+    & > .lens-access-key { border-radius: 50%; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-line); color: var(--lens-text-primary); &:is(:hover, :focus-visible, [data-hot]:hover) { background: var(--lens-key-face); color: var(--lens-key-ink); } &[data-hot] { background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-line); }
+      & > em { border-radius: 99px; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-line); color: var(--lens-text-primary); }
+      & > b { background: var(--ds-1); box-shadow: 0 0 0 1px var(--ds-line); color: var(--lens-text-primary); }
+      &[data-hot] > b { box-shadow: 0 0 0 1.5px var(--ds-wait); color: var(--lens-warning-ink); } }
+    /* The agents stand upright on the inner ring. */
+    & > .lens-access-hand {
+      --ds-lean: calc(-45deg + (var(--turned) + 45deg) * 1.46);
+      inset: auto -16px -26px auto; inline-size: 76px; block-size: 72px; transform: rotate(var(--ds-lean)) translateY(-122px) rotate(calc(-1 * var(--ds-lean)));
+      & > span { inline-size: 76px; block-size: 72px; gap: 9px; padding: 0; border-radius: 0; background: none; box-shadow: none; & > svg { inline-size: 30px; block-size: 30px; border-radius: 50%; box-shadow: 0 0 0 7px var(--ds-1), 0 0 0 8.5px var(--lens-accent); } & > strong { padding-inline: 6px; border-radius: 6px; background: var(--ds-3); color: var(--lens-text-primary); } & > i { inset: 2px 12px auto auto; background: var(--lens-accent); box-shadow: 0 0 0 2px var(--ds-3); } }
+      &:is(:hover, :focus-visible) > span { transform: none; background: none; box-shadow: none; & > svg { box-shadow: 0 0 0 7px var(--ds-lit), 0 0 0 10px var(--lens-text-primary); } }
+      &:focus-visible { outline: none; }
+    }
+    &[data-over-hand] .lens-access-hand:not(:hover) > span { transform: none; }
+  }
+
+  /* What it opens is a plate that keeps the scale of the scope at its corner. */
+  & .lens-access:not([data-face="button"], [data-face="fan"]) {
+    & .lens-access-plate { border-radius: 24px; background: var(--ds-near); &::before { content: ""; position: absolute; inset: 4px 30px auto auto; inline-size: min(180px, 50%); block-size: 5px; opacity: .75; background: repeating-linear-gradient(270deg, var(--ds-line) 0 1px, transparent 1px 9px); mask: linear-gradient(270deg, black 40%, transparent); } &::after { content: ""; position: absolute; inset: 30px 4px auto auto; inline-size: 5px; block-size: min(180px, 50%); opacity: .75; background: repeating-linear-gradient(var(--ds-line) 0 1px, transparent 1px 9px); mask: linear-gradient(black 40%, transparent); } }
+    & .lens-access-face { border-radius: 24px; }
+    & .lens-access-row:is(:hover, :focus-visible) { background: var(--ds-lit); }
+    & .lens-access-find { border-radius: 99px; background: var(--ds-in); }
+    & .lens-access-chat { background: none; }
+  }
+}
+
+.ds-scope {
+  position: absolute; inset: 0; display: block; color: var(--lens-accent);
+  & > svg { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.25; opacity: .9; & > [data-in] { opacity: .42; stroke-width: 1; } & > [data-mid] { fill: currentColor; stroke: none; } & > [data-waits] { fill: var(--ds-wait); stroke: none; } & > [data-new] { fill: var(--lens-text-primary); stroke: none; } }
+  /* The beam. */
+  & > i { position: absolute; inset: 2px; border-radius: 50%; background: conic-gradient(transparent 0 76%, color-mix(in srgb, var(--lens-accent) 42%, transparent) 99.2%, var(--lens-accent) 99.3%); }
+  &:not([data-reason]) { opacity: .7; & > i { opacity: .5; } }
+  button:hover > &, button:focus-visible > & { opacity: 1; }
+  & > b { position: absolute; inset: -5px -7px auto auto; z-index: 2; display: grid; place-items: center; box-sizing: border-box; min-inline-size: 24px; block-size: 24px; padding-inline: 6px; border-radius: 12px; background: var(--ds-1); box-shadow: 0 0 0 1.5px var(--ds-wait); color: var(--lens-warning-ink); font-size: var(--lens-text-note); font-weight: 540; font-variant-numeric: tabular-nums; &[data-new] { box-shadow: 0 0 0 1px var(--ds-line); color: var(--lens-text-primary); } }
+  & > em { position: absolute; inset: auto auto -4px -4px; z-index: 2; display: grid; place-items: center; inline-size: 20px; block-size: 20px; border-radius: 50%; background: var(--lens-key-face); color: var(--lens-key-ink); & > svg { inline-size: 11px; block-size: 11px; } }
+}
+/* It goes round once when something comes up, and as long as one points at it. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-moving-backgrounds="false"]) .ds-scope > i { animation: ds-sweep 4s linear 1; }
+  :root:not([data-moving-backgrounds="false"]) button:hover > .ds-scope > i { animation: ds-sweep-on 8s linear infinite; }
+}
+@keyframes ds-sweep { to { rotate: 1turn; } }
+@keyframes ds-sweep-on { to { rotate: 1turn; } }

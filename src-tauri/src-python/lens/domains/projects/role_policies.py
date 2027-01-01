@@ -324,3 +324,24 @@ def patch_policy(project_id: str, patch: dict[str, Any]) -> dict[str, Any]:
     normalized["projectId"] = pid
     normalized["revision"] = next_rev
     return normalized
+
+
+def batch_default_reviewers_conn(conn: Any, project_ids: set[str]) -> dict[str, str]:
+    """Read the same reviewer policy for all projects in a board page."""
+    if not project_ids:
+        return {}
+    slots = ",".join("?" for _ in project_ids)
+    rows = conn.execute(
+        f"SELECT project_id, policy_json FROM project_role_policies WHERE project_id IN ({slots})",
+        tuple(project_ids),
+    )
+    result = {}
+    for pid, raw in rows:
+        try:
+            policy = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        reviewer = resolve_reviewer_id(policy) if isinstance(policy, dict) else None
+        if reviewer:
+            result[pid] = reviewer
+    return result

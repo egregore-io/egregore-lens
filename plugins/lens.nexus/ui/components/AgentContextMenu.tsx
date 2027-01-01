@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import {
   ContextMenuContent,
   ContextMenuItem,
+  OpenMenuItems,
   ContextMenuSeparator,
   ContextMenuSub,
   ContextMenuSubContent,
@@ -568,11 +569,10 @@ export function AgentContextMenuContent({
   remoteMachineNode,
   onOpenMachineInSettings,
   allowRemoteLifecycle = false,
-  openMode,
+  onOpenSettings,
   onOpenInMain,
   onOpenAsTabInMain,
   onOpenInRail,
-  onFloat,
   onOpenDetails,
   currentJobRole,
   onSetJobRole,
@@ -598,12 +598,12 @@ export function AgentContextMenuContent({
   remoteMachineNode?: string | null;
   onOpenMachineInSettings?: (node: string) => void;
   allowRemoteLifecycle?: boolean;
-  openMode?: "session" | "dm";
+  /** On the phone: its chat with the settings of the agent open over it. */
+  onOpenSettings?: () => void;
   onOpenInMain?: () => void;
-  /** "Open as tab in main" (the same open, as a deliberate tab). */
+  /** "Open tab" (the same open, as a deliberate tab). */
   onOpenAsTabInMain?: () => void;
   onOpenInRail?: () => void;
-  onFloat?: () => void;
   onOpenDetails?: () => void;
   currentJobRole?: string | null;
   onSetJobRole?: (jobRoleId: string | null) => void;
@@ -630,7 +630,6 @@ export function AgentContextMenuContent({
   const jobRoles = useJobRoles();
   const resolvedCurrent = resolveJobRole(jobRoles, currentJobRole);
 
-  const opensAsDm = (openMode ?? (remote ? "dm" : "session")) === "dm";
   const allowLifecycle = !remote || allowRemoteLifecycle;
   const hasLifecycleActions = Boolean(
     allowLifecycle &&
@@ -639,26 +638,8 @@ export function AgentContextMenuContent({
   const machineNode = remote ? remoteMachineNode?.trim() || null : null;
   return (
     <ContextMenuContent>
-      {onOpenInMain ? (
-        <ContextMenuItem onSelect={onOpenInMain}>
-          {opensAsDm ? "Open DM in main" : "Open agent session in main"}
-        </ContextMenuItem>
-      ) : null}
-      {onOpenAsTabInMain ? (
-        // (Operator): the same open, tabbed in beside main's one thing
-        // (r2.1: through the plugin's public nav door).
-        <ContextMenuItem onSelect={onOpenAsTabInMain}>
-          Open as tab in main
-        </ContextMenuItem>
-      ) : null}
-      {onOpenInRail ? (
-        <ContextMenuItem data-desktop-rail-action="" onSelect={onOpenInRail}>
-          {opensAsDm ? "Open DM in rail" : "Open agent session in rail"}
-        </ContextMenuItem>
-      ) : null}
-      {onFloat ? (
-        <ContextMenuItem data-desktop-rail-action="" onSelect={onFloat}>Float</ContextMenuItem>
-      ) : null}
+      <OpenMenuItems onOpen={onOpenInMain} onOpenInRail={onOpenInRail} onOpenTab={onOpenAsTabInMain} />
+      {onOpenSettings ? <ContextMenuItem onSelect={onOpenSettings}>Agent settings</ContextMenuItem> : null}
       {onOpenDetails ? (
         <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>
       ) : null}
@@ -666,13 +647,6 @@ export function AgentContextMenuContent({
         <ContextMenuItem onSelect={() => onOpenMachineInSettings(machineNode)}>
           {`Open ${machineNode} in Settings`}
         </ContextMenuItem>
-      ) : null}
-      {onOpenInMain ||
-      onOpenAsTabInMain ||
-      onOpenInRail ||
-      onOpenDetails ||
-      (machineNode && onOpenMachineInSettings) ? (
-        <ContextMenuSeparator />
       ) : null}
       {onPin ? (
         <ContextMenuItem onSelect={onPin}>{pinned ? "Unpin" : "Pin to the top"}</ContextMenuItem>

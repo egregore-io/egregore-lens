@@ -198,7 +198,7 @@ function makeHarness(options?: {
     loading: false,
   };
 
-  const openConversation = vi.fn();
+  const openAgentSession = vi.fn();
   const ui = {
     store: {
       subscribe: (fn: () => void) => {
@@ -216,7 +216,7 @@ function makeHarness(options?: {
       },
       forLane: () => hooks,
     },
-    openConversation,
+    openAgentSession,
     ctx: {
       nav: { openSurface: vi.fn() },
       ...(options?.backendInvoke
@@ -228,7 +228,7 @@ function makeHarness(options?: {
   return {
     ui,
     stream,
-    openConversation,
+    openAgentSession,
     bumpSourceEpoch() {
       snapshot = {
         ...snapshot,
@@ -734,7 +734,7 @@ describe("useAgentBrief data layer", () => {
     openBriefConversation(harness.ui, makeTarget());
     openBriefProfile(harness.ui, makeTarget());
     openBriefMemory(harness.ui, makeTarget());
-    expect(harness.openConversation).toHaveBeenCalledTimes(1);
+    expect(harness.openAgentSession).toHaveBeenCalledWith("Harbor", expect.objectContaining({ agentId: "agent-harbor", sessionId: "sess-harbor" }));
     expect(openProfile).toHaveBeenCalledTimes(1);
     expect(openAgentPage).toHaveBeenCalledTimes(1);
   });

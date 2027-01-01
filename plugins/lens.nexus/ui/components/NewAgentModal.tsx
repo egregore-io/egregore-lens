@@ -6,6 +6,7 @@
 // document.body — an inline modal gets clipped by the rail (bit the operator during use
 // context). No Role field: Nexus is unopinionated and roles live in Lens
 //, so the launch never sends one, matching the page.
+import { useLaunchMode } from "../launchMode";
 import { missingHarnessHint } from "../harnesses";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -89,11 +90,7 @@ export function NewAgentModal({
   const [promptOpen, setPromptOpen] = useState(initialPrompt.length > 0);
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [joined, setJoined] = useState<ReadonlySet<string>>(new Set());
-  const [mode, setMode] = useState<"headed" | "headless" | null>(null);
-  const capabilities = availability?.find(item => item.kind === kind)?.launchable;
-  const headedAllowed = capabilities?.headed ?? true;
-  const headlessAllowed = capabilities?.headless ?? true;
-  const headless = headlessAllowed && (!headedAllowed || (mode ? mode === "headless" : initialRole !== undefined));
+  const { offers, headless, setTerminal } = useLaunchMode(ui, kind, availability);
   const [uncertain, setUncertain] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -232,7 +229,7 @@ export function NewAgentModal({
 
       <label className="nx-field-label">Harness</label>
       <HarnessChoices kind={kind} choices={availability?.map(item => item.kind)}
-        setKind={next => { if (next !== kind) setMode(null); setKind(next); }} />
+        setKind={setKind} />
 
       <label className="nx-field-label" htmlFor="nx-newagent-project">
         Project <span className="nx-field-optional">optional</span>
@@ -333,11 +330,11 @@ export function NewAgentModal({
 
       <label className="nx-field-label">Mode</label>
       <div className="nx-newagent-modes">
-        {headedAllowed && <button
+        {offers.headed && <button
           type="button"
           className="nx-newagent-mode"
           data-on={!headless}
-          onClick={() => setMode("headed")}
+          onClick={() => setTerminal(true)}
         >
           Headed PTY
           <small>
@@ -345,17 +342,17 @@ export function NewAgentModal({
             <code>nexus attach &lt;name&gt;</code>
           </small>
         </button>}
-        {headlessAllowed && <button
+        {offers.headless && <button
           type="button"
           className="nx-newagent-mode"
           data-on={headless}
-          onClick={() => setMode("headless")}
+          onClick={() => setTerminal(false)}
         >
           Headless
           <small>ACP + MCP · no TUI</small>
         </button>}
       </div>
-      {kind === "opencode" && !headedAllowed && headlessAllowed ? (
+      {kind === "opencode" && !offers.headed && offers.headless ? (
         <small role="status">
           OpenCode 2 cannot run in a terminal here yet. Start it without a terminal.
         </small>

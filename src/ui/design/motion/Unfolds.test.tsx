@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UNFOLDING } from "./unfolding";
 import { Unfolds } from "./Unfolds";
 
-type Move = { name: string; from: Keyframe; to: Keyframe; onfinish?: () => void; cancel: () => void };
+type Move = { name: string; from: Keyframe; to: Keyframe; onfinish?: () => void; cancel: () => void; pause: () => void; play: () => void };
 let moves: Move[] = [];
 let sizes: (() => void)[] = [];
 let scrolled = 0;
@@ -14,7 +14,7 @@ beforeEach(() => {
   sizes = [];
   scrolled = 0;
   Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-    const move: Move = { name: this.textContent!, from: frames[0], to: frames.at(-1)!, cancel: vi.fn() };
+    const move: Move = { name: this.textContent!, from: frames[0], to: frames.at(-1)!, cancel: vi.fn(), pause: vi.fn(), play: vi.fn() };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;
@@ -50,6 +50,18 @@ it("the steps are uncovered and what stands below glides from where it was", () 
   expect(move("Ran 3 commands")).toBeUndefined();
 });
 
+it("everything waits at its beginning until it has been painted there, then goes together", () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  const { rerender } = render(<Page open={false} />);
+  rerender(<Page open />);
+  told();
+  expect(moves.length).toBeGreaterThan(1);
+  for (const one of moves) { expect(one.pause).toHaveBeenCalled(); expect(one.play).not.toHaveBeenCalled(); }
+  while (frames.length) frames.shift()!(0);
+  for (const one of moves) expect(one.play).toHaveBeenCalledTimes(1);
+});
+
 it("a page that holds on to its end carries what stands above instead", () => {
   const { rerender } = render(<Page open={false} />);
   rerender(<Page open />);
@@ -76,8 +88,11 @@ it("folded again, the steps are seen until they are covered, and are gone then",
   rerender(<Page open={false} />);
   told();
   expect(screen.getByText("steps")).toBeTruthy();
+  let uncoveredInSight = false;
+  move("steps")!.cancel = () => { uncoveredInSight = document.body.contains(screen.queryByText("steps")); };
   act(() => move("steps")!.onfinish!());
   expect(screen.queryByText("steps")).toBeNull();
+  expect(uncoveredInSight).toBe(false);
 });
 
 it("less motion: at once", () => {

@@ -18,6 +18,7 @@ import {
   type RailContract,
 } from "@/ui/workbench/contracts";
 import { closeRailPeek, onceRailStill, useRailShell } from "@/stores/workbench/railShell";
+import { PhoneDrawerPlaces } from "./PhoneDrawerPlaces";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   WORKBENCH_SURFACE_OPEN_REQUESTED,
@@ -95,13 +96,15 @@ function usePublishRegionWidths(
         cachedGap = plateGapPx(rail ?? side);
       }
       const gap = cachedGap ?? 0;
-      const railWidth =
-        showLeft && rail
-          ? `${Math.round(rail.getBoundingClientRect().right - (rootRect?.left ?? 0) + gap)}px`
-          : "0px";
+      const railBox = showLeft && rail ? rail.getBoundingClientRect() : null;
+      // A theme may put the rail on the right: then the side ends where it begins.
+      const railRight = railBox !== null && railBox.width > 0 && railBox.left - (rootRect?.left ?? 0) > railBox.width;
+      const railWidth = railBox
+        ? `${Math.round(railRight ? (rootRect?.right ?? 0) - railBox.left : railBox.right - (rootRect?.left ?? 0) + gap)}px`
+        : "0px";
       // A pane growing in place carries its tab strip with it.
       const sideExtent = side?.querySelector("[data-in-place]") ?? side;
-      const sideRight = rootRect?.right ?? 0;
+      const sideRight = railRight ? railBox.left : rootRect?.right ?? 0;
       // Over the whole centre there is no gap left of it to reach across, and
       // an in-place compositor slide must not pull the tab strip right of the edge.
       const room = sideExtent?.closest(".lens-tiled-content")?.getBoundingClientRect().left ?? -Infinity;
@@ -285,11 +288,11 @@ export function TiledLayout({
   const { left, main, right, bottom } = port.state.regions;
   const phone = usePhoneLayout();
   // In the theme whose rail has a half for the open window, the settings stand in that half:
-  // the rail itself stays where it is. On a phone the page brings its list along.
+  // the rail itself stays where it is. On a phone the rail also brings the signs at the bottom.
   const deco = useQuietLayout();
   const settingsAsked = givenRail != null && railShowsSettingsNav(givenRail);
   const railContract = useMemo(
-    () => (deco && !phone && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),
+    () => ((deco || phone) && settingsAsked && givenRail ? withProjectsRail(givenRail) : givenRail),
     [deco, phone, settingsAsked, givenRail],
   );
   const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
@@ -446,22 +449,54 @@ export function TiledLayout({
   // rather than floating as a narrow overlay.
   const leftOverlay =
     narrow && renderLeftRail && !spineOnly && !isSettingsNav;
+  // Settings uses the centre only: the rail of the other tabs steps aside for it in the same way, until the
+  // person opens it there.
+  const settingsInFront = port.state.surfaces[main.activeSurfaceId ?? ""]?.kind === "settings";
+  const stepsAside = narrow || settingsInFront;
   const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
   const [rightSuppressedKey, setRightSuppressedKey] = useState<string | null>(
-    () => (narrow && !rightHasMaximized ? rightKey : null),
+    () => (stepsAside && !rightHasMaximized ? rightKey : null),
   );
-  const previousNarrow = useRef(narrow);
+  const asideFor = `${narrow}:${settingsInFront}`;
+  const previousAside = useRef(asideFor);
   useLayoutEffect(() => {
-    if (previousNarrow.current === narrow) return;
-    previousNarrow.current = narrow;
+    if (previousAside.current === asideFor) return;
+    previousAside.current = asideFor;
     // A large pane stays on screen, also once it is small again.
-    setRightSuppressedKey(narrow && !rightHasMaximized ? rightKey : null);
-  }, [narrow, rightKey, rightHasMaximized]);
-  const narrowRef = useRef(narrow);
-  narrowRef.current = narrow;
+    setRightSuppressedKey(stepsAside && !rightHasMaximized ? rightKey : null);
+  }, [asideFor, stepsAside, rightKey, rightHasMaximized]);
+  // What was opened beside Settings belongs to Settings: the other tabs find the rail as they left it.
+  const besideSettings = useRef<{ open: boolean; active: string | null; ids: readonly string[]; key: string; lastKey: string } | null>(null);
+  useLayoutEffect(() => {
+    const before = besideSettings.current;
+    if (settingsInFront) {
+      besideSettings.current = before ? { ...before, lastKey: rightKey }
+        : { open: right.mode === "open", active: right.activeSurfaceId ?? null, ids: surfaceIdsInTree(right.tree), key: rightKey, lastKey: rightKey };
+      return;
+    }
+    besideSettings.current = null;
+    // Unchanged there, or opened together with the tab that is in front now.
+    if (!before || before.lastKey === before.key || before.lastKey !== rightKey) return;
+    for (const id of surfaceIdsInTree(right.tree)) {
+      if (port.state.surfaces[id]?.kind === "picker" && !before.ids.includes(id)) port.closeSurface(id);
+    }
+    // In a narrow window the rail was tucked away before, so it stays tucked away.
+    if (narrow) setRightSuppressedKey(before.key);
+    const now = port.getState ? port.getState() : port.state;
+    if (!before.open) {
+      if (now.regions.right.mode === "open") port.closeRegion("right");
+    } else if (now.regions.right.mode !== "open") {
+      port.restoreRegion("right");
+    } else if (before.active && now.regions.right.activeSurfaceId !== before.active && surfaceIdsInTree(now.regions.right.tree).includes(before.active)) {
+      port.focusSurface(before.active);
+      if (now.regions.main.activeSurfaceId) port.focusSurface(now.regions.main.activeSurfaceId);
+    }
+  }, [settingsInFront, rightKey, right, port, narrow]);
+  const stepsAsideRef = useRef(stepsAside);
+  stepsAsideRef.current = stepsAside;
   useEffect(() => {
     const onOpenRequested = (event: Event) => {
-      if (!narrowRef.current) return;
+      if (!stepsAsideRef.current) return;
       const request = (event as CustomEvent<SurfaceOpenRequest>).detail;
       const state = port.getState ? port.getState() : port.state;
       // Choosing the current chat again leaves main.activeSurfaceId unchanged.
@@ -495,7 +530,7 @@ export function TiledLayout({
   useEffect(() => () => setPhoneFilesDrawer(null), []);
   const phoneRightPage = phone && !filesDrawer && (rightOverlay || rightHasMaximized);
   // Narrow and stepped aside: still mounted, but hidden and inert.
-  const rightStashed = narrow && rightVisible && !rightOverlay && !rightHasMaximized;
+  const rightStashed = rightVisible && !rightHasMaximized && (narrow ? !rightOverlay : settingsInFront && rightKey === rightSuppressedKey);
   // Hand the keyboard back to main when the rail leaves the screen (stepping
   // aside on narrowing, Escape, a press outside): focus leaves it and main's
   // pane becomes the active one, so Ctrl+W and pane keys never act on a pane
@@ -606,7 +641,7 @@ export function TiledLayout({
   // The title bar's Hide puts the side panel away; it ended a large pane's size just before.
   const hideRightRef = useRef(() => {});
   hideRightRef.current = () => {
-    if (!narrow || !rightVisible) return;
+    if (!stepsAside || !rightVisible) return;
     setRightSuppressedKey(`open:${rightHasMaximized ? maximizedSurfaceId : right.activeSurfaceId ?? ""}`);
   };
   useEffect(() => {
@@ -776,7 +811,17 @@ export function TiledLayout({
             }}
           />
         ) : null}
-        <div className="lens-tiled-content-row">
+        {/* Said here and not asked with :has(): a rule of that kind on the frame of the window makes the
+            browser look at the whole window again for every element that is added anywhere in it. */}
+        <div
+          className="lens-tiled-content-row"
+          data-beside={
+            (showRight && !phone && !rightOverlay && !rightStashed && !(wholeScreenOwnerId && rightHasMaximized)) ||
+            (wholeScreenOwnerId && wholeScreenRightOpen)
+              ? ""
+              : undefined
+          }
+        >
           {sharedBar ? (
             <SharedBar
               stamp={
@@ -895,7 +940,7 @@ export function TiledLayout({
                         : { flex: rightIsBrief ? "0 0 var(--lens-rail-brief-width)" : `0 0 ${rightFlexPercent}%` }
                 }
               >
-                {filesDrawer && <PhoneFilesGrip title={drawerTitle} />}
+                {filesDrawer && <PhoneFilesGrip title={drawerTitle}><PhoneDrawerPlaces current={drawerTitle} layout={port} /></PhoneFilesGrip>}
                 {rightOverlay && !phone ? (
                   // The rail's tab strip and frame controls (from the app
                   // header) sit here while the overlay shows.

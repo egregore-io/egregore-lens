@@ -7,6 +7,7 @@ export {
   getMobileConnectionStatus,
   hasInterruptedSend,
   hasMobileBridge,
+  PHONE_GATEWAY_OFF,
   installMobileTransport,
   isMobileAuthRequired,
   retryMobileConnection,

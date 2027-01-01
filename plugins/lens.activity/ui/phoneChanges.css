@@ -1,0 +1,29 @@
+html[data-lens-phone] {
+  & .phone-project .changes-tab { padding: 0; }
+  & .phone-change .lens-phone-row-lead > * { width: var(--phone-face); height: var(--phone-face); border-radius: 20%; }
+  & .phone-change[data-waits] small { color: var(--lens-warning-ink); }
+  & .phone-change-merge {
+    display: grid; gap: 10px; padding: 14px 20px 16px; border-radius: var(--phone-sheet-round); background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    & > p { margin: 0; color: var(--lens-text-primary); font-size: 1.1875rem; font-weight: 560; letter-spacing: -.03em; }
+    & > button { min-height: 48px; border: 0; border-radius: var(--lens-radius-full); font: inherit; font-size: 1rem; font-weight: 540; }
+    & > .lens-phone-sheet-primary { background: var(--phone-key-face); color: var(--phone-key-ink); }
+    & > .lens-phone-sheet-cancel { background: none; box-shadow: inset 0 0 0 1px var(--lens-border-default); color: var(--lens-text-primary); }
+  }
+
+  /* One change. */
+  & .chg-shell {
+    background: var(--phone-ground); color: var(--lens-text-readable); font-size: var(--phone-read); line-height: var(--phone-read-line);
+    & .chg-pane { padding: 0 0 calc(var(--phone-box) + 40px); container-type: normal; }
+    & .chg-in { max-width: none; margin: 0; padding-inline: var(--phone-side); }
+    & .chg-people { gap: 4px 14px; font-size: 1rem; & button { min-height: var(--phone-press); } }
+    & .chg-section { padding-block: 0; border: 0; }
+    & .chg-section > h2 { display: flex; align-items: center; min-height: var(--phone-press); margin: calc(var(--phone-group-above) - 12px) 0 0; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; letter-spacing: 0; }
+    & .chg-tl { min-height: var(--phone-row); font-size: 1rem; & b { font-weight: 520; } }
+    & .chg-sm { font-size: 0.9375rem; }
+    & .chg-btn { min-height: var(--phone-press); padding-inline: 18px; border-radius: var(--lens-radius-full); font-size: 0.96875rem; }
+    & .chg-btn-main { background: var(--phone-key-face); color: var(--phone-key-ink); }
+    & .chg-track { font-size: 0.9375rem; & button { min-height: var(--phone-press); } }
+    & .chg-stage { grid-template-columns: minmax(0, 1fr); }
+    & :is(.chg-panel, .chg-rr) { position: absolute; z-index: 4; inset: 0; box-sizing: border-box; border: 0; padding-block-start: var(--phone-top); background: var(--phone-ground); }
+  }
+}

@@ -260,7 +260,7 @@ function memberStatus(
   if (member.presence === "busy") {
     return { status: "working", label: "Working" };
   }
-  return { status: "idle", label: "Idle" };
+  return { status: "idle", label: "Quiet" };
 }
 
 function cleanWorkLine(raw: string | null | undefined): string | null {

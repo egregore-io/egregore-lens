@@ -210,7 +210,7 @@ describe("peer delivery failure reports", () => {
       await h.ui.store.refresh();
       renderDm(h.ui);
       await waitFor(() => {
-        expect(labelOf("hello delta")).toBe(`Not delivered to echo · ${REASON}`);
+        expect(labelOf("hello delta")).toMatch(new RegExp(`^Not delivered to echo · .+ · ${REASON}$`));
       });
       expect(deliveryStatusOf("hello delta")?.getAttribute("data-delivery-status")).toBe("not_delivered");
       expect(document.body.textContent).not.toContain("receiver_delivery_failed");
@@ -290,7 +290,7 @@ describe("peer delivery failure reports", () => {
       h.dmEntries.push(report("m_wait_1"));
       act(() => h.emitDm());
       await waitFor(() => {
-        expect(labelOf("queued hello")).toBe(`Not delivered to echo · ${REASON}`);
+        expect(labelOf("queued hello")).toMatch(new RegExp(`^Not delivered to echo · .+ · ${REASON}$`));
       });
       expect(document.body.textContent).not.toContain("receiver_delivery_failed");
     } finally {

@@ -8,8 +8,8 @@ const LazyMockupsSurface = lazy(() =>
   import("./MockupsSurfaceView").then((m) => ({ default: m.MockupsSurface })),
 );
 
-// Opened only by opening a mock-up (C47 P2): there is deliberately no
-// New pane picker contribution for this pane.
+// Opened by opening a mock-up, or from the page "New pane" for a person who
+// put it there.
 export const mockupsPaneContribution: PaneContribution = {
   id: MOCKUPS_SURFACE_ID,
   kind: "native",

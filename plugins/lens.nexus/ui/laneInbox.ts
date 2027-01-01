@@ -1,3 +1,4 @@
+import { programWords } from "./programWords";
 // The lane inbox (card "nexus comments come as tool
 // chips; I don't want it to look like a tool chip, instead we put it in
 // something like an inbox"). In an agent's session lane, what Nexus delivered
@@ -370,7 +371,7 @@ function blockItems(row: NexusConversationRow, envelope: string): InboxItem[] {
       scope: block.scope,
       thread: block.thread,
       category: classifyBusBlock(block),
-      body: discussion ? discussion.content : block.body,
+      body: discussion ? discussion.content : programWords(block.body, "preview"),
       when: row.when,
       delivery: failure ? "failed" : "delivered",
       ...(failure ? { failure } : {}),

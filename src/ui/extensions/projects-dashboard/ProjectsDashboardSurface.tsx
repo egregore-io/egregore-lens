@@ -133,6 +133,10 @@ import {
 } from "./useProjectOpenDecisions";
 import { projectTrackers } from "./overviewTrackers";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePage } from "@/lib/phoneHistory";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { PhoneProjectHead } from "./PhoneProjects";
+import { UnderPhoneHead } from "@/ui/workbench/frame/PhonePage";
 import { ProjectSettings } from "./ProjectSettings";
 import { ProjectCodingFiles } from "./ProjectCodingFiles";
 import { humanErrorMessage } from "@/lib/humanErrors";
@@ -151,6 +155,8 @@ import { isWorkspaceResource, ProjectReposPanel, type FolderLinkOutcome } from "
 import { PageDraftsProvider } from "../project-wiki/pageDrafts";
 import "./projects-dashboard.css";
 import "./projectDeco.css";
+
+const PHONE_PAGE = { phoneEdge: true } as const;
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
 
@@ -513,6 +519,11 @@ function DashboardSurface({
       : null),
     [effectiveDashboardTab, nerveState.page, nerveSection, scope.kind, boardTarget],
   );
+  // On the phone each part and each page of a project is one step back.
+  usePhonePage("projects", phone && inMain && contract.active ? JSON.stringify([projectId || null, dashboardPlace]) : null, key => {
+    const [id, subView] = JSON.parse(key) as [string | null, typeof dashboardPlace];
+    navigation.to({ ...projectsDashboardViewRef(id), ...(subView ? { subView } : {}), ...(contract.identity?.surfaceId ? { surfaceId: contract.identity.surfaceId } : {}) } as Parameters<typeof navigation.to>[0]);
+  });
   const [preview, setPreview] = useState<{ visit: ProjectVisit; value: Appearance; center: ThemeTab } | null>(null);
   const dashboardPlaceRef = useRef(dashboardPlace);
   useLayoutEffect(() => {
@@ -664,6 +675,7 @@ function DashboardSurface({
     words: "this page",
     text: `project ${projectDetail.project.name}, ${sectionLabel}${shownPage ? `, lens://project/${projectId}/${shownPage.kind}/${shownPage.slug}` : ""}`,
   } : null);
+  useSurfaceHeader(phone && scope.kind === "project" ? PHONE_PAGE : null);
   const atAGlance = effectiveDashboardTab === "overview" && (phoneOverview || widgetVisit !== projectGeneration);
   useEffect(() => {
     if (effectiveDashboardTab !== "overview" || widgetVisit !== projectGeneration) setWidgetVisit(null);
@@ -1354,11 +1366,11 @@ function DashboardSurface({
     chooseDashboardTab(tab);
   }
   return (
-    <div ref={projectsPane} className={"lens-projects-dashboard" + (scope.kind === "home" ? " lens-projects-dashboard-home" : "")}>
+    <div ref={projectsPane} className={"lens-projects-dashboard" + (scope.kind === "home" ? " lens-projects-dashboard-home" : phone ? " phone-project" : "")}>
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
       {/* Workspace navigation stays mounted across project tabs. */}
-      <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined}
+      <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined} data-phone-scroll={phone && scope.kind === "project" ? "" : undefined}
         data-glance={scope.kind === "project" && atAGlance || undefined}
         data-lens-opening-pending={themePending || (!visibleProjectsLoaded && !projectsListError) ? "" : undefined}
         data-theme-pending={themePending ? "true" : undefined}>
@@ -1405,7 +1417,23 @@ function DashboardSurface({
           />
         ) : null}
 
-        {scope.kind === "project" && (
+        {scope.kind === "project" && phone && !shownPage && (
+          <PhoneProjectHead name={selectedProject?.name ?? "Project"} projectId={scope.projectId} projects={visibleProjects} active={effectiveDashboardTab}
+            tabs={integrationTabs.filter(entry => entry !== agentEntry)} counts={{ threads: openCommentCount ?? undefined }}
+            onSection={id => selectWorkspaceTab(id as ActiveProjectDashboardTab)} onSettings={() => selectWorkspaceTab("roles")} choose={openDashboardScope}
+            create={[
+              ...(actionItemsSource ? [{ label: "New task", icon: <ClipboardList aria-hidden="true" size={20} />, run: () => openExtensionSurface("lens.action-board", "action-board-new", { projectId: scope.projectId, project: selectedProject?.name ?? "" }) }] : []),
+              { label: "New page", icon: <BookOpen aria-hidden="true" size={20} />, run: () => selectWorkspaceTab("nerve-center") },
+              ...(agentEntry && currentDetail ? [{ label: "Launch an agent", icon: <Plus aria-hidden="true" size={20} />, run: () => launch("launch") },
+                { label: "Link an agent", icon: <Puzzle aria-hidden="true" size={20} />, run: () => launch("link") }] : []),
+              { label: "Link a folder", icon: <LayoutGrid aria-hidden="true" size={20} />, run: () => { if (currentDetail) void browseFolder(); else selectWorkspaceTab("roles"); } },
+              ...projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })
+                .map(({ label, Icon, open, disabled, title }) => ({ label, icon: <Icon aria-hidden="true" size={20} />, run: open, disabled: disabled ? title ?? label : undefined })),
+              ...(egregoreChatEnabled ? [{ label: "New session", icon: <MessageSquarePlus aria-hidden="true" size={20} />, run: startNewSession },
+                { label: "Concierge", icon: <MessagesSquare aria-hidden="true" size={20} />, run: openConcierge }] : []),
+            ]} />
+        )}
+        {scope.kind === "project" && !phone && (
           <div
             className="lens-projects-tab-row pc-dock"
             style={
@@ -1466,7 +1494,7 @@ function DashboardSurface({
                   }}>Link folder</button>
                 </div>
               </details>
-              {effectiveDashboardTab === "overview" && !phone ? (
+              {effectiveDashboardTab === "overview" ? (
                 <button type="button" className="lens-overview-layout-toggle" onClick={toggleOverviewLayout}>
                   <LayoutGrid size={15} /> {atAGlance ? "Widget layout" : "At a glance"}
                 </button>
@@ -1535,7 +1563,7 @@ function DashboardSurface({
               />
         )}
         {scope.kind === "project" ? (
-          <ThemeScope value={themeScope}>
+          <ThemeScope value={themeScope}><UnderPhoneHead.Provider value={phone}>
           <div ref={contentPane}
             data-project-page={effectiveDashboardTab}
             data-board-layout={effectiveDashboardTab === "action-board" ? theme.board.layout : undefined}
@@ -1831,7 +1859,7 @@ function DashboardSurface({
               />
             )}
           </div>
-          </ThemeScope>
+          </UnderPhoneHead.Provider></ThemeScope>
         ) : null}
 
       </div>

@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import type { NexusCompactionEpisode } from "../sessionStreamStore";
 import { compactingTooltip } from "./CompactingStrip";
@@ -10,9 +11,7 @@ function formatClockTime(timestampMs: number | null | undefined): string | null 
   }
   const date = new Date(timestampMs);
   if (Number.isNaN(date.getTime())) return null;
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  return timeOfDay(date);
 }
 
 export function completedCompactionTooltip(episode: NexusCompactionEpisode): string {
@@ -91,6 +90,19 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
           ) : null}
         </div>
       </div>
+    );
+  }
+
+  if (episode.summary?.trim()) {
+    return (
+      <details className="nx-compact-summary" data-testid="nexus-compaction-marker" data-state="done">
+        <summary className="nx-compact-marker" title={completedCompactionTooltip(episode)}>
+          <FoldIcon /> Conversation compacted
+        </summary>
+        <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "24em", overflowY: "auto" }}>
+          {episode.summary}
+        </div>
+      </details>
     );
   }
 

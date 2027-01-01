@@ -1323,3 +1323,19 @@
     }
   }
 }
+
+/* On the phone the panels are parts of one list: the open one shows its fields, the others are rows. */
+html[data-lens-phone] .ps-wrap {
+  padding: 0 0 24px;
+  & .ps-top { min-height: 0; margin: 0; & h1 { display: none; } }
+  & .ps-fan { display: block; }
+  & .ps-plate { display: block; width: auto; height: auto; min-height: 0; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+  & .ps-leaf .ps-fig { display: none; }
+  & :is(.ps-in, .ps-in.is-team) { display: block; height: auto; max-height: none; padding: 0 0 12px; overflow: visible; }
+  & .ps-in.is-team > * { height: auto; max-height: none; overflow: visible; }
+  & .ps-body { max-width: none; }
+  & .lens-set .ps-panel-title { margin: 6px 0 4px; font-size: 1.125rem; letter-spacing: -.02em; & small { font-size: var(--phone-small); } }
+  & .ps-open-btn { position: static; display: block; width: 100%; min-height: var(--phone-row); padding: 6px 0; text-align: start; & b { display: block; font-size: var(--phone-name); font-weight: 520; writing-mode: horizontal-tb; } & small { display: block; color: var(--lens-text-muted); font-size: var(--phone-small); } }
+  & .ps-swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px 0; }
+  & .ps-swatch { position: relative; &::after { content: ""; position: absolute; inset: -9px; } }
+}

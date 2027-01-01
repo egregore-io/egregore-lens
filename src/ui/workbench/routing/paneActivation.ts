@@ -16,7 +16,7 @@ import type {
   WorkbenchPane,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
-import { FILES_SURFACE_ID, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
+import { FILES_SURFACE_ID, type FilesSeat, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { MOCKUPS_SURFACE_ID } from "@/ui/features/mockups/mockupsSurface";
 import { openWorkspaceFilesPane } from "./openWorkspaceFilesPane";
@@ -71,6 +71,10 @@ export type PaneActivationOptions = {
   reveal?: boolean;
   /** Choose the Files pane's face, without replacing it or changing its bindings. */
   filesMode?: WorkspaceFilesMode;
+  /** Where the Files pane goes when no slot is asked for, if there is room. */
+  prefers?: FilesSeat;
+  /** Explicit Open replaces the front tab when creating the editor in main. */
+  replaceMain?: boolean;
   slot?: WorkbenchSlotId;
 };
 
@@ -125,6 +129,13 @@ export function usePaneActivationEvents(): void {
       const explicitSlot =
         typeof event.detail?.slot === "string" && event.detail.slot.length > 0;
       const exclusive = Boolean(event.detail?.exclusive);
+      if (surfaceKind === "mockups" && paneInput.slot === "main" && !exclusive) {
+        resolveSurface(tiledLayout.openTab?.(
+          { kind: "mockups", title: paneInput.title },
+          { target: "main", asTab: true },
+        ) || undefined);
+        return;
+      }
       if (surfaceKind === "files" && !exclusive) {
         const target = explicitSlot && (paneInput.slot === "right" || paneInput.slot === "bottom")
           ? paneInput.slot
@@ -132,6 +143,8 @@ export function usePaneActivationEvents(): void {
         const mode = event.detail?.filesMode;
         resolveSurface(openWorkspaceFilesPane(tiledLayout, {
           target,
+          replaceMain: event.detail?.replaceMain === true,
+          prefers: event.detail?.prefers === "main" ? "main" : undefined,
           ...(mode === "browse" || mode === "edit" ? { mode } : {}),
           floatIfRightUnavailable: !explicitSlot,
         }));

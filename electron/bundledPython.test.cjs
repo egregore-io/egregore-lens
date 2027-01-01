@@ -157,6 +157,7 @@ function loadMainInSimulatedBundle({
       }),
     },
     "./systemMenu.cjs": { keepSystemMenuAway() {} },
+    "./terminalUpdate.cjs": require("./terminalUpdate.cjs"),
     "./appUpdater.cjs": {
       createAppUpdater: () => ({
         getStatus: () => ({ state: "idle" }),

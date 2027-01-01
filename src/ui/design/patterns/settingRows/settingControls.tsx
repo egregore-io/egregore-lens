@@ -40,7 +40,10 @@ export function OneOf<T extends string>({ label, value, options, onChange, disab
   testid?: string;
 }) {
   const now = options.find((option) => option.value === value)?.label ?? shown ?? "";
-  const other = options.length === 2 && !shown ? options.find((option) => option.value !== value) : undefined;
+  // A value not offered as a named choice (e.g. a mode hidden in this build)
+  // shows no name and stays until the person picks one from the menu.
+  const known = options.some((option) => option.value === value);
+  const other = known && options.length === 2 && !shown ? options.find((option) => option.value !== value) : undefined;
   if (other && !other.disabled) return (
     <RowButton disabled={disabled} data-testid={testid} aria-label={`${label}: ${now}. Change to ${other.label}`} title={`Change to ${other.label}`}
       onClick={() => onChange(other.value)}>{now}<ArrowLeftRight aria-hidden="true" /></RowButton>

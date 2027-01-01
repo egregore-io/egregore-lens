@@ -27,6 +27,7 @@ import {
   useWholeScreenSurface,
 } from "@/ui/workbench/wholeScreen";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing";
+import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
 import { chatBehind, coversChat, inSight, surfaceInFront, titleInFront, type InFront } from "@/ui/workbench/surfaces/coveredChat";
 import { useLookedAt } from "@/ui/workbench/surfaces/lookedAt";
 import { AgentRequestCard, NeedsYouCard } from "../NeedsYouCard";
@@ -34,8 +35,10 @@ import { NeedDiscussions } from "../ProjectMatters";
 import { officialProjectIntegration } from "../projectDependencyState";
 import { proxyView } from "../usage/usagePresentation";
 import { useWhatIsShown } from "@/ui/workbench/frame/shownHere";
+import { useWindowMark } from "@/ui/workbench/chrome/WindowPlace";
 import { useProjectActionItems } from "../useProjectActionItems";
 import type { NeedsYouNotice } from "../useNeedsYouQueue";
+import { AccessPlace } from "./AccessPlace";
 import { Fan, type FanKey } from "./Fan";
 import { AgentPicker, FaceHead, NoticeList, WaitingList } from "./lists";
 import { nearlyUsedUp, useNotices, type Notice } from "./notices";
@@ -112,7 +115,8 @@ function WithAgents(props: Props & Limits) {
 type Reach = NonNullable<ReturnType<typeof useAgentReach>>;
 
 function Reaching({ reach, layout, cover, ...props }: Props & Limits & { reach: Reach; layout: LayoutPort; cover: InFront | null }) {
-  const { agents, recent: last } = reach.useAgents(cover !== null);
+  const stands = useAlwaysThere();
+  const { agents, recent: last } = reach.useAgents(cover !== null || stands);
   // The chat looked at last is the one that is behind.
   const lastChat = useRef<string | null>(null);
   const seen = inSight(layout.state).find(isChatSurface)?.id;
@@ -129,6 +133,12 @@ function Reaching({ reach, layout, cover, ...props }: Props & Limits & { reach: 
     return [...new Set(hand)].slice(0, 3);
   }, [about, agentId, agents, last, name]);
   return <Corner {...props} reach={reach} layout={layout} cover={agents.length ? cover : null} agents={agents} recent={recent} />;
+}
+
+/** A theme that draws the button has made it a part of the window: it stands there also without a reason. The phone has none of its own. */
+function useAlwaysThere() {
+  const drawn = useDrawnByTheme("access");
+  return !usePhoneLayout() && drawn;
 }
 
 /** Keeps where the person came from while a card brings them into a chat, and lets go of it when they leave that chat. */
@@ -175,7 +185,7 @@ function useWayBack(layout: LayoutPort, openKeys: ReadonlySet<string>) {
   }, [layout.state, openKeys]);
 }
 
-function Corner({ requests, limits, reach, layout, cover, agents, recent }: Props & Limits & {
+function Corner({ requests, popout, limits, reach, layout, cover, agents, recent }: Props & Limits & {
   reach: Reach | null; layout: LayoutPort; cover: InFront | null; agents: readonly ReachableAgent[]; recent: readonly ReachableAgent[];
 }) {
   const corner = useRef<HTMLDivElement>(null);
@@ -246,7 +256,8 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const itsChat = !!pinnedAgent && seen.some((surface) => isChatSurface(surface) && isWith(surface, pinnedAgent));
   const pin = itsChat ? undefined : pinnedAgent;
   // Agents can be written to from here.
-  const reachable = cover !== null || pin !== undefined;
+  const stands = useAlwaysThere();
+  const reachable = cover !== null || pin !== undefined || (stands && agents.length > 0);
   const held = face?.at === "talk" && pin?.key === face.agent;
   const [byItself, setByItself] = useState(false);
   const pinKey = pin?.key;
@@ -259,8 +270,9 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     if (itsChat) setStack((faces) => faces.some((open) => open.at === "talk" && open.agent === pinned) ? [] : faces);
   }, [itsChat, pinned]);
   const railClosed = useWorkbenchViewSlotLocks().right?.mode === "locked-closed";
+  const windowMark = useWindowMark(popout);
   const reasons = (waiting.length ? 1 : 0) + (notices.length ? 1 : 0) + (reachable ? 1 : 0);
-  const shown = reasons > 0 || face !== null;
+  const shown = stands || reasons > 0 || face !== null;
 
   const shut = useCallback(() => { setStack([]); }, []);
   const back = useCallback(() => setStack((faces) => faces.slice(0, -1)), []);
@@ -313,16 +325,17 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
     if (face?.at === "talk") dismiss(notices.filter(({ agentKey }) => agentKey === face.agent));
   }, [dismiss, face, notices]);
 
-  const { looked, wake } = useStepsBack(corner, face === null && shown, waiting.length > 0 || reachable, `${waiting.map(({ key }) => key).join()} ${notices.map(({ key }) => key).join()} ${cover?.surface.id ?? ""}`);
-  // What stands in this corner leaves it free.
+  const { looked, wake } = useStepsBack(corner, face === null && shown && !stands, waiting.length > 0 || reachable, `${waiting.map(({ key }) => key).join()} ${notices.map(({ key }) => key).join()} ${cover?.surface.id ?? ""}`);
+  // What stands in this corner leaves it free, and beside the open fan.
+  const opened = face?.at ?? "";
   useLayoutEffect(() => {
     if (!shown) return;
     const page = document.documentElement;
-    page.dataset.lensAccess = "";
+    page.dataset.lensAccess = opened;
     return () => { delete page.dataset.lensAccess; };
-  }, [shown]);
+  }, [opened, shown]);
   useCornerRoom(body, shown && face !== null && face.at !== "fan");
-  useMorph(body, !shown ? "none" : face?.at ?? "button");
+  useMorph(body, !shown ? "none" : face?.at ?? "button", face?.at === "talk");
 
   // Not looked at, it folds by itself: never with words in it, and never a card somebody has opened.
   // A chat that was opened, or whose agent is at work, waits with the person for the answer.
@@ -398,13 +411,14 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
   const leave = () => { if (stack.length > 1) back(); else if (reasons > 1 || reachable) everything(); else shut(); };
   const said = waiting.length ? `${waiting.length} need${waiting.length === 1 ? "s" : ""} you` : notices.length ? `${notices.length} new` : "Ease of access";
 
-  const button = <button ref={main} type="button" className="lens-access-button" aria-expanded={face !== null} aria-haspopup="menu"
-    aria-label={face ? "Close" : pin ? `Message ${pin.name}, ${said}` : said} title={face ? "Close" : pin ? `Message ${pin.name}` : undefined}
+  const button = <button ref={main} type="button" className="lens-access-button" disabled={stands && !reasons && !face} aria-expanded={face !== null} aria-haspopup="menu"
+    aria-label={face ? "Close" : pin ? `Message ${pin.name}, ${said}` : said} title={face ? "Close" : pin ? `Message ${pin.name}` : stands ? said : undefined}
     onFocus={wake} onClick={(event) => press(event.detail === 0)}>
-    {face ? <X aria-hidden="true" /> : <>
+    {stands ? <AccessPlace given={{ open: face !== null, hand: recent.map(({ key, name, seed }) => ({ key, name, seed, waits: waiting.some(({ who }) => who === name) })),
+      waiting: waiting.length, news: notices.length, held: pin?.name ?? null }} /> : face ? <X aria-hidden="true" /> : <>
       <TurningOutline />
       {pin && <i className="lens-access-held" aria-hidden="true"><Pin fill="currentColor" /></i>}
-      <NewsRings count={waiting.length * 1000 + notices.length}>{waiting.length ? <b className="lens-access-count" aria-hidden="true">{waiting.length}</b> : notices.length ? <i className="lens-access-new" aria-hidden="true" /> : null}</NewsRings>
+      <NewsRings count={waiting.length * 1000 + notices.length}>{waiting.length ? <b className="lens-access-count" aria-hidden="true"><bdi>{waiting.length}</bdi></b> : notices.length ? <i className="lens-access-new" aria-hidden="true" /> : null}</NewsRings>
     </>}
   </button>;
 
@@ -423,7 +437,7 @@ function Corner({ requests, limits, reach, layout, cover, agents, recent }: Prop
       others={reachable || waiting.length || notices.length ? waiting.length : null} back={everything} somebodyElse={() => go({ at: "team" })} openChat={() => openChat(partner)}
       dock={railClosed ? undefined : () => { const docked = reach.dockChat(partner.key); if (docked) shut(); return docked; }} />;
 
-  return <div ref={corner} className="lens-access" data-face={face?.at ?? "button"} data-looked={face ? "there" : looked}
+  return <div ref={corner} className="lens-access" {...windowMark} data-face={face?.at ?? "button"} data-looked={face ? "there" : looked}
     onPointerDownCapture={(event: ReactPointerEvent) => { inside.current = event.nativeEvent; if (passes) touch(); }} onKeyDownCapture={passes ? touch : undefined}>
     {face?.at === "fan" && <Fan agents={reachable ? recent : NOBODY} keys={keys} write={writeTo} focused={byKeyboard} />}
     <div ref={body} className="lens-access-body">

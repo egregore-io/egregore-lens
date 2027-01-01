@@ -20,14 +20,16 @@ const KIND_ORDER: Record<string, number> = { active: 0, review: 1, waiting: 2, n
 export const KIND_LABEL: Record<string, string> = { active: "In progress", review: "In review", waiting: "Waiting", not_started: "Not started" };
 
 /** The project's open tickets (stories and standalone tickets), most active first. */
-export function previewTickets(projectId: string, items: readonly PersistedActionItem[]): PersistedActionItem[] {
+export const previewTickets = (projectId: string, items: readonly PersistedActionItem[]) => openTicketsOf(projectId, items).slice(0, PREVIEW_TICKET_LIMIT);
+
+/** The open tickets of a project: what is under way first, then the latest. */
+export function openTicketsOf(projectId: string, items: readonly PersistedActionItem[]): PersistedActionItem[] {
   const mine = items.filter((item) => item.egregoreProjectId === projectId);
   return countedActionItems(mine.filter(isActionItemOpen), mine)
     .slice()
     .sort((a, b) =>
       (KIND_ORDER[actionItemKind(a)] ?? 9) - (KIND_ORDER[actionItemKind(b)] ?? 9) ||
-      (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-    .slice(0, PREVIEW_TICKET_LIMIT);
+      (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 }
 
 type OpenTicket = (taskRef: string) => void;

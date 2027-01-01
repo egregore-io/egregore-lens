@@ -68,13 +68,15 @@ test("Windows installer build script writes build-time install-manifest.txt", as
 });
 
 test("the installed app loads Nexus without borrowing the checkout's SDK or ws", async (t) => {
-  const { verifyNexusPackage } = await import("./verify-nexus-package.mjs");
+  const { stampReleaseChannel, verifyNexusPackage } = await import("./verify-nexus-package.mjs");
   const payload = await fs.mkdtemp(path.join(root, "package-check-"));
   t.after(() => fs.rm(payload, { recursive: true, force: true }));
   const modules = path.join(payload, "resources", "app", "node_modules");
   for (const name of ["ws", "@egregore/nexus-sdk"]) {
     await fs.cp(path.join(root, "node_modules", name), path.join(modules, name), { recursive: true });
   }
+  await fs.mkdir(path.join(payload, "resources", "nexus"));
+  await stampReleaseChannel(payload, true);
   await verifyNexusPackage(payload);
   for (const entry of ["ws", "@egregore/nexus-sdk", "@egregore/nexus-sdk/dist/objects.mjs"]) {
     const source = path.join(modules, entry);
@@ -82,4 +84,28 @@ test("the installed app loads Nexus without borrowing the checkout's SDK or ws",
     await assert.rejects(verifyNexusPackage(payload));
     await fs.rename(source + ".absent", source);
   }
+});
+
+test("Lens and Nexus must both carry the requested package channel", async (t) => {
+  const { stampReleaseChannel, verifyReleaseChannel } = await import("./verify-nexus-package.mjs");
+  const payload = await fs.mkdtemp(path.join(root, "channel-check-"));
+  t.after(() => fs.rm(payload, { recursive: true, force: true }));
+  const resources = path.join(payload, "resources");
+  await fs.mkdir(path.join(resources, "nexus", "bin"), { recursive: true });
+  for (const channel of ["canary", "released"]) {
+    const env = { LENS_RELEASE_CHANNEL: channel };
+    await stampReleaseChannel(payload, true, env);
+    await verifyReleaseChannel(payload, env);
+    for (const dir of [resources, path.join(resources, "nexus")]) {
+      const file = path.join(dir, "RELEASE-CHANNEL");
+      assert.equal(await fs.readFile(file, "utf8"), channel + "\n");
+      await fs.unlink(file);
+      await assert.rejects(verifyReleaseChannel(payload, env), /RELEASE-CHANNEL/);
+      await fs.writeFile(file, "dev\n");
+      await assert.rejects(verifyReleaseChannel(payload, env), /RELEASE-CHANNEL/);
+      await stampReleaseChannel(payload, true, env);
+    }
+  }
+  await fs.writeFile(path.join(resources, "nexus", "bin", "RELEASE-CHANNEL"), "canary\n");
+  await assert.rejects(verifyReleaseChannel(payload, { LENS_RELEASE_CHANNEL: "released" }), /RELEASE-CHANNEL/);
 });

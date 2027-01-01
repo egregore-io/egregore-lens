@@ -605,6 +605,36 @@ export function WholeScreenLeftTab({
   return target ? createPortal(children, target) : null;
 }
 
+/**
+ * The list of a window: what it holds, its files, or its own groups ("lists").
+ * It is a tab of the left rail, in the normal size too while the window stands
+ * in the center. Only a rail that has a half for the open window takes "lists".
+ */
+export type WindowListKind = "contents" | "files" | "lists";
+
+export function WindowList({
+  kind,
+  children,
+  ...tab
+}: Omit<WholeScreenLeftTabSpec, "id"> & { kind: WindowListKind; children: ReactNode }) {
+  return (
+    <WholeScreenLeftTab id={kind} {...tab}>
+      <div className="lens-ws-companion" data-kind={kind}>{children}</div>
+    </WholeScreenLeftTab>
+  );
+}
+
+/** The rail shows the list this window hands over, so the window does not draw it a second time. */
+export function useListInRail(kind: WindowListKind = "lists"): boolean {
+  const owner = useContext(WholeScreenOwnerContext);
+  const store = useContext(WholeScreenSlotsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => Boolean(store && owner?.ownsLeftRail && store.leftTarget(owner.surfaceId, kind)),
+    () => false,
+  );
+}
+
 /** Portal host rendered inside LeftRail for a surface's declared left tab. */
 export function WholeScreenLeftTarget({
   owner,
@@ -650,6 +680,71 @@ export function WholeScreenRightTab({
   }, [store, activeOwner, id, label, badge, defaultOpen, order]);
 
   return target ? createPortal(children, target) : null;
+}
+
+/** True while the side column of this window stands in the right rail, so the window gives its room to the rest. */
+export function useSideInRail(): boolean {
+  return useContext(WholeScreenOwnerContext)?.ownsRightDrawer === true;
+}
+
+/**
+ * The side column of a window. It stands where it is written; while the window is
+ * large it is a tab of the right rail. Only its holder moves, so what is half
+ * written in it, its scroll state and its running reads stay.
+ */
+export function WindowSide({
+  id,
+  label,
+  badge,
+  order,
+  asked,
+  className,
+  children,
+}: Omit<WholeScreenRightTabSpec, "defaultOpen"> & {
+  /** What was asked for last. When it changes to something while the rail is shut or shows another tab, this one comes forward.
+   * Give it something new at every press: who folds the rail away and presses the same row again wants it back. */
+  asked?: unknown;
+  /** Classes of the window its content is styled by, for the time it stands in the rail. */
+  className?: string;
+  children: ReactNode;
+}) {
+  const owner = useContext(WholeScreenOwnerContext);
+  const store = useContext(WholeScreenSlotsContext);
+  const activeOwner = store && owner?.ownsRightDrawer ? owner.surfaceId : null;
+  const target = useSyncExternalStore(
+    store?.subscribe ?? noop,
+    () => (store && activeOwner ? store.rightTarget(activeOwner, id) : undefined),
+    () => undefined,
+  );
+  const [place, setPlace] = useState<HTMLElement | null>(null);
+  const [holder] = useState(() => document.createElement("div"));
+
+  useLayoutEffect(() => {
+    if (!store || !activeOwner) return undefined;
+    return store.attachRightTab(activeOwner, { id, label, badge, order });
+  }, [store, activeOwner, id, label, badge, order]);
+  // It was in use when the window became large, or it was asked for since.
+  useLayoutEffect(() => {
+    if (store && activeOwner) store.openRightTab(activeOwner, id);
+  }, [store, activeOwner, id]);
+  useLayoutEffect(() => {
+    if (store && activeOwner && asked) store.openRightTab(activeOwner, id);
+  }, [store, activeOwner, id, asked]);
+
+  useLayoutEffect(() => {
+    const parent = activeOwner ? target : place;
+    holder.className = ["lens-window-side", activeOwner ? className : ""].filter(Boolean).join(" ");
+    if (!parent) holder.remove();
+    else if (holder.parentElement !== parent) parent.append(holder);
+  }, [holder, place, target, activeOwner, className]);
+  useLayoutEffect(() => () => holder.remove(), [holder]);
+
+  return (
+    <>
+      <div ref={setPlace} className="lens-window-side" />
+      {createPortal(children, holder)}
+    </>
+  );
 }
 
 /** Portal host rendered inside the regular right rail for one whole-screen tool tab. */

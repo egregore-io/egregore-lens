@@ -19,14 +19,14 @@ html[data-lens-phone] {
     overflow: auto; overscroll-behavior: contain;
     padding: 12px 16px max(20px, env(safe-area-inset-bottom));
     box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
-    border-radius: calc(2 * var(--lens-radius-xl)) calc(2 * var(--lens-radius-xl)) 0 0; background: var(--lens-bg-tertiary);
+    border: 0; border-radius: var(--phone-sheet-round) var(--phone-sheet-round) 0 0; background: var(--lens-dialog-ground);
   }
   & [data-phone-context-menu] .lens-menu-item {
-    min-height: 48px; font-size: 16px;
+    min-height: var(--phone-sheet-row); font-size: 1rem;
   }
   & [data-phone-context-menu] .lens-phone-menu-cancel {
-    margin-top: 12px; justify-content: center; border: 1px solid var(--lens-border-strong);
-    border-radius: var(--lens-radius-xl);
+    margin-top: 12px; justify-content: center; border: 0;
+    box-shadow: inset 0 0 0 1px var(--lens-border-default); border-radius: var(--lens-radius-full);
   }
   & .lens-phone-sheet-overlay {
     position: fixed; inset: 0; z-index: var(--lens-z-modal);
@@ -35,7 +35,7 @@ html[data-lens-phone] {
   & .lens-phone-sheet {
     /* A keyboard or landscape screen still needs room for the fixed composer. */
     --sheet-height: min(calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px),
-      max(292px, calc(var(--mobile-height, 100dvh) * .5)));
+      max(292px, calc(var(--mobile-height, 100dvh) * .86)));
     --sheet-padding: max(20px, env(safe-area-inset-bottom));
     position: fixed; inset-inline: 0;
     top: calc(var(--mobile-top, 0px) + var(--mobile-height, 100dvh));
@@ -45,12 +45,35 @@ html[data-lens-phone] {
     max-height: var(--sheet-height);
     display: flex; flex-direction: column;
     overflow: auto; overscroll-behavior: contain;
-    padding: 0 16px var(--sheet-padding);
-    border-block-start: 1px solid var(--lens-dialog-edge);
-    border-radius: var(--lens-dialog-corner) var(--lens-dialog-corner) 0 0;
-    background: var(--lens-dialog-ground); color: var(--lens-text-primary);
-    font: 14px/1.4 var(--lens-font-ui);
+    padding: 0 20px var(--sheet-padding);
+    border: 0;
+    border-radius: var(--phone-sheet-round) var(--phone-sheet-round) 0 0;
+    outline: 0;
+    background: var(--lens-plate-light, var(--lens-plate-top-light)), var(--lens-dialog-ground);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-primary);
+    font: var(--phone-read)/var(--phone-read-line) var(--lens-font-ui);
   }
+  /* A card beside the sign it came out of: under the head, or over the message box. */
+  & .lens-phone-sheet:is([data-at="top"], [data-at="foot"]) {
+    --sheet-height: calc(var(--mobile-height, 100dvh) * .72);
+    --sheet-padding: 12px;
+    inset-inline: 10px;
+    border-radius: var(--phone-card-round);
+  }
+  & .lens-phone-sheet[data-at="top"] {
+    top: calc(var(--mobile-top, 0px) + env(safe-area-inset-top) + 6px);
+    transform: translateY(var(--sheet-drag, 0px));
+    padding-block: 10px 0;
+  }
+  & .lens-phone-sheet[data-at="foot"] {
+    top: calc(var(--mobile-top, 0px) + var(--mobile-height, 100dvh) - var(--phone-bottom, 0px));
+  }
+  & .lens-phone-sheet[data-at="top"] > .lens-phone-sheet-grip { order: 1; margin-block-start: auto; padding-top: 4px; }
+  & .lens-phone-sheet[data-at="top"] > .lens-phone-sheet-grip::before { margin-block: 0 8px; }
+  & .lens-phone-sheet:has(> .lens-phone-sheet-foot) { overflow: hidden; }
+  & .lens-phone-sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; margin-inline: -20px; padding-inline: 20px; }
+  & .lens-phone-sheet-foot { flex: none; padding-top: 6px; margin-inline: -8px; }
   & .lens-phone-sheet[data-tall] {
     --sheet-height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px);
     height: var(--sheet-height);
@@ -63,42 +86,48 @@ html[data-lens-phone] {
   }
   & .lens-phone-sheet :is(.lens-phone-sheet-head,.lens-peek-shell-head) { touch-action: none; }
   & .lens-phone-sheet-grip {
-    flex: none; padding-top: 12px; touch-action: none;
+    flex: none; padding-top: 8px; touch-action: none;
     cursor: ns-resize; user-select: none;
   }
   & :is(.lens-phone-sheet-grip,[data-phone-context-menu])::before {
-    content: ""; display: block; width: 40px; height: 4px; flex: none;
-    border-radius: var(--lens-radius-full); background: var(--lens-text-secondary); margin: 0 auto 12px;
+    content: ""; display: block; width: 36px; height: 4px; flex: none;
+    border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-text-primary) 34%, transparent); margin: 0 auto 8px;
   }
   & .lens-phone-sheet-head {
     display: flex; align-items: center; gap: 12px; flex: none;
+    min-height: 52px; margin-inline-end: -14px;
   }
   & .lens-phone-sheet-head > div {
-    flex: 1; min-width: 0; overflow-wrap: anywhere;
+    flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.25;
   }
   & .lens-phone-sheet-head small {
-    font-size: 12px; color: var(--lens-text-secondary);
+    display: block; padding-top: 2px; font-size: var(--phone-small); color: var(--lens-text-muted);
   }
   & .lens-phone-sheet-head h2 {
-    margin: 0; font-size: 18px; font-weight: 550;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+    margin: 0; font-size: 1.1875rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.2;
+  }
+  & .lens-phone-sheet-head > [data-quiet] h2 {
+    font-size: 0.9375rem; font-weight: 400; letter-spacing: 0; color: var(--lens-text-muted);
   }
   & .lens-phone-sheet-head button {
     display: grid; place-items: center; width: 44px; height: 44px;
-    flex: none; border: 0; background: transparent; color: var(--lens-text-secondary);
+    flex: none; padding: 0; border: 0; background: transparent; color: var(--lens-text-secondary); font: inherit;
   }
+  & .lens-phone-sheet-head > button + button { margin-inline-start: -12px; }
   & .lens-phone-sheet :is(.lens-phone-sheet-primary,.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
     display: flex; width: 100%; align-items: center; justify-content: center; gap: 12px;
-    min-height: 48px; flex: none; margin-top: 12px; font-size: 16px;
-    background: var(--lens-text-primary); color: var(--lens-bg-primary);
-    border: 0; border-radius: var(--lens-radius-xl);
+    min-height: 50px; flex: none; margin-top: 12px; font-size: 1rem; font-weight: 560;
+    background: var(--phone-key-face); color: var(--phone-key-ink);
+    border: 0; border-radius: var(--lens-radius-full);
   }
   & .lens-phone-sheet :is(.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
     color: var(--lens-text-primary); background: transparent;
-    border: 1px solid var(--lens-border-strong);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default); font-weight: 520;
   }
   & .lens-phone-sheet .lens-phone-sheet-action {
-    justify-content: flex-start; min-height: 52px; margin-top: 0;
-    border: 0; border-radius: 0; border-bottom: 1px solid var(--lens-border-strong);
+    justify-content: flex-start; min-height: var(--phone-sheet-row); margin-top: 0;
+    border-radius: 0; box-shadow: none;
   }
+  & .lens-phone-sheet .lens-phone-sheet-action > svg { flex: none; color: var(--lens-text-secondary); }
 }

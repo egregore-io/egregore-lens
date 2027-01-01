@@ -4,9 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { NewsRings, Rings } from "./Rings";
 
 let now = 0;
+let faded: string[] = [];
 beforeEach(() => {
   now = 0;
-  Element.prototype.animate = (() => ({ cancel() {} })) as unknown as typeof Element.prototype.animate;
+  faded = [];
+  Element.prototype.animate = (function (this: Element, frames: Keyframe[]) {
+    if (frames[0].opacity === 0) faded.push(this.textContent!);
+    return { cancel() {} };
+  }) as unknown as typeof Element.prototype.animate;
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
   vi.spyOn(performance, "now").mockImplementation(() => now);
 });
@@ -35,11 +40,12 @@ it("a dot rings when its agent does something else, not for another agent and no
 });
 
 it("a mark rings when there is more to read, not when something was read", () => {
-  const Mark = ({ count }: { count: number }) => <NewsRings count={count}>{count ? <b>{count}</b> : null}</NewsRings>;
+  const Mark = ({ count }: { count: number }) => <NewsRings count={count}>{count ? <b><bdi>{count}</bdi></b> : null}</NewsRings>;
   const { rerender } = render(<Mark count={0} />);
   now = 3000;
   rerender(<Mark count={2} />);
   expect(rings()).toBe(1);
+  expect(faded).toEqual(["2"]);
   rerender(<Mark count={1} />);
   expect(rings()).toBe(0);
 });

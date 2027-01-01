@@ -222,8 +222,8 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
       clientX: 20,
       clientY: 20,
     });
-    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Kill runtime" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: "Delete agent…" })).toBeNull();

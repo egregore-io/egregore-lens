@@ -23,6 +23,7 @@ import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { requestSurfaceParamsUpdate } from "@/ui/workbench/routing";
 import { TileRowExtrasContext, type TileRowExtras } from "@/ui/workbench/frame/tileRowExtras";
 import { appPageFromContributionId, type AppPage } from "./header/appPage";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 
 import { useBriefButtonSeat } from "../frame/briefSeat";
@@ -89,6 +90,11 @@ function PaneHeaderRightControls({ surface }: { surface: SurfaceInstance }) {
 }
 
 function AppPageControls({ page }: { page: AppPage }) {
+  if (!egregoreChatEnabled) return null;
+  return <LegacyAppPageControls page={page} />;
+}
+
+function LegacyAppPageControls({ page }: { page: AppPage }) {
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
   const navigation = useNavigation();

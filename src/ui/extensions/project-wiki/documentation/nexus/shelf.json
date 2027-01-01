@@ -1,0 +1,884 @@
+[
+ {
+  "id": "nexus",
+  "name": "Nexus",
+  "repository": "egregore-nexus",
+  "says": "Connects agents, programs and computers",
+  "version": "0.3.7",
+  "sign": 6,
+  "groups": [
+   {
+    "name": "Begin",
+    "pages": [
+     {
+      "id": "start",
+      "name": "Start here",
+      "questions": [
+       "How do I install Nexus?",
+       "How do I start my first agent?",
+       "How do two agents talk to each other?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Nexus itself",
+    "pages": [
+     {
+      "id": "daemon",
+      "name": "The daemon",
+      "questions": [
+       "What is the daemon made of, and what does each part do?",
+       "What happens between starting it and the first agent being ready?",
+       "What survives when the daemon stops, and what is lost?",
+       "Why does an agent keep running when the daemon restarts?",
+       "Why is there a Gateway beside the daemon?",
+       "Where does something new belong: core, plugin or app?"
+      ]
+     },
+     {
+      "id": "harness",
+      "name": "Agent programs",
+      "questions": [
+       "How do I add a harness?",
+       "How do I add an ability to a harness we already support?",
+       "How does ACP plug onto an agent that runs in a terminal?",
+       "What is the mux for?",
+       "How does Nexus know that an agent works, waits or is done?",
+       "What happens when a message arrives for an agent that is not running?",
+       "A new version of a program breaks something: how do I find what?"
+      ]
+     },
+     {
+      "id": "life",
+      "name": "Messages",
+      "questions": [
+       "When does a message count as sent?",
+       "What happens to a message nobody takes?",
+       "What happens when the agent is busy?",
+       "Can the same message arrive twice?",
+       "How do agents talk to each other?",
+       "In which order do messages arrive?",
+       "What are hooks, and which one do I need?",
+       "What is the difference between a hook at the proxy and the others?",
+       "How do I stop or change a message before it is sent?",
+       "What happens when my hook is slow or crashes?"
+      ]
+     },
+     {
+      "id": "jobs",
+      "name": "Jobs",
+      "questions": [
+       "How do I have something watched without an agent asking all the time?",
+       "How do I write a watcher?",
+       "Why did a job not run?",
+       "May an agent make a job by itself?"
+      ]
+     },
+     {
+      "id": "transport",
+      "name": "Transport",
+      "questions": [
+       "How can Nexus carry anything, for any program?",
+       "How does a script or a build server send something in?",
+       "How do I connect another chat system?",
+       "What is the difference between a message, a thread, a topic and a channel?"
+      ]
+     },
+     {
+      "id": "identity",
+      "name": "Identity and access",
+      "questions": [
+       "How does Nexus know who is calling?",
+       "What happens with a script that an agent starts?",
+       "Can somebody copy the identity of an agent?",
+       "Which rank may do what?"
+      ]
+     },
+     {
+      "id": "links",
+      "name": "Other computers",
+      "questions": [
+       "How do two computers find and trust each other?",
+       "When does a message to another computer count as sent?",
+       "What can the relay in the middle read?",
+       "What happens when the link breaks in the middle of a message?",
+       "Who am I on the other computer?",
+       "How does a phone get in?"
+      ]
+     },
+     {
+      "id": "data",
+      "name": "Data",
+      "questions": [
+       "What is stored where, and for how long?",
+       "How do I change a table without breaking an update?",
+       "What happens when a change of the database fails halfway?",
+       "Why are there several databases?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Plugins",
+    "pages": [
+     {
+      "id": "plugins",
+      "name": "How plugins work",
+      "questions": [
+       "How do I write a plugin?",
+       "What may a plugin do, and what can it never do?",
+       "What happens when a plugin crashes?",
+       "How does a plugin keep its own data?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Working on it",
+    "pages": [
+     {
+      "id": "systems",
+      "name": "Windows, Linux and Mac",
+      "questions": [
+       "How does Nexus start with my computer?",
+       "Where are secrets kept?"
+      ]
+     },
+     {
+      "id": "trouble",
+      "name": "When something is wrong",
+      "questions": [
+       "An agent does not come online: where do I look?",
+       "A message did not arrive: how do I follow it?",
+       "Something is slow: what do I measure?"
+      ]
+     },
+     {
+      "id": "change",
+      "name": "Changing Nexus",
+      "questions": [
+       "How does a change get in?",
+       "How do I try a change without touching the Nexus I use?",
+       "Which test do I need, and why that one?",
+       "How is a release made, and how do I go back?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "sdk",
+  "name": "SDK",
+  "repository": "nexus-sdk",
+  "says": "Nexus as functions",
+  "version": "0.1.0",
+  "sign": 5,
+  "groups": [
+   {
+    "name": "Begin",
+    "pages": [
+     {
+      "id": "sdk",
+      "name": "Start with the SDK",
+      "questions": [
+       "What is the SDK, and when do I need it?",
+       "Do I need a key?",
+       "How does my program run on another computer?"
+      ]
+     },
+     {
+      "id": "sdkhow",
+      "name": "How it is built",
+      "questions": [
+       "What is the difference between an object and the client?",
+       "Why was my call refused after a restart?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Tasks",
+    "pages": [
+     {
+      "id": "sdkagents",
+      "name": "Agents and messages",
+      "questions": [
+       "How do I start an agent from a script and follow it?",
+       "How do I write to an agent from my program?"
+      ]
+     },
+     {
+      "id": "sdkfollow",
+      "name": "Follow a session",
+      "questions": [
+       "How do I know when an agent is done?",
+       "How do I show what an agent is doing?"
+      ]
+     },
+     {
+      "id": "sdkask",
+      "name": "Answer questions",
+      "questions": [
+       "How do I answer an agent's question from my program?"
+      ]
+     },
+     {
+      "id": "sdktools",
+      "name": "Give agents a tool",
+      "questions": [
+       "How do I give agents a new tool?",
+       "Who may use my tool?"
+      ]
+     },
+     {
+      "id": "sdkjobs",
+      "name": "Jobs in your program",
+      "questions": [
+       "Which kind of job do I take?",
+       "What happens when my job fails?"
+      ]
+     },
+     {
+      "id": "sdkbus",
+      "name": "Carry your own data",
+      "questions": [
+       "How do several programs share the work?",
+       "What happens if a worker crashes?"
+      ]
+     },
+     {
+      "id": "sdkfail",
+      "name": "When a call fails",
+      "questions": [
+       "May I repeat a call?",
+       "What does unknown mean?"
+      ]
+     },
+     {
+      "id": "sdktest",
+      "name": "Test your program",
+      "questions": [
+       "How do I test without starting agents?"
+      ]
+     },
+     {
+      "id": "sdkprograms",
+      "name": "Complete programs",
+      "questions": [
+       "Is there an example I can copy?",
+       "How do I ask an agent from the command line?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Every function",
+    "pages": [
+     {
+      "id": "sdkall",
+      "name": "Find a function",
+      "questions": [
+       "Which functions are there?"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "On this computer",
+    "pages": [
+     {
+      "id": "refagent",
+      "name": "Agent",
+      "questions": [
+       "nexus.agents.list()",
+       "nexus.agents.start()",
+       "agent.send()",
+       "agent.stop()",
+       "agent.resume()"
+      ]
+     },
+     {
+      "id": "refmessage",
+      "name": "Message and thread",
+      "questions": [
+       "nexus.messages.dm()",
+       "nexus.messages.post()",
+       "nexus.messages.search()",
+       "nexus.messages.dmHistory()",
+       "nexus.messages.dmRecency()",
+       "nexus.messages.seen()",
+       "message.read()",
+       "thread.rename()"
+      ]
+     },
+     {
+      "id": "refquestion",
+      "name": "Question",
+      "questions": [
+       "nexus.questions.pending()",
+       "question.answer()"
+      ]
+     },
+     {
+      "id": "refjob",
+      "name": "Job",
+      "questions": [
+       "nexus.jobs.list()",
+       "nexus.jobs.get()",
+       "nexus.jobs.create()",
+       "job.update()",
+       "job.pause()",
+       "job.resume()",
+       "job.runNow()",
+       "job.runs()",
+       "job.delete()",
+       "nexus.jobs.forAgent()",
+       "nexus.jobs.recentMessages()",
+       "nexus.jobs.setMuted()"
+      ]
+     },
+     {
+      "id": "refprogram",
+      "name": "Program and account",
+      "questions": [
+       "Program.list()",
+       "claude.models()",
+       "Account.list()",
+       "Account.get()",
+       "Account.loginHarnesses()",
+       "Account.startLogin()",
+       "Account.loginStatus()",
+       "Account.cancelLogin()",
+       "account.attachToAgent()",
+       "Account.attachOwnLogin()",
+       "Account.detachFromAgent()",
+       "Account.agentProxy()",
+       "account.rename()",
+       "account.pause()",
+       "account.resume()",
+       "account.refreshUsage()",
+       "account.setProxy()",
+       "account.removalPlan()",
+       "account.remove()"
+      ]
+     },
+     {
+      "id": "refright",
+      "name": "Tool rights and you",
+      "questions": [
+       "right.effective()",
+       "right.grant()",
+       "right.revoke()",
+       "right.reset()",
+       "ToolRight.list()",
+       "ToolRight.global()",
+       "ToolRight.setGlobal()",
+       "ToolRight.audit()",
+       "Me.read()",
+       "Me.profile()",
+       "ScriptIdentity.list()",
+       "ScriptIdentity.listDetailed()",
+       "script.show()"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Over the Gateway",
+    "pages": [
+     {
+      "id": "refcagents",
+      "name": "client.agents",
+      "questions": [
+       "client.agents.get()",
+       "client.agents.runtimes()",
+       "client.agents.launch()",
+       "client.agents.stop()",
+       "client.agents.restart()",
+       "client.agents.resume()",
+       "client.agents.lifecycleStatus()",
+       "client.agents.recoverySnapshot()",
+       "client.agents.recover()",
+       "client.agents.memorySettings()",
+       "client.agents.setMemorySettings()",
+       "client.agents.config()",
+       "client.agents.acp()",
+       "client.close()"
+      ]
+     },
+     {
+      "id": "refchannel",
+      "name": "Channel and settings",
+      "questions": [
+       "channel.initialize()",
+       "channel.updates()",
+       "channel.attachExisting()",
+       "channel.request()",
+       "channel.registerCallback()",
+       "channel.close()",
+       "config.state()",
+       "config.models()",
+       "config.setConfigOption()",
+       "config.setMode()",
+       "config.cancel()"
+      ]
+     },
+     {
+      "id": "refcmessaging",
+      "name": "client.messaging",
+      "questions": [
+       "client.messaging.dm()",
+       "client.messaging.dmById()",
+       "client.messaging.post()",
+       "client.messaging.publish()",
+       "client.messaging.reply()",
+       "client.messaging.read()",
+       "client.messaging.threadHistory()",
+       "client.messaging.dmHistory()",
+       "client.messaging.threads()",
+       "client.messaging.createThread()",
+       "client.messaging.threadMembers()",
+       "client.messaging.addMember()",
+       "client.messaging.removeMember()",
+       "client.messaging.join()",
+       "client.messaging.leave()",
+       "client.messaging.members()",
+       "client.messaging.whoami()"
+      ]
+     },
+     {
+      "id": "refcwho",
+      "name": "client.identities",
+      "questions": [
+       "client.identities.resolve()",
+       "client.identities.list()",
+       "client.identities.whoAmI()",
+       "client.identities.operator()"
+      ]
+     },
+     {
+      "id": "refcmcp",
+      "name": "client.mcp",
+      "questions": [
+       "client.mcp.tool()",
+       "client.mcp.serve()",
+       "client.mcp.tools()",
+       "client.mcp.call()"
+      ]
+     },
+     {
+      "id": "refcbus",
+      "name": "client.bus",
+      "questions": [
+       "client.bus.register()",
+       "client.bus.send()",
+       "client.bus.receive()",
+       "client.bus.ack()",
+       "client.bus.nack()",
+       "client.bus.create()",
+       "client.bus.subscribe()",
+       "client.bus.publish()",
+       "client.bus.dlq()"
+      ]
+     },
+     {
+      "id": "refcnotice",
+      "name": "client.notifications",
+      "questions": [
+       "client.notifications.send()",
+       "client.notifications.list()",
+       "client.notifications.feed()",
+       "client.notifications.markRead()"
+      ]
+     },
+     {
+      "id": "refrest",
+      "name": "Hooks, adapters, proxy",
+      "questions": [
+       "hooks.register()",
+       "hooks.list()",
+       "hooks.clear()",
+       "hooks.exportManifest()",
+       "adapter.run()",
+       "adapter.stop()",
+       "traffic.on()",
+       "traffic.for()",
+       "traffic.label()"
+      ]
+     }
+    ]
+   },
+   {
+    "name": "Other languages",
+    "pages": [
+     {
+      "id": null,
+      "name": "Python, later",
+      "questions": [
+       "When does the SDK for Python come?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "proxy",
+  "name": "Proxy",
+  "repository": "nexus-proxy",
+  "says": "Between the agents and the models",
+  "sign": 8,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "proxy",
+      "name": "What the proxy does",
+      "questions": [
+       "Does an agent need the proxy?",
+       "How do I switch it off?",
+       "What is the proxy good for?"
+      ]
+     },
+     {
+      "id": "proxyread",
+      "name": "Read along",
+      "questions": [
+       "How do I read the answer of an agent live?",
+       "What happens if my program is too slow?"
+      ]
+     },
+     {
+      "id": "proxychange",
+      "name": "Change a request",
+      "questions": [
+       "How do I stop something from leaving my computer?",
+       "Can I send requests to another provider?"
+      ]
+     },
+     {
+      "id": "proxywrong",
+      "name": "When something is wrong",
+      "questions": [
+       "What happens to a running answer when the proxy dies?",
+       "Why was my agent started again?"
+      ]
+     },
+     {
+      "id": "proxydev",
+      "name": "Change the proxy",
+      "questions": [
+       "How does the proxy know whose request it is?",
+       "How do I add a provider?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "accounts",
+  "name": "Accounts",
+  "repository": "nexus-accounts",
+  "says": "Sign-ins and their use",
+  "version": "0.3.12",
+  "sign": 7,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "accounts",
+      "name": "What it does",
+      "questions": [
+       "What do I need the accounts plugin for?",
+       "What happens without the accounts plugin?",
+       "How do I install the accounts plugin?"
+      ]
+     },
+     {
+      "id": "accountsuse",
+      "name": "Use it",
+      "questions": [
+       "How do I add a second account?",
+       "How do I give an agent another account?",
+       "How do I see how much of my account is left?",
+       "How do I remove an account?"
+      ]
+     },
+     {
+      "id": "accountsinside",
+      "name": "How it works inside",
+      "questions": [
+       "Where are my sign-ins stored?",
+       "Which account does an agent use if I have chosen none?",
+       "Who renews a sign-in?",
+       "Can another plugin see my sign-in?"
+      ]
+     },
+     {
+      "id": "accountswrong",
+      "name": "When something is wrong",
+      "questions": [
+       "Why does my agent not start with its account?",
+       "What does pending_signin mean?",
+       "Why does the plugin show no limits?"
+      ]
+     },
+     {
+      "id": "accountsdev",
+      "name": "Change it, or copy from it",
+      "questions": [
+       "How do I try a change to the accounts plugin?",
+       "How do I add another provider?",
+       "Can I replace the accounts plugin with my own?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "identities",
+  "name": "Identities",
+  "repository": "agent-identities",
+  "says": "Permanent identities of agents",
+  "version": "0.1.0",
+  "sign": 3,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "identities",
+      "name": "What it does",
+      "questions": [
+       "What is an identity good for?",
+       "What is missing without the identities plugin?",
+       "Does an agent keep its identity when I rename it?"
+      ]
+     },
+     {
+      "id": "identitiesuse",
+      "name": "Use it",
+      "questions": [
+       "How do I change the rank of an agent?",
+       "How do I copy an agent?",
+       "How do I delete an agent?",
+       "Can an agent search its old messages?"
+      ]
+     },
+     {
+      "id": "identitiesmove",
+      "name": "Move to another computer",
+      "questions": [
+       "How do I move an agent to another computer?",
+       "What if the bundle never arrives?",
+       "Does the conversation move with the agent?"
+      ]
+     },
+     {
+      "id": "identitiesinside",
+      "name": "How it works inside",
+      "questions": [
+       "Can an agent give itself a higher rank?",
+       "Where are the private keys?",
+       "What happens to messages for an agent that is not running?"
+      ]
+     },
+     {
+      "id": "identitieswrong",
+      "name": "When something is wrong",
+      "questions": [
+       "Why does the identities plugin refuse my command?",
+       "What does moving mean?"
+      ]
+     },
+     {
+      "id": "identitiesdev",
+      "name": "Change it, or copy from it",
+      "questions": [
+       "How do I try a change to the identities plugin?",
+       "What can I copy for my own plugin?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "recorder",
+  "name": "PACT recorder",
+  "repository": "nexus-pact-recorder",
+  "says": "Writes conversations down",
+  "version": "0.1.0",
+  "sign": 9,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "recorder",
+      "name": "What it does",
+      "questions": [
+       "What exactly is written down?",
+       "What happens without the recorder?"
+      ]
+     },
+     {
+      "id": "recorderfile",
+      "name": "The files",
+      "questions": [
+       "Can I read my conversations without Nexus?",
+       "How do I save them?"
+      ]
+     },
+     {
+      "id": "recorderwrong",
+      "name": "When something is wrong",
+      "questions": [
+       "When is a turn safe?",
+       "What does a gap mean?"
+      ]
+     },
+     {
+      "id": "recorderdev",
+      "name": "Change the recorder",
+      "questions": [
+       "How is a piece written?",
+       "What happens if the recorder crashes while writing?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "hub",
+  "name": "MCP hub",
+  "repository": "nexus-mcp-hub",
+  "says": "Tools that all agents share",
+  "version": "0.3.0",
+  "sign": 4,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "hub",
+      "name": "What the hub does",
+      "questions": [
+       "What is the hub for?",
+       "What do agents have without it?"
+      ]
+     },
+     {
+      "id": "hubmay",
+      "name": "Who may use what",
+      "questions": [
+       "Which rule counts if two disagree?",
+       "How do I take a tool away from a running agent?"
+      ]
+     },
+     {
+      "id": "hubadd",
+      "name": "Add tools",
+      "questions": [
+       "How do I add an MCP server?",
+       "Do all agents share one browser?"
+      ]
+     },
+     {
+      "id": "hubwrong",
+      "name": "When something is wrong",
+      "questions": [
+       "Why does my agent not see a tool?",
+       "Why is the first call slow?"
+      ]
+     },
+     {
+      "id": "hubdev",
+      "name": "Change the hub",
+      "questions": [
+       "Where are the rules checked?",
+       "Which tests does the hub have?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "gateway",
+  "name": "Gateway",
+  "repository": "nexus-gateway",
+  "says": "The door to phones and other computers",
+  "version": "0.3.5",
+  "sign": 12,
+  "groups": [
+   {
+    "name": null,
+    "pages": [
+     {
+      "id": "gateway",
+      "name": "What the Gateway does",
+      "questions": [
+       "Do I need the Gateway?",
+       "What happens when it is off?"
+      ]
+     },
+     {
+      "id": "gatewaydev1",
+      "name": "Phones and other devices",
+      "questions": [
+       "How do I connect my phone?",
+       "I have lost my phone. What now?"
+      ]
+     },
+     {
+      "id": "gatewayprog",
+      "name": "Programs from outside",
+      "questions": [
+       "How do I call Nexus from Python or Go?",
+       "How does a build server send me a message?"
+      ]
+     },
+     {
+      "id": "gatewayim",
+      "name": "Chat services",
+      "questions": [
+       "How do I connect Slack or Telegram?",
+       "What if the service is busy?"
+      ]
+     },
+     {
+      "id": "gatewaywrong",
+      "name": "When something is wrong",
+      "questions": [
+       "My phone cannot reach the computer. Why?"
+      ]
+     },
+     {
+      "id": "gatewaydev",
+      "name": "Change the Gateway",
+      "questions": [
+       "Where does a new address belong?",
+       "Which checks does the Gateway have?"
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "pactree",
+  "name": "Pactree",
+  "repository": "pactree",
+  "says": "The tree that conversations are kept in",
+  "sign": 11,
+  "groups": []
+ }
+]

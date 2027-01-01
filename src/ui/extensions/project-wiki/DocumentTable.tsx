@@ -1,3 +1,4 @@
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   createContext, useContext, useLayoutEffect, useRef, useState,
   type ComponentPropsWithoutRef, type PointerEvent,
@@ -38,6 +39,7 @@ function TableView({ page, block, table }: ViewProps) {
   const [height, setHeight] = useState<number | null>(null);
   const expanded = height !== null;
   const [cells, setCells] = useState<HTMLTableCellElement[]>([]);
+  const phone = usePhoneLayout();
   const [narrow, setNarrow] = useState(false);
   const [manual, setManual] = useState<boolean | null>(null);
   const [widths, setWidths] = useState<number[]>([]);
@@ -48,12 +50,14 @@ function TableView({ page, block, table }: ViewProps) {
 
   const stackable = cells.length > 1;
   const stacked = stackable && (manual ?? narrow);
+  // On a phone nobody drags a divider: up to three columns share the width.
+  const fits = phone && cells.length <= 3;
 
   useLayoutEffect(() => {
     const region = scroll.current;
     if (!region || !stackable || typeof ResizeObserver === "undefined") return;
     // The split pane, review rail and expanded dialog can all resize independently.
-    const threshold = cells.length >= 4 ? 674 : cells.length === 3 ? 520 : 400;
+    const threshold = fits ? 0 : cells.length >= 4 ? 674 : cells.length === 3 ? 520 : 400;
     const measure = (width: number) => {
       if (width > 0) setNarrow(width < threshold);
     };
@@ -61,7 +65,7 @@ function TableView({ page, block, table }: ViewProps) {
     const observer = new ResizeObserver(([entry]) => measure(entry.contentRect.width));
     observer.observe(region);
     return () => observer.disconnect();
-  }, [cells.length, stackable, expanded]);
+  }, [cells.length, stackable, expanded, fits]);
   useLayoutEffect(() => { setManual(null); }, [narrow, expanded]);
 
   useLayoutEffect(() => {
@@ -121,11 +125,11 @@ function TableView({ page, block, table }: ViewProps) {
   const content = <div className="nerve-table-scroll" ref={scroll} tabIndex={0}
     role="region" aria-label={title + " data"} data-stacked={stacked}>
     <table {...table} className={["nerve-table", table.className].filter(Boolean).join(" ")}
-      ref={tableRef} style={{ ...table.style, width: stacked ? "100%" : `max(100%, ${widths.reduce((sum, w) => sum + w, 0)}px)` }}>
-      {widths.length > 0 && <colgroup>{widths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>}
+      ref={tableRef} style={{ ...table.style, width: stacked || fits ? "100%" : `max(100%, ${widths.reduce((sum, w) => sum + w, 0)}px)` }}>
+      {widths.length > 0 && !fits && <colgroup>{widths.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>}
       {table.children}
     </table>
-    {!stacked && cells.map((cell, i) => createPortal(<span role="separator" aria-orientation="vertical" tabIndex={0}
+    {!stacked && !fits && cells.map((cell, i) => createPortal(<span role="separator" aria-orientation="vertical" tabIndex={0}
       aria-label={`Resize ${cell.textContent?.trim() || "column " + (i + 1)}`}
       aria-valuenow={widths[i]} aria-valuemin={MIN} aria-valuemax={MAX}
       title="Drag or use arrow keys" className="nerve-table-grip"
@@ -158,12 +162,12 @@ function TableView({ page, block, table }: ViewProps) {
   function toolbar(open: boolean) {
     const Icon = open ? Minimize2 : Maximize2;
     return <div className="nerve-table-bar">
-      <span>{title !== "Table" ? title : stacked ? "Stacked rows" : "Drag a divider to resize"}</span>
+      <span>{title !== "Table" ? title : stacked ? "Stacked rows" : fits ? "" : "Drag a divider to resize"}</span>
       <div>
         {stackable && <button type="button" onClick={() => setManual(!stacked)}>
           <Layers aria-hidden size="1em" />{stacked ? "Table" : "Stack rows"}
         </button>}
-        {!stacked && <button type="button" onClick={() => commit(null)} title="Reset column widths" aria-label="Reset">
+        {!stacked && !fits && <button type="button" onClick={() => commit(null)} title="Reset column widths" aria-label="Reset">
           <RotateCcw aria-hidden size="1.1em" />
         </button>}
         <button type="button" ref={open ? undefined : expandButton} aria-haspopup={open ? undefined : "dialog"}
@@ -178,7 +182,7 @@ function TableView({ page, block, table }: ViewProps) {
   return <div className="nerve-table-box">
     <div hidden={expanded}>{toolbar(false)}</div>
     {!expanded ? content : <div style={{ height }} />}
-    {expanded && createPortal(<DialogFrame ariaLabel={title} returnFocusTo={expandButton.current}
+    {expanded && createPortal(<DialogFrame kind="shows" ariaLabel={title} returnFocusTo={expandButton.current}
       overlayClassName="nerve-table-overlay" panelClassName="nerve-table-box nerve-table-expanded"
       layout="own" header={toolbar(true)} closeOnOverlayMouseDown onClose={() => setHeight(null)}>
       {content}

@@ -6,6 +6,7 @@ import { edgeMoved } from "./edgeMoves";
 import { clearPanelDrags, setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 
 let wide = 1000;
+let nameAt = 0;
 let resized: (() => void)[] = [];
 
 beforeEach(() => {
@@ -24,6 +25,7 @@ beforeEach(() => {
       ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
     if (this.matches(".lens-surface-frame-row")) return box(0, 0, wide, 40);
     if (this.matches('[role="tab"]')) return box(0, 4, 120, 36);
+    if (this.matches(".lens-surface-frame-identity")) return box(nameAt, 4, 150, 36);
     return box(0, 0, wide, 600);
   });
 });
@@ -50,6 +52,25 @@ it("draws the open tab and its pane as one outline", () => {
   const { container } = page();
   expect(container.querySelectorAll('[data-pane-outline="main"] > .lens-shared-bar-pane')).toHaveLength(1);
   expect(container.querySelector("[data-has-bar]")).not.toBeNull();
+});
+
+it("begins a name without tabs beside the keys of the window, where they stand over the pane", () => {
+  const begin = (at: number) => {
+    nameAt = at;
+    const { container, unmount } = painted(render(
+      <div>
+        <SharedBar stamp={1} />
+        <div className="lens-tiled-main">
+          <div className="lens-surface-frame-row"><div className="lens-surface-frame-identity">One</div></div>
+        </div>
+      </div>,
+    ));
+    const top = [...container.querySelector(".lens-shared-bar-pane")!.getAttribute("d")!.matchAll(/([\d.]+) 4\.5/g)].map((point) => Number(point[1]));
+    unmount();
+    return Math.min(...top);
+  };
+  expect(begin(12)).toBeLessThan(2);
+  expect(begin(124)).toBeGreaterThan(100);
 });
 
 it("draws only the large pane while one covers the side", () => {

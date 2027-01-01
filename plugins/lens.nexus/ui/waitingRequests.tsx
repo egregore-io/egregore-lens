@@ -147,7 +147,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
               : undefined,
             ruleOffer,
             ...(member ? {
-              openLane: (linkedProjectId) => {
+              openLane: (linkedProjectId, inRail) => {
                 if (!active || store.replacingPublishedAuthority || !hookRequests.getPendingSnapshot().includes(request)) return;
                 const currentMember = ui.memberForAgent(name, request);
                 if (!currentMember) return;
@@ -156,6 +156,7 @@ export function createWaitingRequestSource(ui: NexusUi) {
                   title: target.title,
                   chatBinding: target.chatBinding,
                   regionAffinity: "right",
+                  ...(inRail ? { moveToRegion: true } : {}),
                 });
               },
             } : {}),

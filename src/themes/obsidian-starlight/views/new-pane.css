@@ -1,0 +1,24 @@
+@layer lens-features {
+  .sl-pane {
+    position: relative; overflow: clip; border-radius: 18px;
+    & > section {
+      position: absolute; inset: 0 0 auto; overflow: hidden; border-radius: 18px; background: var(--lens-plate-top-light), var(--lens-surface-raised);
+      box-shadow: var(--lens-plate-rim), 0 -10px 18px -12px var(--lens-shade); transition: transform .26s var(--lens-easing-standard);
+      &:not([data-raised]) { cursor: pointer; }
+    }
+    /* The land of each card stays where it is; only how much of it is covered changes. */
+    & .sl-pane-sky { position: absolute; inset: 0 0 auto; block-size: 116px; & > .lens-picture { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; } &::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in srgb, var(--lens-bg-primary) 82%, transparent), color-mix(in srgb, var(--lens-bg-primary) 46%, transparent) 46%, transparent 78%); } }
+    & .lens-new-pane-tab {
+      inset: 0 0 auto; inline-size: 100%; block-size: 48px; padding: 0 1rem; gap: .625rem; border-radius: 0; background: none; font-size: 1rem;
+      & > :is(svg, .lens-new-pane-icon) { inline-size: 18px; block-size: 18px; color: var(--lens-text-primary); }
+      & em { padding: .0625rem .5rem; border-radius: 99px; background: color-mix(in srgb, var(--lens-bg-primary) 74%, transparent); color: var(--lens-text-primary); }
+    }
+    & > section:not([data-raised]) > .lens-new-pane-tab:enabled:hover { background: color-mix(in srgb, var(--lens-text-primary) 10%, transparent); }
+    & > [data-raised] > .lens-new-pane-tab { block-size: 116px; font-size: 1.625rem; letter-spacing: -.04em; & > :is(svg, .lens-new-pane-icon) { inline-size: 24px; block-size: 24px; } }
+    /* A window with nothing to tell shows all of its land. */
+    & > [data-empty][data-raised] > .sl-pane-sky { block-size: calc(100% - 44px); }
+    & .lens-new-pane-inside { inset: 120px 0 auto; block-size: calc(var(--rows-seen) * 50px + 38px); }
+    & [data-more]:not([data-raised]) > .lens-new-pane-inside { visibility: hidden; opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { .sl-pane > section { transition: none; } }
+}

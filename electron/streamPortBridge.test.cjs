@@ -625,6 +625,136 @@ test("nexusWindows enforces per-window Account bindings, stale-signing checks, a
   windows.reset();
 });
 
+test("simultaneous Account.list and ScheduledJob.list share one in-flight read and both callers get the newest answer", async () => {
+  const sdk = await loadSdkObjects();
+  const { Agent, Account, ScheduledJob } = sdk;
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const win = makeFakeWindowEvent();
+  let releaseAccountList = null;
+  let releaseJobList = null;
+  let accountListCalls = 0;
+  let jobListCalls = 0;
+  let accountLabel = "Primary";
+  const sampleJob = {
+    id: "job_1", name: "Hourly check", kind: "reminder", target: "coordinator",
+    delivery: "wake", message: "Check queue", scheduleKind: "interval", intervalSecs: 3600,
+    clockHour: null, clockMinute: null, weekdays: [], runAtMs: null, timeZone: "UTC",
+    misfirePolicy: "skip", ownerActorId: "h_owner", allowedActors: [], enabled: true,
+    nextRunAtMs: 1_797_003_600_000, lastRunAtMs: null, lastStatus: null, lastError: null,
+    createdAtMs: 1_796_000_000_000, updatedAtMs: 1_797_000_000_000,
+  };
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot-shared-list",
+    nodeId: "local-node",
+    capabilities: [],
+    transport: {
+      async write(bytes, options) {
+        const call = JSON.parse(new TextDecoder().decode(bytes));
+        if (!options.authorize(call)) throw Object.assign(new Error(), { state: "not_reached" });
+        if (call.method === Agent.roster) {
+          return Buffer.from(JSON.stringify({
+            nodeId: "local-node", daemonBootId: "stream-shared",
+            livePosition: { bootId: "stream-shared", liveSeq: 1 },
+            agents: [{ agentId: "a_builder", name: "builder", sessionId: "s_1" }],
+          }));
+        }
+        if (call.method === Account.listMethod) {
+          accountListCalls += 1;
+          if (accountListCalls === 1) {
+            await new Promise(resolve => { releaseAccountList = resolve; });
+          }
+          return Buffer.from(JSON.stringify({
+            accounts: [{ id: "acct_1", label: accountLabel, harness: "codex" }],
+            providerAvailable: true,
+            canRemove: true,
+          }));
+        }
+        if (call.method === ScheduledJob.listMethod) {
+          jobListCalls += 1;
+          if (jobListCalls === 1) {
+            await new Promise(resolve => { releaseJobList = resolve; });
+          }
+          return Buffer.from(JSON.stringify({ jobs: [sampleJob] }));
+        }
+        throw new Error(`unexpected query ${call.method}`);
+      },
+    },
+  }), () => sdk);
+  const grant = await windows.grant(win, "boot-shared-list", () => true);
+  const binding = makeWindowBinding(windows, win, grant);
+  try {
+    assert.equal((await Agent.list(binding)).state, "done");
+
+    const firstAccount = Account.list(binding);
+    const secondAccount = Account.list(binding);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(accountListCalls, 1);
+    const thirdAccount = Account.list(binding);
+    releaseAccountList();
+    const [a, b, c] = await Promise.all([firstAccount, secondAccount, thirdAccount]);
+    assert.equal(accountListCalls, 1);
+    assert.equal(a.state, "done");
+    assert.equal(b.state, "done");
+    assert.equal(c.state, "done");
+    assert.equal(a.value.accounts[0].label, "Primary");
+    assert.equal(b.value.accounts[0].label, "Primary");
+    assert.equal(c.value.accounts[0].label, "Primary");
+
+    accountLabel = "Renamed";
+    const freshAccount = await Account.list(binding);
+    assert.equal(accountListCalls, 2);
+    assert.equal(freshAccount.state, "done");
+    assert.equal(freshAccount.value.accounts[0].label, "Renamed");
+
+    const firstJobs = ScheduledJob.list(binding);
+    const secondJobs = ScheduledJob.list(binding);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(jobListCalls, 1);
+    releaseJobList();
+    const [j1, j2] = await Promise.all([firstJobs, secondJobs]);
+    assert.equal(jobListCalls, 1);
+    assert.equal(j1.state, "done");
+    assert.equal(j2.state, "done");
+    assert.equal(j1.value[0].id, "job_1");
+    assert.equal(j2.value[0].id, "job_1");
+  } finally {
+    windows.reset();
+  }
+});
+
+test("two agent list reads at the same time both get their answer, whichever comes back first", async () => {
+  const sdk = await loadSdkObjects();
+  const { Agent } = sdk;
+  const { nexusWindows } = require("./nexusPort.cjs");
+  const win = makeFakeWindowEvent();
+  const waiting = [];
+  const windows = nexusWindows(async () => ({
+    daemonBootId: "boot-two-reads", nodeId: "local-node", capabilities: [],
+    transport: {
+      async write() {
+        await new Promise(resolve => { waiting.push(resolve); });
+        return Buffer.from(JSON.stringify({
+          nodeId: "local-node", daemonBootId: "stream-two-reads",
+          livePosition: { bootId: "stream-two-reads", liveSeq: 1 },
+          agents: [{ agentId: "a_builder", name: "builder", sessionId: "s_1" }],
+        }));
+      },
+    },
+  }), () => sdk);
+  const binding = makeWindowBinding(windows, win, await windows.grant(win, "boot-two-reads", () => true));
+  try {
+    for (const order of [[0, 1], [1, 0]]) {
+      waiting.length = 0;
+      const reads = [Agent.list(binding), Agent.list(binding)];
+      while (waiting.length < 2) await new Promise(resolve => setImmediate(resolve));
+      for (const index of order) { waiting[index](); await reads[index]; }
+      assert.deepEqual((await Promise.all(reads)).map(read => read.state), ["done", "done"]);
+    }
+  } finally {
+    windows.reset();
+  }
+});
+
 test("nexusWindows enforces per-window ScheduledJob bindings, disables create, and blocks stale signing", async () => {
   const sdk = await loadSdkObjects();
   const { Agent, ScheduledJob } = sdk;

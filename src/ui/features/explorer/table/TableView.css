@@ -11,7 +11,6 @@
   outline: 0;
   color: var(--lens-text-secondary);
   font-size: 0.875rem;
-  scrollbar-width: thin;
 
   & table { min-width: min(100%, 38.75rem); border-spacing: 0; border-collapse: separate; table-layout: fixed; }
   & :is(th, td) { overflow: hidden; padding: 0; text-align: start; text-overflow: ellipsis; white-space: nowrap; }

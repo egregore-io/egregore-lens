@@ -26,7 +26,8 @@ const mobileState = vi.hoisted(() => ({
   phoneStore: new Map<string, unknown>(),
 }));
 
-vi.mock("@/runtime/mobile", () => ({
+vi.mock("@/runtime/mobile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/runtime/mobile")>()),
   hasMobileBridge: () => mobileState.bridge,
   getMobileConnectionStatus: () => mobileState.status,
   subscribeMobileConnection: (listener: () => void) => {

@@ -2250,8 +2250,8 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     });
 
     fireEvent.contextMenu(remoteBtn, { clientX: 40, clientY: 80 });
-    const mainItem = await screen.findByRole("menuitem", { name: "Open agent session in main" });
-    const railItem = screen.getByRole("menuitem", { name: "Open agent session in rail" });
+    const mainItem = await screen.findByRole("menuitem", { name: "Open" });
+    const railItem = screen.getByRole("menuitem", { name: "Open in rail" });
     fireEvent.click(railItem);
     expect(openAgentSessionInRail).toHaveBeenCalledWith("checker@laptop", {
       agentId: "a_shared",
@@ -2261,12 +2261,12 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
     });
     expect(mainItem).toBeTruthy();
 
-    // Talk-linked remote agent keeps "Open DM in main" / "Open DM in rail"
+    // Talk-linked remote agent keeps "Open" / "Open in rail"
     fireEvent.click(screen.getByRole("button", { name: "Remote · outpost" }));
     const talkBtn = screen.getByRole("button", { name: /approver@outpost/i });
     fireEvent.contextMenu(talkBtn, { clientX: 40, clientY: 120 });
-    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
-    const talkRailItem = screen.getByRole("menuitem", { name: "Open DM in rail" });
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+    const talkRailItem = screen.getByRole("menuitem", { name: "Open in rail" });
     fireEvent.click(talkRailItem);
     expect(openAgentSessionInRail).toHaveBeenCalledWith("approver@outpost", {
       agentId: "a_outpost",
@@ -2275,13 +2275,13 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       node: "outpost",
     });
 
-    // Local context menu keeps "Open agent session in main" / "Open agent session in rail"
+    // Local context menu keeps "Open" / "Open in rail"
     const localBtn = screen.getAllByRole("button", { name: /^checker/i }).find(
       (el) => !el.textContent?.includes("@laptop"),
     )!;
     fireEvent.contextMenu(localBtn, { clientX: 40, clientY: 80 });
-    expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
     cleanup();
 
     // 2. AgentsGrid: every card opens the agent's profile on its exact
@@ -2351,8 +2351,8 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
       clientX: 20,
       clientY: 20,
     });
-    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
 
     view.rerender(
       <ContextMenu>
@@ -2366,8 +2366,8 @@ describe("qualification fixes: live DM updates, remote open routing, and human o
         />
       </ContextMenu>,
     );
-    expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
     cleanup();
 
     const h = makeLivePluginHarness({

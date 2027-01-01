@@ -142,6 +142,11 @@ export type SurfaceHeaderDeclaration = Readonly<{
    * draws the control and the menu row; only what happens is supplied.
    */
   popOut?: () => void;
+  /** On the phone this surface runs under the head: what scrolls in it carries `data-phone-scroll` and gets
+   *  the free room above its first line itself. Without it the whole body of the frame scrolls. */
+  phoneEdge?: boolean;
+  /** False on the page that lists what needs the person: the number would say it twice. */
+  phoneNeeds?: boolean;
   /** "Keep tab open" for a tab the next open would otherwise replace. */
   keepOpen?: Readonly<{ kept: boolean; onToggle: () => void }>;
 }>;
@@ -291,4 +296,42 @@ export function useSurfaceHeader(decl: SurfaceHeaderDeclaration | null): boolean
     if (decl) handle.current?.update(decl);
   }, [decl]);
   return key !== null && decl !== null;
+}
+
+// --- What a frame holds ------------------------------------------------------
+
+const held = new Map<string, readonly string[]>();
+const heldReaders = new Set<() => void>();
+const readHeld = (read: () => void) => {
+  heldReaders.add(read);
+  return () => void heldReaders.delete(read);
+};
+
+/**
+ * Say what the enclosing frame holds ("ticket", "chat"), so that its row can be styled by
+ * `.lens-surface-frame[data-holds~="ticket"]`. Never ask the frame with :has(): with one such
+ * rule the browser looks at the whole pane again for every element that is added anywhere in it.
+ */
+export function useFrameHolds(what: string): void {
+  const key = useSurfaceFrameKey();
+  useLayoutEffect(() => {
+    if (!key) return;
+    const tell = (next: readonly string[]) => {
+      if (next.length) held.set(key, next);
+      else held.delete(key);
+      heldReaders.forEach((read) => read());
+    };
+    tell([...(held.get(key) ?? []), what]);
+    return () => {
+      const left = [...(held.get(key) ?? [])];
+      left.splice(left.indexOf(what), 1);
+      tell(left);
+    };
+  }, [key, what]);
+}
+
+/** What the surface with this key said it holds, or nothing. */
+export function useHeldByFrame(key: string): string | undefined {
+  const read = () => held.get(key);
+  return useSyncExternalStore(readHeld, read, read)?.join(" ");
 }

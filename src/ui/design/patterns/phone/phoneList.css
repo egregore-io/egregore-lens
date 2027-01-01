@@ -1,0 +1,246 @@
+/* What stands under the title of a page keeps the same distance to both sides. */
+.lens-phone-page { padding-inline: var(--phone-side); }
+/* Lists of the phone: rows without lines between them, quiet headings, and the few ways to choose. */
+.lens-phone-row {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--phone-row);
+  align-items: center;
+  gap: var(--phone-lead);
+  padding: 6px 0;
+  color: var(--lens-text-primary);
+  line-height: 1.28;
+  text-align: start;
+  &:active { opacity: .7; }
+  & > .lens-phone-row-lead { display: grid; flex: none; place-items: center; }
+  & > .lens-phone-row-words { flex: 1; min-width: 0; }
+  & b, & small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & b { font-size: var(--phone-name); font-weight: 520; }
+  & small { padding-top: 1px; color: var(--lens-text-muted); font-size: var(--phone-small); }
+  & > .lens-phone-row-end {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    max-width: 50%;
+    color: var(--lens-text-muted);
+    font-size: 0.9375rem;
+    text-align: end;
+  }
+  &[data-lines="2"] {
+    align-items: flex-start;
+    padding-block: 10px;
+    line-height: 1.3;
+    & b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+    & > .lens-phone-row-lead { padding-top: 3px; }
+    & small { padding-top: 2px; }
+  }
+}
+.lens-phone-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--phone-press);
+  margin: calc(var(--phone-group-above) - 12px) 0 0;
+  color: var(--lens-text-muted);
+  font-size: var(--phone-small);
+  font-weight: 400;
+  letter-spacing: 0;
+  &:first-child { margin-top: 0; }
+  & > span { opacity: .75; }
+  & > button { margin-inline: auto -11px; }
+  & > button[aria-expanded] {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    & > span { opacity: .75; }
+  }
+}
+.lens-phone-find {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-block: 4px 8px;
+  padding-inline: 17px 3px;
+  border-radius: var(--lens-radius-full);
+  background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
+  box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
+  & svg { flex: none; width: 18px; height: 18px; color: var(--lens-text-muted); }
+  & > input { flex: 1; min-width: 0; height: 48px; padding: 0; border: 0; outline: 0; background: none; color: var(--lens-text-primary); font: inherit; font-size: max(16px, 1rem); }
+  & > button { display: grid; flex: none; place-items: center; width: var(--phone-press); height: var(--phone-press); padding: 0; border: 0; background: none; }
+  &:focus-within { box-shadow: inset 0 0 0 1px var(--lens-border-strong); }
+}
+/* A line under a title that opens something. */
+.lens-phone-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--phone-press);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: start;
+  & > svg { flex: none; width: 12px; height: 12px; }
+}
+.lens-phone-all {
+  display: block;
+  min-height: var(--phone-press);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  font-size: 0.96875rem;
+}
+.lens-phone-segments {
+  display: flex;
+  flex: none;
+  overflow-x: auto;
+  padding: 3px;
+  border-radius: var(--lens-radius-full);
+  background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
+  box-shadow: inset 0 0 0 1px var(--lens-border-subtle);
+  scrollbar-width: none;
+  & > button {
+    display: flex;
+    flex: 1 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: var(--phone-press);
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--lens-radius-full);
+    background: none;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: 0.96875rem;
+    white-space: nowrap;
+  }
+  & > button[aria-pressed="true"] {
+    background: var(--phone-chosen);
+    box-shadow: 0 0 0 1px var(--lens-border-subtle);
+    color: var(--lens-text-primary);
+    font-weight: 520;
+  }
+}
+.lens-phone-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  & > button:not(.lens-phone-all) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--phone-press);
+    padding: 0 15px;
+    border: 0;
+    border-radius: var(--lens-radius-full);
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: 0.96875rem;
+  }
+  & > button[aria-pressed="true"] { background: var(--phone-key-face); box-shadow: none; color: var(--phone-key-ink); font-weight: 520; }
+}
+.lens-phone-sections {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 20px;
+  height: 48px;
+  margin: 2px calc(var(--phone-side) * -1) 4px;
+  padding: 0 var(--phone-side);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  & > button {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: var(--phone-press);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-muted);
+    font: inherit;
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+  /* The room between two of them belongs to both. */
+  & > button::after { content: ""; position: absolute; inset: 0 -10px; }
+  & > button > small { color: inherit; font-size: var(--phone-small); }
+  & > button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--lens-text-primary); color: var(--lens-text-primary); font-weight: 560; }
+}
+.lens-phone-none { margin: 0; padding-block: 14px; color: var(--lens-text-muted); }
+/* The signs of a part of a page stand before those of the page. */
+.lens-phone-part-signs { display: contents; & > * { order: -1; } }
+/* A page of the phone that brings its own scrolling, so that it runs under the head. */
+.lens-phone-view {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  background: var(--phone-ground);
+  color: var(--lens-text-readable);
+  font-size: var(--phone-read);
+  line-height: var(--phone-read-line);
+}
+.lens-phone-view-scroll {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding-block-end: 24px;
+  &[data-main] { padding-block-end: calc(var(--phone-box) + 2 * var(--phone-lift) + 24px); }
+}
+/* What something is, in a sheet: the word at the left, what it says at the right. */
+.lens-phone-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px 18px;
+  margin: 6px 0 12px;
+  & > dt { color: var(--lens-text-muted); }
+  & > dd { margin: 0; color: var(--lens-text-primary); overflow-wrap: anywhere; }
+}
+/* Where one can say something but writes it elsewhere: it stands where the message box stands. */
+.lens-phone-say {
+  position: absolute;
+  z-index: 3;
+  inset: auto var(--phone-side) var(--phone-lift);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--phone-box);
+  padding: 0 18px 0 20px;
+  border: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  font-size: max(16px, 1rem);
+  text-align: start;
+  & > svg { color: var(--lens-text-primary); }
+  &::before, &::after { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; }
+  /* What scrolls under it fades out. */
+  &::before { inset: -18px calc(var(--phone-side) * -1) calc(var(--phone-lift) * -1); background: linear-gradient(transparent, var(--phone-ground) 24px); }
+  &::after { border-radius: var(--phone-box-round); background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 0 0 1px var(--lens-border-default), var(--phone-part-lift); }
+}
+/* The small arrow stands behind the last word of a title. */
+.lens-phone-title h1 > button > svg { display: inline; }

@@ -44,6 +44,12 @@ interface RailProps {
   recipientLabel?: string;
   onClose?: () => void;
   placement?: { floating: boolean; toggle?: () => void };
+  /** What the notes are called here. */
+  title?: string;
+  /** The heading over the notes of a page. */
+  pageName?: (page: number) => string;
+  /** What a row says under itself while its note is shut. */
+  underRow?: (note: ReviewNote) => ReactNode;
 }
 
 // slice 1: the rail lists notes only. Its footer Send, camera and recipient picker
@@ -67,6 +73,9 @@ export function ReviewNotesRail({
   recipientLabel,
   onClose,
   placement,
+  title = "Notes",
+  pageName,
+  underRow,
 }: RailProps) {
   const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("Open");
   const [localAuthor, setLocalAuthor] = useState<string | null>(null);
@@ -113,7 +122,7 @@ export function ReviewNotesRail({
       <section key={page}>
         {(pages > 1 || (pages > 0 && page > pages)) && (
           <h4>
-            {pages > 0 && page > pages
+            {pageName ? pageName(page) : pages > 0 && page > pages
               ? `Page ${page} · not in v${version}`
               : `Page ${page}`}
           </h4>
@@ -199,6 +208,7 @@ export function ReviewNotesRail({
                     )
                   )}
                 </button>
+                {expanded ? null : underRow?.(n)}
                 {expanded && (
                   <div className="review-rail-thread" ref={activeThreadRef}>
                     {inlineThread}
@@ -211,8 +221,8 @@ export function ReviewNotesRail({
     ));
 
   return (
-    <aside className="review-rail" aria-label="Notes">
-      <ReviewRailHeader total={notes.length} placement={placement} onClose={onClose}>
+    <aside className="review-rail" aria-label={title}>
+      <ReviewRailHeader title={title} total={notes.length} placement={placement} onClose={onClose}>
         <div className="review-authors">
           {authors.map((by) => (
             <button
@@ -239,7 +249,7 @@ export function ReviewNotesRail({
         </ResolvedFold>
         {!filtered.length && !inlineDraft && (
           <p className="review-empty">
-            {notes.length ? "No notes match." : "No notes yet."}
+            {notes.length ? `No ${title.toLowerCase()} match.` : `No ${title.toLowerCase()} yet.`}
           </p>
         )}
       </div>
@@ -263,19 +273,20 @@ export function useNotesPlacement(desktop: boolean, operator?: string) {
   } : undefined };
 }
 
-export function ReviewRailHeader({ total, placement, onClose, children, closeLabel = "Close notes" }: {
+export function ReviewRailHeader({ title = "Notes", total, placement, onClose, children, closeLabel = `Close ${title.toLowerCase()}` }: {
+  title?: string;
   total: number;
   placement?: RailProps["placement"];
   onClose?: () => void;
   children?: ReactNode;
   closeLabel?: string;
 }) {
-  const action = placement?.floating ? "Dock notes" : "Float notes";
+  const action = `${placement?.floating ? "Dock" : "Float"} ${title.toLowerCase()}`;
   const PlacementIcon = placement?.floating ? PanelRight : PanelsTopLeft;
   return (
     <>
       <header className="review-rail-head">
-        Notes <span className="review-count">{total}</span>
+        {title} <span className="review-count">{total}</span>
         {placement?.toggle && (
           <button type="button" className="review-icon review-rail-placement"
             aria-label={action} title={action} onClick={placement.toggle}>

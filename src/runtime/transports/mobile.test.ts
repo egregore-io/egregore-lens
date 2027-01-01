@@ -901,6 +901,32 @@ describe("mobile transport", () => {
     expect(socket.sent).toHaveLength(2);
   });
 
+  it("saves a chosen image after the reconnect when choosing it had put Lens in the background", async () => {
+    const first = await connect();
+    first.close();
+    const image = writeImageAttachment({ name: "a.png", mimeType: "image/png", bytes: new Uint8Array([0, 255]).buffer });
+    const saves = (socket: Socket) => socket.sent.filter(frame => frame.command === "writeImageAttachment");
+    await vi.advanceTimersByTimeAsync(1_000);
+    const second = Socket.instances[1]!;
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves(second)).toHaveLength(1);
+    // The line drops again before the answer: the picture is saved once more, not lost.
+    second.close();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const third = Socket.instances[2]!;
+    third.open();
+    await vi.advanceTimersByTimeAsync(0);
+    third.result(saves(third)[0]!.id, "/uploads/a.png");
+    await expect(image).resolves.toBe("/uploads/a.png");
+    // Access taken away: it fails at once instead of waiting.
+    const refused = writeFileAttachment({ name: "b.txt", mimeType: "text/plain", bytes: new Uint8Array([1]).buffer });
+    const failed = expect(refused).rejects.toThrow("Lens disconnected");
+    third.close(1008);
+    await vi.advanceTimersByTimeAsync(0);
+    await failed;
+  });
+
   it("streams an 18 MiB .m4a in chunks and rejects files over 100 MiB with a clear error", async () => {
     const socket = await connect();
     const m4aBytes = new Uint8Array(18 * 1024 * 1024);
@@ -1526,6 +1552,48 @@ it("opens RPC after stalled cache startup and fences a late IndexedDB open", asy
   expect(close).toHaveBeenCalledOnce();
   expect((await import("@/lib/phoneCache")).phoneCacheActive()).toBe(false);
 });
+
+it("reports the computer Gateway outage on phone controls without replaying a command", async () => {
+  const socket = await connect();
+  const commands = ["nexus.interrupt", "nexus.configure_model", "nexus.prompt"];
+  for (const command of commands) {
+    const pending = window.lensElectron!.invoke(command, { clientMessageId: command });
+    await vi.advanceTimersByTimeAsync(0);
+    const id = socket.sent.at(-1)!.id;
+    if (command === "nexus.prompt") {
+      socket.result(id, { disposition: "rejected", error: "Nexus gateway is not configured for this session" });
+      await expect(pending).resolves.toMatchObject({ disposition: "rejected", error: mobile.PHONE_GATEWAY_OFF });
+    } else {
+      socket.frame({ type: "result", id, envelope: { __lensInvokeResult: false, message: "no healthy nexus gateway" } });
+      await expect(pending).rejects.toThrow(mobile.PHONE_GATEWAY_OFF);
+    }
+  }
+  expect(socket.sent.map(frame => frame.command)).toEqual(commands);
+});
+
+it.each(["https://192.0.2.10:4443", "https://relay.example"])(
+  "keeps the saved Nexus recipient when delivering a comment through %s", async origin => {
+    Object.defineProperty(window, "location", { value: new URL("/lens/", origin), configurable: true });
+    const ready = mobile.installMobileTransport({ discussions: true });
+    const socket = Socket.instances[0]!;
+    expect(socket.url).toBe(origin.replace("https:", "wss:") + "/lens/socket");
+    socket.open();
+    await vi.advanceTimersByTimeAsync(0);
+    socket.result(socket.sent[0]!.id, { operations: ["deliver"], owner: "h_" + "a".repeat(32), localAgentRepliesOnly: false });
+    await ready;
+    const recipient = {
+      project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_worker",
+    };
+    const args = ["entry", { recipients: [{ agent_id: "a_worker", label: "Worker", recipient }] }];
+    const sending = window.lensElectron!.discussions!.call("deliver", structuredClone(args));
+    await vi.advanceTimersByTimeAsync(0);
+    const deliveries = socket.sent.filter(frame => frame.command === "comments.discussion");
+    expect(deliveries.map(frame => frame.args)).toEqual([{ operation: "deliver", args }]);
+    const receipt = { ok: true, value: { recipients: [{ recipient, state: "sent" }] } };
+    socket.result(deliveries[0]!.id, receipt);
+    await expect(sending).resolves.toEqual(receipt);
+  },
+);
 
 it("binds the shared comments before main, pushes changes and resyncs without replaying writes", async () => {
   const ready = mobile.installMobileTransport({ discussions: true });

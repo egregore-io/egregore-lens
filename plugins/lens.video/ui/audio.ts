@@ -33,6 +33,46 @@ export function connectMix(audio:AudioContext,source:AudioNode,destination:Audio
   };
 }
 
+/** The rate the sounds of a film are mixed at. */
+export const SOUND_RATE = 44100;
+
+/** What one sound may take while it is read whole. Beyond it the window would stop. */
+const RAM_FOR_SOUND = 2 * 1024 ** 3;
+
+export class SoundTooLong extends Error {}
+
+/** The length in seconds, or a word about the RAM it would need. Reads only the start of the file. */
+export async function measureSound(blob: Blob, rate: number, held = 0): Promise<number> {
+  const url = URL.createObjectURL(blob);
+  const el = document.createElement("video");
+  let seconds: number;
+  try {
+    seconds = await new Promise<number>((resolve, reject) => {
+      el.preload = "metadata";
+      el.onloadedmetadata = () => resolve(el.duration);
+      el.onerror = () => reject(new Error("This sound cannot be played here."));
+      el.src = url;
+    });
+  } finally {
+    el.removeAttribute("src");
+    el.load();
+    URL.revokeObjectURL(url);
+  }
+  // Some recordings do not say how long they are: reckon with speech in small quality.
+  if (!Number.isFinite(seconds)) seconds = blob.size / 8000;
+  const needed = held + blob.size + seconds * rate * 2 * Float32Array.BYTES_PER_ELEMENT;
+  if (needed > RAM_FOR_SOUND) {
+    throw new SoundTooLong(`The sound is too long to be read whole: ${(needed / 1e9).toFixed(1)} GB of RAM needed, ${(RAM_FOR_SOUND / 1e9).toFixed(1)} GB is the most.`);
+  }
+  return seconds;
+}
+
+export async function decodeSound(blob: Blob, rate: number, held = 0): Promise<AudioBuffer> {
+  const context = new OfflineAudioContext(2, 1, rate);
+  await measureSound(blob, rate, held);
+  return context.decodeAudioData(await blob.arrayBuffer());
+}
+
 /** Downsample an AudioBuffer into normalized [0..1] amplitude bars for timeline lanes. */
 export function computeWaveformPeaks(buffer: AudioBuffer, bars = 96): number[] {
   const ch = buffer.getChannelData(0);
@@ -98,11 +138,10 @@ export async function detectAudioBeats(
   if (!url || typeof OfflineAudioContext === "undefined") return [];
   try {
     const res = await fetch(url);
-    const bytes = await res.arrayBuffer();
-    const ctx = new OfflineAudioContext(1, 1, 24000);
-    const decoded = await ctx.decodeAudioData(bytes);
+    const decoded = await decodeSound(await res.blob(), 24000);
     return detectBeatsInBuffer(decoded, range, sequence);
-  } catch {
+  } catch (reason) {
+    if (reason instanceof SoundTooLong) throw reason;
     return [];
   }
 }

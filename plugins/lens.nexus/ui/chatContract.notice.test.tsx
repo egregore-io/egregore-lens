@@ -5,6 +5,7 @@ import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
 import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
+import { readableMessage } from "./messageThread";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { HarnessNoticeTurn, NEXUS_HARNESS_NOTICE_KIND } from "./harnessNotice";
 import {
@@ -20,10 +21,10 @@ import type { ConversationMode } from "./runtime";
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen: vi.fn() }));
 vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation: vi.fn() }));
 
-function projectRow(body: string, options: { mine?: boolean; mode?: ConversationMode } = {}) {
+function projectRow(body: string, options: { turnOrigin?: string; programName?: string; mine?: boolean; mode?: ConversationMode } = {}) {
   const mine = options.mine ?? true;
   const row: NexusConversationRow = {
-    key: "r1",
+    key: "r1", turnOrigin: options.turnOrigin,
     author: mine ? "Principal" : "inspector",
     authorKind: mine ? "human" : "claude",
     sessionId: "s_inspector",
@@ -34,6 +35,7 @@ function projectRow(body: string, options: { mine?: boolean; mode?: Conversation
   const contract = buildNexusChatContract({
     chatPlane: createChatPlaneContract(),
     mode: options.mode ?? "session",
+    programName: options.programName,
     target: "inspector",
     operatorName: "Principal",
     rows: [row],
@@ -116,7 +118,7 @@ describe("session projection: harness notices reach the plugin notice tile", () 
     ["a code-fenced notice", `\`\`\`\n${TASK}\n\`\`\``],
     ["an unclosed final message", WRAPPED_TASK.replace("</task-notification>\n</system-reminder>", "")],
   ])("keeps %s on the normal user row", (_label, body) => {
-    const row = projectRow(body);
+    const row = projectRow(body, { turnOrigin: "typed" });
     expect(row).not.toHaveProperty("renderKind");
     registerNotice();
     const { container } = renderRow(row);
@@ -139,7 +141,7 @@ describe("session projection: harness notices reach the plugin notice tile", () 
       "Can you review my notes?",
     )],
   ])("keeps %s on the normal user row with its actions", (_label, body) => {
-    const row = projectRow(body);
+    const row = projectRow(body, { turnOrigin: "typed" });
     expect(row).not.toHaveProperty("renderKind");
     registerNotice();
     const { container } = renderRow(row);
@@ -150,7 +152,7 @@ describe("session projection: harness notices reach the plugin notice tile", () 
   });
 
   it("leaves a normal row's copy, edit and attachment cards intact", () => {
-    const row = projectRow(`Use <my-widget>example</my-widget> for the toolbar.\n\n${ATTACHMENTS}`);
+    const row = projectRow(`Use <my-widget>example</my-widget> for the toolbar.\n\n${ATTACHMENTS}`, { turnOrigin: "typed" });
     expect(row).not.toHaveProperty("renderKind");
     const { container } = renderRow(row);
     expect(container.querySelector(".lens-chat-attachments")).not.toBeNull();
@@ -174,4 +176,39 @@ describe("session projection: harness notices reach the plugin notice tile", () 
     const body = WRAPPED_TASK.replace("[SYSTEM", '<nexus from="Implementer" kind="agent">hi</nexus> [SYSTEM');
     expect(projectRows(body)).toHaveLength(1);
   });
+});
+
+it.each(["Claude Code", "Codex", "Antigravity", "OpenCode"])("folds unfamiliar %s input and preserves the same words from a person", programName => {
+  for (let i = 0; i < 200; i++) {
+    const tag = "unseen_" + i;
+    const body = [
+      `<${tag} data=">">words</${tag}>`,
+      `<${tag}>one <nested>two</nested> three`,
+      `before <${tag}>words</${tag}> after`,
+      `<${tag} cut="unfinished`,
+      `<${tag}>${"text ".repeat(i === 4 ? 60000 : 2)}</${tag}>`,
+    ][i % 5]!;
+    const drawn = projectRow(body, { turnOrigin: "hook", programName });
+    expect(drawn.metadata?.noteLabel).toBe(`Note from ${programName}`);
+    expect(drawn.role).toBe("system");
+    expect(drawn.content).not.toContain("<");
+    expect(drawn.metadata?.sourceText).toBe(body);
+    if (i < 20) expect(projectRow(body, { turnOrigin: "prompt" })).toMatchObject({ role: "user", content: body });
+  }
+  const note = projectRow("<USER_REQUEST>Review <command>test</command></USER_REQUEST>");
+  expect(note).toMatchObject({ role: "system", content: "Review test" });
+  const view = renderRow(note);
+  expect(view.container.querySelector("details")?.open).toBe(false);
+  expect(view.container.querySelector("pre")?.textContent).toBe(note.metadata?.sourceText);
+  const code = "\n`<example>inline</example>`\n~~~xml\n<example>code</example>\n~~~";
+  expect(projectRow("<answer>Words</answer>" + code, { mine: false }).content).toBe("Words" + code);
+});
+
+it("keeps an answer after a broken attribute, unrelated inline markup and code previews", () => {
+  const tail = "Important answer\nNext line";
+  expect(projectRow('<message attr="unterminated\n' + tail, { mine: false }).content.trim()).toBe(tail);
+  const prose = "Use <Button>text</Button> now";
+  expect(projectRow("<explanation>Answer</explanation>\n" + prose, { mine: false }).content).toBe("Answer\n" + prose);
+  const code = "Use `<Button>text</Button>`\n~~~xml\n<sample/>\n~~~";
+  expect(readableMessage("<reply>Answer</reply>\n" + code)).toBe("Answer\n" + code);
 });

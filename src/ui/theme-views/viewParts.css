@@ -13,7 +13,7 @@
     &:hover { background: var(--lens-bg-hover); }
   }
   .lens-view-few { display: grid; grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
-  .lens-view-few[data-all] > .lens-view-few-entries { max-block-size: var(--lens-view-list, 24rem); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .lens-view-few[data-all] > .lens-view-few-entries { max-block-size: var(--lens-view-list, 24rem); overflow: hidden auto; overscroll-behavior: contain; }
   .lens-view-find {
     inline-size: min(18rem, 100%); block-size: 2.125rem; margin-block: .25rem .625rem; padding-inline: .875rem; border: 0; border-radius: var(--lens-radius-full); outline: 0;
     background: var(--lens-surface-inset); box-shadow: var(--lens-sink, inset 0 0 0 1px var(--lens-border-default)); color: var(--lens-text-primary); font: inherit; font-size: var(--lens-text-xs);

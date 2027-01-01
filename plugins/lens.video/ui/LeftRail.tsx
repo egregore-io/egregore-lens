@@ -392,7 +392,7 @@ export function LeftRail({
       await onLoadSoundFile(file, placeInFilm);
       setSoundStatus("");
     } catch (err) {
-      setSoundStatus(err instanceof Error ? err.message : "Choose decodable audio up to 32 MiB and 30 minutes.");
+      setSoundStatus(err instanceof Error ? err.message : "This sound could not be loaded.");
     }
   };
 

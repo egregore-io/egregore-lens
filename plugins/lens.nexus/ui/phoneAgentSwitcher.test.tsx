@@ -159,8 +159,8 @@ describe("PhoneAgentSwitcher", () => {
     expect(within(row("verifier")).getByLabelText("3 unread")).toBeTruthy();
     expect(within(row("Builder")).getByLabelText("Unread messages")).toBeTruthy();
     expect(row("Tester").dataset.state).toBe("idle");
-    expect(row("Tester").textContent).not.toContain("Idle");
-    expect(row("Tester").querySelector(".lens-agent-switcher-pick")?.getAttribute("aria-label")).toContain("Idle");
+    expect(row("Tester").textContent).not.toContain("Quiet");
+    expect(row("Tester").querySelector(".lens-agent-switcher-pick")?.getAttribute("aria-label")).toContain("Quiet");
     expect(row("runner").dataset.state).toBe("needs-you");
     expect(row("runner").querySelector(".nx-agent-waiting-dot")).toBeTruthy();
     expect(within(row("runner")).getByRole("img", { name: "waiting on you (2)" })).toBeTruthy();
@@ -179,7 +179,7 @@ describe("PhoneAgentSwitcher", () => {
 
   it("writes state lines as the rail does", () => {
     expect(switcherRowLine(agent("a", { presence: "busy" }), 0, false)).toBe("Working");
-    expect(switcherRowLine(agent("a"), 0, false)).toBe("Idle");
+    expect(switcherRowLine(agent("a"), 0, false)).toBe("Quiet");
     expect(switcherRowLine(agent("a"), 1, false)).toBe("Waiting on you");
     expect(switcherRowLine(agent("a", { presence: "offline" }), 0, false)).toBe("Offline");
     expect(switcherRowLine(agent("a", { presence: "unreachable" }), 0, false)).toBe("Unreachable");

@@ -4,8 +4,9 @@ import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { FileTreeNode } from "@/lib/types";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { Button } from "@/ui/design/primitives";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, OpenMenuItems, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { fileOpenActions } from "./fileOpenActions";
 import { FileRowPeek } from "./FileRowPeek";
 import { readProjectDetailCached, readProjectsListCached } from "@/stores/projects/projectReadCache";
 import { FileKindIcon } from "./list/FileKindIcon";
@@ -472,27 +473,27 @@ function ProjectFile({ entry, phone, projectId, activePath, onOpenFile, open }: 
       </li>
     );
   }
+  const actions = fileOpenActions(entry.path, openFile, phone);
   const button = (
     <button ref={rowRef} type="button" className="editor-project-files-row editor-project-files-file"
-      aria-current={entry.path === activePath ? "true" : undefined} title={entry.name} onClick={openFile}>
+      aria-current={entry.path === activePath ? "true" : undefined} title={entry.name} {...actions.button}>
       <FileKindIcon path={entry.path} />
       <span>{entry.name}</span>
       {open && <i className="editor-project-files-open-dot" aria-label="Open" title="Open in a tab" />}
     </button>
   );
-  if (!phone) return <li>{button}</li>;
   const menu = (
     <ContextMenu>
       <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={openFile}>Open</ContextMenuItem>
+        <OpenMenuItems {...actions.menu} />
         <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(entry.path).catch(() => undefined)}>
           Copy path
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );
-  return <li>{directOpenOnTap ? menu : (
+  return <li>{!phone || directOpenOnTap ? menu : (
     <FileRowPeek path={entry.path} projectId={projectId} onOpen={openFile}>{menu}</FileRowPeek>
   )}</li>;
 }

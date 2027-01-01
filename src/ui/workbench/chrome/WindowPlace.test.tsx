@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { wearShipped } from "@/ui/theme-views/wearForTests";
+import { getLeftRail } from "@/ui/features/left-rail/leftRailPreferences";
+import { useEveryTab } from "@/ui/workbench/layout/everyTab";
 import { useWindowMark, WindowPlace } from "./WindowPlace";
 
 afterEach(async () => { cleanup(); await wearShipped(null); });
@@ -20,10 +22,29 @@ it("lies behind what stands in the window, which stays where it is when a theme 
   expect(began).toHaveBeenCalledOnce();
 });
 
-it("marks the shell as long as a theme draws the window", async () => {
+it("names the theme that draws the window on the shell and for what stands outside of it", async () => {
   const Shell = () => <div data-testid="shell" {...useWindowMark()}><WindowPlace popout={false} /></div>;
   const { getByTestId } = render(<Shell />);
-  expect(getByTestId("shell").hasAttribute("data-window-by-theme")).toBe(false);
-  await wearShipped("obsidian-starlight");
-  expect(getByTestId("shell").hasAttribute("data-window-by-theme")).toBe(true);
+  const marks = () => [getByTestId("shell"), document.documentElement].map((element) => element.getAttribute("data-window-by-theme"));
+  expect(marks()).toEqual([null, null]);
+  for (const theme of ["obsidian-starlight", "paper"]) {
+    await wearShipped(theme);
+    expect(marks()).toEqual([theme, theme]);
+  }
+  await wearShipped(null);
+  expect(marks()).toEqual([null, null]);
+});
+
+it("shows in Paper also a tab that is alone, and takes the names from the dividers when the person wants", async () => {
+  const Tabs = () => <output>{useEveryTab() ? "every tab" : "as Lens does"}</output>;
+  render(<><WindowPlace popout={false} /><Tabs /></>);
+  expect(screen.getByRole("status").textContent).toBe("as Lens does");
+  await wearShipped("paper");
+  expect(screen.getByRole("status").textContent).toBe("every tab");
+  // jsdom does not read the nested rule that shows the key, only the one that hides it on the phone.
+  fireEvent.click(screen.getByTitle("Show only the signs of the dividers"));
+  expect(getLeftRail().signsOnly).toBe(true);
+  expect(screen.getByTitle("Show the names of the dividers").getAttribute("aria-pressed")).toBe("true");
+  await wearShipped(null);
+  expect(screen.getByRole("status").textContent).toBe("as Lens does");
 });

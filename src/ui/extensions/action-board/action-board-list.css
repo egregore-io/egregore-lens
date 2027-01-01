@@ -232,9 +232,6 @@
     .lens-board-list-sort { inline-size: 30px; }
     .lens-board-list-sort > select { inline-size: 100%; padding: 0; color: transparent; }
   }
-  html[data-lens-phone] .lens-board-list-sort { inline-size: 44px; block-size: 44px; }
-  html[data-lens-phone] .lens-board-list-sort > svg { inset-inline-start: 13px; inline-size: 16px; block-size: 16px; }
-  html[data-lens-phone] .lens-board-list-sort > select { inline-size: 100%; padding: 0; color: transparent; }
 
   /* ---------- the ticket's heading (rail and pop-up) ---------- */
   .lens-board-detail-ring { display: grid; place-items: center; flex: 0 0 auto; align-self: center; }
@@ -304,7 +301,7 @@
     .lens-board-project-view-toolbar .lens-board-search-wrap { flex-basis: 28px; }
     .lens-board-project-view-toolbar .lens-board-search-input { padding: 0; color: transparent; cursor: pointer; }
     .lens-board-project-view-toolbar .lens-board-search-input::placeholder { color: transparent; }
-    .lens-board-project-view-toolbar .lens-board-search-wrap:is(:focus-within, :has(.lens-board-search-input:not(:placeholder-shown))) .lens-board-search-input {
+    :is(.lens-board-project-view-toolbar .lens-board-search-wrap:focus-within .lens-board-search-input, .lens-board-project-view-toolbar .lens-board-search-wrap .lens-board-search-input:not(:placeholder-shown)) {
       position: absolute; z-index: 6; inset-inline-end: 0; inset-block-start: 50%; transform: translateY(-50%);
       inline-size: min(190px, 45cqi); padding-inline: var(--lens-space-2); color: var(--lens-text-primary); cursor: text;
     }

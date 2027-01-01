@@ -621,12 +621,12 @@
 
   /* The toolbar of a pane that has its own row when small takes what its tabs
      leave, at least half of the row. */
-  .lens-header-side-tab-area > :has(+ .lens-header-rail-seat > [data-seat-toolbar]) {
+  .lens-header-side-tab-area > .lens-header-side-tab-row:has(+ .lens-header-rail-seat > [data-seat-toolbar]) {
     flex: 0 0 auto;
     max-inline-size: 50%;
   }
 
-  .lens-header-side-tab-area > :has(+ .lens-header-rail-seat > [data-seat-toolbar]) .lens-button[role="tab"] {
+  .lens-header-side-tab-area > .lens-header-side-tab-row:has(+ .lens-header-rail-seat > [data-seat-toolbar]) .lens-button[role="tab"] {
     flex-shrink: 0;
   }
 

@@ -6,6 +6,8 @@ type Hung = {
   pace: number; goal: number;
   t: number; width: number; height: number; seen: boolean; stale: boolean;
 };
+/** Where a sculpture was when its canvas was let go: it goes on from there, also when only its pace changes. */
+const left = new WeakMap<HTMLCanvasElement, number>();
 export type Moves = "always" | "touched" | "never";
 
 /** It turns so slowly that nobody sees more pictures a second than these. */
@@ -56,10 +58,11 @@ function readInks(): Inks {
   return { lines: read("--sea-lines"), body: read("--sea-body") };
 }
 
-const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
+/** Not every place that loads a theme can answer this. */
+const calm = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 function lookAgain() {
   inks = null;
-  still = calm.matches || document.documentElement.dataset.movingBackgrounds === "false" || !canMove();
+  still = Boolean(calm?.matches) || document.documentElement.dataset.movingBackgrounds === "false" || !canMove();
   for (const one of all.values()) one.stale = true;
   ask();
 }
@@ -81,10 +84,10 @@ export function hang(canvas: HTMLCanvasElement, of: Sight, moves: Moves): () => 
   const to = canvas.getContext("2d");
   if (!to) return () => {};
   window.clearTimeout(away);
-  const one: Hung = { canvas, to, sight: of, pace: 0, goal: moves === "always" ? 1 : 0, t: of.at, width: 0, height: 0, seen: false, stale: true };
+  const one: Hung = { canvas, to, sight: of, pace: 0, goal: moves === "always" ? 1 : 0, t: left.get(canvas) ?? of.at, width: 0, height: 0, seen: false, stale: true };
   if (!all.size) {
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-lens-look", "data-moving-backgrounds"] });
-    calm.addEventListener("change", lookAgain);
+    calm?.addEventListener("change", lookAgain);
     lookAgain();
   }
   all.set(canvas, one);
@@ -100,9 +103,10 @@ export function hang(canvas: HTMLCanvasElement, of: Sight, moves: Moves): () => 
     sight.unobserve(canvas);
     sizes.unobserve(canvas);
     all.delete(canvas);
+    left.set(canvas, one.t);
     if (all.size) return;
     theme.disconnect();
-    calm.removeEventListener("change", lookAgain);
+    calm?.removeEventListener("change", lookAgain);
     away = window.setTimeout(putAway, KEEP_CARD);
   };
 }

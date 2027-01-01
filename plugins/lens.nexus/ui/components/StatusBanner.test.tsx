@@ -4,12 +4,24 @@
 // surface typed errors, and a connected gateway renders no banner at all.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as mobile from "@/runtime/mobile";
 import { StatusBanner } from "./StatusBanner";
 
 const snap = (status: unknown) => ({ status } as never);
 
 describe("StatusBanner gateway affordance", () => {
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("lets a connected phone retry an absent Gateway without changing desktop settings", () => {
+    vi.spyOn(mobile, "hasMobileBridge").mockReturnValue(true);
+    vi.spyOn(mobile, "getMobileConnectionStatus").mockReturnValue("connected");
+    const retry = vi.fn();
+    render(<StatusBanner snapshot={snap({ configured: false, connected: false })} onRetry={retry} onSetGateway={vi.fn()} />);
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button"));
+    expect(retry).toHaveBeenCalledOnce();
+  });
 
   it("renders nothing when connected", () => {
     render(<StatusBanner snapshot={snap({ configured: true, connected: true })} onRetry={() => {}} onSetGateway={async () => {}} />);

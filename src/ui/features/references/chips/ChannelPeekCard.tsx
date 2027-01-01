@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { Picture } from "@/ui/theme-views/Picture";
 import { WaveLines } from "@/ui/design/primitives/WaveLines";
 import {
@@ -41,7 +42,7 @@ function clock(when: number | null | undefined): string {
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "";
   if (Date.now() - ms > 24 * 60 * 60 * 1000) return formatRelativeTime(ms);
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return timeOfDay(date);
 }
 
 function ChannelMessageRow({
@@ -197,7 +198,7 @@ export function ChannelPeekCard({
             className="lens-agent-peek-icb"
             aria-label="Open in right rail"
             title="Open in right rail"
-            onClick={onOpenRail}
+            onClick={() => { onClose?.(); onOpenRail(); }}
           >
             <PanelRight aria-hidden="true" />
           </button>

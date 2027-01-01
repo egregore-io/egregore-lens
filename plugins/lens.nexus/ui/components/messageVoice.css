@@ -75,4 +75,9 @@ html[data-lens-phone] {
   }
   & .nx-message-voice svg { width: 18px; height: 18px; }
   & .nxw-actions .nx-voice-error { left: 0; right: auto; }
+  & .lens-copilot__turn .nxw-actions { margin-inline-start: -13px;
+    & :is(.nxw-act, .nx-message-voice button) { width: var(--phone-press); height: 40px; min-height: 40px; color: var(--lens-text-secondary); font-size: 1.25rem; }
+    & .nxw-act svg { width: 18px; height: 18px; }
+  }
+  & .lens-copilot__turn:not(:last-child, [data-touched]) .nxw-actions:not([data-voice-active], :focus-within, :has([data-state="open"])) { display: none; }
 }

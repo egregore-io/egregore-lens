@@ -91,7 +91,10 @@ export interface ActionItem {
   assignee: ActionAssignee;
   /** Projected from the active review round's `reviewed_by` link (D6). */
   activeReview?: ActionItemActiveReview | null;
-  /** Only written: who is asked to review a ticket in review, "" for nobody. It is read in `activeReview`. */
+  /** Projected from the ticket's standing planned `reviewed_by` link or project default (D6). */
+  plannedReviewerId?: string | null;
+  plannedReviewerSource?: "ticket" | "project" | null;
+  /** Only written: who will review the ticket (or who is asked when in review), "" to clear. */
   reviewerId?: string;
   boardLinks?: readonly import("../../../runtime/types/projects").BoardLink[];
   currentStep?: string | null;
@@ -322,6 +325,12 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
             repro: typeof record.activeReview.repro === "string" ? record.activeReview.repro : null,
           },
         }
+      : {}),
+    ...(typeof record.plannedReviewerId === "string" && record.plannedReviewerId.trim()
+      ? { plannedReviewerId: record.plannedReviewerId.trim() }
+      : {}),
+    ...(record.plannedReviewerSource === "ticket" || record.plannedReviewerSource === "project"
+      ? { plannedReviewerSource: record.plannedReviewerSource }
       : {}),
     acceptance_criteria: String(record.acceptance_criteria || ""),
     origin: normalizeOrigin(record.origin),

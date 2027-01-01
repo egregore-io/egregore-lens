@@ -24,77 +24,6 @@ function deactivateViewExit(viewId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Settings view: exit on the view composition, each exclusive region claim,
-// and each exclusive surface seed.
-// ---------------------------------------------------------------------------
-describe("settings view — exits", () => {
-  it("treats settings navigation as the left rail surface", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    expect(view!.composition.rails?.left?.composition).toMatchObject({
-      kind: "single",
-      pane: {
-        surfaceId: "settings_nav",
-        contributionId: "settings_nav",
-      },
-      paneChrome: "none",
-      backdrop: "full-rail",
-    });
-    expect(view!.composition.regions?.left?.tenancy?.claimedBy).toMatchObject({
-      regionClaim: "exclusive",
-      surfaceId: "settings_nav",
-    });
-    expect(view!.composition.regions?.main?.tenancy?.claimedBy).toMatchObject({
-      regionClaim: "exclusive",
-      surfaceId: "settings",
-    });
-  });
-
-  it("view-level composition carries exit deactivate-view('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const composition = viewCompositionForView(view!);
-    expect(composition.exit).toEqual(deactivateViewExit("settings"));
-  });
-
-  it("left region claimedBy carries exit deactivate-view('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const leftClaim = view!.composition.regions?.left?.tenancy?.claimedBy;
-    expect(leftClaim).toBeTruthy();
-    expect(leftClaim!.exit).toEqual(deactivateViewExit("settings"));
-  });
-
-  it("main region claimedBy carries exit deactivate-view('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const mainClaim = view!.composition.regions?.main?.tenancy?.claimedBy;
-    expect(mainClaim).toBeTruthy();
-    expect(mainClaim!.exit).toEqual(deactivateViewExit("settings"));
-  });
-
-  it("settings_nav SurfaceSeed carries exit deactivate-view('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const seed = view!.composition.surfaces?.find(
-      (s) => s.surfaceId === "settings_nav",
-    );
-    expect(seed).toBeTruthy();
-    expect(seed!.exit).toEqual(deactivateViewExit("settings"));
-  });
-
-  it("settings SurfaceSeed carries exit deactivate-view('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const seed = view!.composition.surfaces?.find(
-      (s) => s.surfaceId === "settings",
-    );
-    expect(seed).toBeTruthy();
-    expect(seed!.exit).toEqual(deactivateViewExit("settings"));
-  });
-});
-
-// ---------------------------------------------------------------------------
 // Coding view: exit on the view composition, each exclusive region claim,
 // each exclusive surface seed, + bug fixes.
 // ---------------------------------------------------------------------------
@@ -289,18 +218,6 @@ describe("coding view exit — resolver integration", () => {
     expect(exit?.kind).toBe("deactivate-view");
     if (exit?.kind === "deactivate-view") {
       expect(exit.viewId).toBe("coding");
-    }
-  });
-
-  it("settings view-level exit resolves to deactivateView('settings')", () => {
-    const view = getWorkbenchView("settings");
-    expect(view).toBeTruthy();
-    const composition = viewCompositionForView(view!);
-    const exit = composition.exit;
-    expect(exit).toBeTruthy();
-    expect(exit?.kind).toBe("deactivate-view");
-    if (exit?.kind === "deactivate-view") {
-      expect(exit.viewId).toBe("settings");
     }
   });
 });

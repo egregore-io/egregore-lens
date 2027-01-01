@@ -6,7 +6,7 @@ const LONG_PRESS = 550;
 /** Restoring an existing menu is not a new hold or click. */
 export const RESTORE_PHONE_MENU = Symbol("restore-phone-menu");
 
-function holdFeedback() {
+export function holdFeedback() {
   (window as Window & { lensHaptic?: { postMessage(value: string): void } })
     .lensHaptic?.postMessage("hold");
 }

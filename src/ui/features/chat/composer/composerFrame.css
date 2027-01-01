@@ -9,6 +9,7 @@
   .lens-composer-auxbar[data-framed="true"] {
     --frame-light: var(--lens-plate-top-light);
     --frame-depth: var(--lens-top-edge, inset 0 2px 6px color-mix(in srgb, var(--lens-sink-ink) 78%, transparent));
+    position: relative;
     width: 100%;
     max-width: 42rem;
     overflow: visible;
@@ -73,7 +74,6 @@
       box-shadow: none;
       outline: 0;
       field-sizing: content;
-      scrollbar-width: thin;
     }
     .lens-composer-command-hint { inset: 6px 0 auto; }
     .lens-composer-send-slot { margin: 0; }
@@ -183,7 +183,7 @@
     .lens-composer-count[data-tone="ask"], .lens-composer-count[data-tone="ask"] > svg { color: var(--lens-warning); }
     .lens-composer-count[aria-expanded="true"] { background: var(--lens-surface-inset); box-shadow: var(--frame-depth); }
   }
-  .lens-composer-strip:not(:has(> * > *)) { display: none; }
+  .lens-composer-strip[data-bare] { display: none; }
   .lens-composer-frame-above:has(.lens-composer-frame-seat > *, > :not(.lens-composer-frame-seat, .lens-composer-auxbar-action-band, :empty), > .lens-composer-auxbar-action-band > :not([data-empty="true"])) + .lens-composer-strip { border-top: 1px solid var(--lens-border-subtle); }
 
   .lens-composer-status {
@@ -220,7 +220,6 @@
     max-height: 206px;
     padding: 2px 8px 8px;
     overflow: hidden auto;
-    scrollbar-width: thin;
 
     h4 { margin: 8px 10px 2px; color: var(--lens-text-faint); font-size: var(--lens-text-xs); font-weight: 400; }
     .lens-composer-auxbar-queue { padding: 0; }
@@ -324,7 +323,7 @@
     .lens-composer-model-chip > :is(.lens-composer-model-mark, .lens-composer-chip-dot, [aria-hidden]:not(.lens-composer-chip-effort, .lens-composer-icon-sm), img) { display: none; }
     .lens-composer-chip-effort { color: var(--lens-text-faint); }
   }
-  .lens-composer-under:not(:has(> * > *)) { display: none; }
+  .lens-composer-under[data-bare] { display: none; }
 
   /* The menus of the framed composer. */
   .lens-composer-pop {
@@ -334,7 +333,6 @@
     border-radius: var(--lens-radius-menu);
     background: var(--lens-plate-top-light), var(--lens-surface-panel);
     box-shadow: var(--lens-top-edge, inset 0 1px var(--lens-border-default)), inset 0 0 0 1px var(--lens-ring, var(--lens-border-subtle)), 0 24px 60px -16px var(--lens-shade);
-    scrollbar-width: thin;
 
     .lens-menu-item { min-height: 38px; gap: 11px; padding: 4px 11px; border-radius: var(--lens-radius-xl); font-size: calc(var(--lens-text-sm) * 1.03); }
     .lens-menu-item > svg { flex: none; width: 16px; height: 16px; color: var(--lens-text-muted); }
@@ -372,8 +370,6 @@
   .lens-composer-limits-anchor { width: 0; height: 30px; }
 
   @container (max-width: 560px) {
-    /* In the plus menu until it has something to say: it records, it asks, or it failed. */
-    .lens-composer-line .lens-composer-voice:not(:has([role="status"])) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .lens-composer-strip { padding-left: 12px; }
     .lens-composer-strip .lens-composer-count > span, .lens-composer-running { display: none; }
     .lens-composer-strip .lens-composer-word { padding: 0 7px; }
@@ -387,6 +383,55 @@
     .lens-composer-drawer-body .lens-composer-queue-row > :is(svg, .lens-composer-queue-text) { order: -2; }
     /* Out of sight until the row is touched, and still in reach of the keyboard. */
     .lens-composer-drawer-body .lens-composer-queue-row:not(:hover, :focus-within, [data-state="failed"]) .lens-icon-button { position: absolute; clip-path: inset(50%); }
+  }
+
+  /* A small chat: one row. What stood under it is in the plus menu; its menus still open from here. */
+  .lens-composer-under[data-small] { position: absolute; inset: 0 0 auto; height: 30px; padding: 0 4px; visibility: hidden; }
+  .lens-composer-frame[data-small] {
+    --lens-composer-bar-height: 34px;
+
+    /* Nothing stands to the left of what waits, so it says itself in words. */
+    > .lens-composer-strip > .lens-composer-strip-left { flex: none; }
+    > .lens-composer-strip > .lens-composer-strip-right { flex: 1; }
+    > .lens-composer-strip .lens-composer-count > span { display: inline; }
+
+    .lens-composer-line { gap: 4px; padding: 4px; }
+    .lens-composer-input { max-height: 120px; }
+    .lens-composer-input::placeholder { white-space: nowrap; }
+    .lens-composer-write { position: relative; }
+    .lens-composer-line-says {
+      position: absolute;
+      inset: 6px 0 auto;
+      display: flex;
+      align-items: center;
+      height: 24px;
+      overflow: hidden;
+      pointer-events: none;
+
+      .lens-composer-status { min-width: 0; font-size: calc(var(--lens-text-sm) * 1.1); }
+      .lens-composer-status > b { overflow: hidden; color: var(--lens-text-muted); font-weight: 400; text-overflow: ellipsis; }
+    }
+    .lens-composer-line-says[hidden] { display: none; }
+    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-input::placeholder,
+    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-command-input .lens-composer-input::placeholder { color: transparent; }
+
+    .lens-composer-send-slot { position: relative; display: grid; place-items: center; width: 40px; height: 36px; }
+    .lens-composer-send { width: 30px; height: 30px; min-width: 0; }
+    .lens-composer-room {
+      position: absolute;
+      inset: 50% auto auto 50%;
+      width: 40px;
+      height: 40px;
+      translate: -50% -50%;
+      fill: none;
+      stroke: var(--lens-border-subtle);
+      stroke-width: 1.6;
+      pointer-events: none;
+
+      > :last-child { stroke: var(--lens-text-muted); stroke-linecap: round; }
+      &[data-level="warn"] > :last-child { stroke: var(--lens-warning); }
+      &[data-level="danger"] > :last-child { stroke: var(--lens-danger); }
+    }
   }
   @container (max-width: 600px) {
     .lens-composer-under { flex-wrap: wrap; }

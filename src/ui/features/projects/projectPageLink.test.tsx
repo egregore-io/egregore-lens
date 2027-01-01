@@ -41,7 +41,7 @@ vi.mock("@/stores/workbench/layout/phoneFilesDrawer", () => ({
 }));
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
-  useNavigationOptional: () => ({ to: navigationToMock }),
+  useNavigationOptional: () => ({ to: navigationToMock }), useNavigationOnPress: () => ({ to: navigationToMock }),
 }));
 
 vi.mock("@/ui/workbench/routing/openChatFile", async (importOriginal) => {

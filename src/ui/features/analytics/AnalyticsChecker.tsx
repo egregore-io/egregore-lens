@@ -1,5 +1,7 @@
 import "./analytics.css";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
+import type { ContextSource } from "../context-explorer/contextSource";
 import { ArrowLeftRight, FileJson2, Layers, RefreshCw, Settings, Timer, Wallet, X } from "lucide-react";
 import type {
   AnalyticsSummaryResult,
@@ -62,7 +64,7 @@ const SPEND_DIMS: SpendDim[] = ["Model", "Agent"];
 
 type Filter = Pick<AnalyticsFocus, "agentId" | "agentName" | "projectId" | "projectName">;
 
-export type ContextSource = "analytics" | "egregore";
+export type { ContextSource };
 
 /** Analytics (Proxy + All) / Egregore Context, shared by both explorer headers. */
 export function ContextSourceSwitch({
@@ -79,8 +81,8 @@ export function ContextSourceSwitch({
       value={source}
       onChange={onChange}
       options={[
-        { id: "analytics", label: "Analytics (Proxy + All)" },
-        { id: "egregore", label: "Egregore Context" },
+        { id: "analytics" as const, label: "Analytics (Proxy + All)" },
+        ...(egregoreChatEnabled ? [{ id: "egregore" as const, label: "Egregore Context" }] : []),
       ]}
     />
   );
@@ -728,7 +730,7 @@ function EmptyPanel({
               Retry
             </Button>
           ) : null}
-          {onSource ? (
+          {onSource && egregoreChatEnabled ? (
             <Button variant="ghost" onClick={() => onSource("egregore")}>
               Egregore Context
             </Button>

@@ -2,7 +2,7 @@
  * The lines a page puts into the left rail while it is open, all in one look.
  * A page hands them over itself, so a press changes the page directly:
  *
- *   <CompanionContent kind="lists"><RailLines label="Jobs">...</RailLines></CompanionContent>
+ *   <WindowList kind="lists" label="Jobs"><RailLines label="Jobs">...</RailLines></WindowList>
  */
 import type { ReactNode } from "react";
 

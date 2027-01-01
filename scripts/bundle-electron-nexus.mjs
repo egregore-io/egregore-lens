@@ -18,6 +18,102 @@ export function gatewayLibsqlPackageFor(platform = process.platform, arch = proc
 
 export const KNOWN_BUNDLED_DIGESTS_REL = path.join("plugins", "known-bundled-digests.json");
 
+export const REQUIRED_PLUGIN_BINARIES = Object.freeze([
+  path.join("bin", "nexus-mcp-hub"),
+  path.join("plugins", "proxy", "bin", "nexus-proxy"),
+  path.join("plugins", "mcp-hub", "bin", "nexus-mcp-hub"),
+  path.join("plugins", "pact-recorder", "bin", "nexus-pact-recorder"),
+]);
+
+const FORBIDDEN_CLAUDE_BINARY_RE = /^claude(?:-code)?(?:\.exe)?$/i;
+
+export async function assertRequiredRuntimeBinaries(
+  destDir,
+  { platform = process.platform } = {},
+) {
+  for (const rel of REQUIRED_PLUGIN_BINARIES) {
+    const platRel = platformBinaryRelPath(rel, platform);
+    const full = path.join(destDir, platRel);
+    const checkAccess = platform === "win32" ? 0 /* F_OK */ : 1 /* X_OK */;
+    let ok = false;
+    try {
+      await fs.access(full, checkAccess);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      throw new Error(
+        `Bundled Nexus runtime is missing required executable ${platRel}`,
+      );
+    }
+  }
+  for (const rel of [path.join("acp", "bin", "claude-agent-acp.mjs"), path.join("acp", "manifest.json")]) {
+    if (!(await pathExists(path.join(destDir, rel)))) {
+      throw new Error(`Bundled Nexus runtime is missing required ACP file ${rel}`);
+    }
+  }
+}
+
+export async function assertBundledPluginsComplete(
+  destDir,
+  { requiredPlugins = [], platform = process.platform } = {},
+) {
+  const checkAccess = platform === "win32" ? 0 /* F_OK */ : 1 /* X_OK */;
+  for (const id of requiredPlugins) {
+    const dir = path.join(destDir, "plugins", id);
+    const manifestPath = path.join(dir, "nexus-plugin.json");
+    let plugin;
+    try {
+      plugin = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    } catch (err) {
+      throw new Error(`Bundled plugin ${id} is missing or has invalid nexus-plugin.json: ${err.message}`);
+    }
+    if (plugin?.id !== id || typeof plugin.binary !== "string" || !plugin.binary.trim()) {
+      throw new Error(`Bundled plugin ${id} has invalid manifest (id/binary)`);
+    }
+    const binPath = path.join(dir, plugin.binary);
+    let ok = false;
+    try {
+      await fs.access(binPath, checkAccess);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      throw new Error(`Bundled plugin ${id} binary is missing or not executable: ${plugin.binary}`);
+    }
+  }
+}
+
+export async function assertNoBundledClaudeBinary(rootDir) {
+  async function walk(dir) {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (FORBIDDEN_CLAUDE_BINARY_RE.test(entry.name) && (entry.isFile() || entry.isSymbolicLink())) {
+        throw new Error(
+          `Forbidden Claude program found inside package: ${path.relative(rootDir, full)}`,
+        );
+      }
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        await walk(full);
+      }
+    }
+  }
+  await walk(rootDir);
+}
+
+export async function assertPackagedCompleteness(
+  destDir,
+  { versionLock = null, requiredPlugins = null, platform = process.platform } = {},
+) {
+  const plugins = requiredPlugins ?? versionLock?.bundledPlugins ?? [];
+  await assertRequiredRuntimeBinaries(destDir, { platform });
+  await assertBundledPluginsComplete(destDir, { requiredPlugins: plugins, platform });
+  await assertNoBundledClaudeBinary(destDir);
+}
+
 export async function assertKnownBundledDigestsBundled(destDir) {
   const filePath = path.join(destDir, KNOWN_BUNDLED_DIGESTS_REL);
   let parsed;
@@ -333,6 +429,14 @@ export async function bundleElectronNexus({
     JSON.stringify(manifest, null, 2) + "\n",
     "utf8",
   );
+
+  await assertNoBundledClaudeBinary(destDir);
+  if (process.platform === "linux") {
+    await assertPackagedCompleteness(destDir, {
+      requiredPlugins: defaults,
+      platform: process.platform,
+    });
+  }
 
   await auditRelocatableNexus({ destDir, hostRoot: root, versionLock });
 

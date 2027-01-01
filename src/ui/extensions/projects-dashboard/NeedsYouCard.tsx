@@ -1,6 +1,7 @@
 // The one card for everything that waits for the person. Each kind of entry
 // says its part here: who asks and since when, the question, why, what it is
 // about, the answers, and the way back to the one who asked.
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { useMemo, useState, type ReactNode } from "react";
 import { PanelRightOpen } from "lucide-react";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
@@ -20,7 +21,7 @@ import { askUserSetOf, useNeedsYouAnswerDoor } from "./needsYouAskUser";
 import { ANSWERED_IN_CHAT, answeredInWords, openAgentChat, openConversationAt, requestLink, resolveSignInSessionTarget, systemRequester, wroteToAsker, type AgentAddress } from "./needsYouRequest";
 import { AboutTicket, ArchiveNeedButtons, OpenNeedTicket, TicketNeedButtons, TicketNeedDiscussion, TicketNeedText, useDecisionAnswer, type NeedBody } from "./ProjectNeedActions";
 import type { AdmittedDecision, DecisionNoteSender } from "./projectDecisions";
-import { NeedRefused, recordNeed, type ProjectsHomeNeed, type useNeedReceipts } from "./ProjectsHomeNeedsModel";
+import { NeedRefused, NeedUnconfirmed, recordNeed, type ProjectsHomeNeed, type useNeedReceipts } from "./ProjectsHomeNeedsModel";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 import { counted, sentenceCase, waited } from "./projectsToday";
 import "./ProjectNeedPresentation.css";
@@ -45,12 +46,12 @@ export type NeedPlace = {
   brief?: NeedCardProps["brief"];
 };
 type RowProps<Kind extends ProjectsHomeNeed["body"]["kind"]> = NeedPlace & { row: ProjectsHomeNeed; body: NeedBody<Kind> };
-type Shared = Pick<NeedCardProps, "label" | "since" | "place" | "tools" | "question" | "result" | "open" | "toggle" | "brief">;
+type Shared = Pick<NeedCardProps, "label" | "since" | "number" | "place" | "tools" | "question" | "result" | "open" | "toggle" | "brief">;
 
 const HOUR = 3_600_000;
 const NO_REASON = "No reason was given.";
 const OWN_WORDS = "Answer or ask in your own words";
-const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (ms: number) => timeOfDay(ms, { hour: "2-digit", minute: "2-digit" });
 
 /** Since when it waits: the hour today, the days after that. */
 export function waitsSince(since: number, now: number) {
@@ -79,7 +80,8 @@ function shared({ row, now, inProject, side, receipt, decisions, label, open, to
     label, open, toggle, brief,
     since: waitsSince(row.since, now), question: row.title,
     // A number is never torn at the end of a line.
-    place: [row.ref?.replace("-", "\u2011"), !inProject && row.project.name].filter(Boolean).join(" · ") || undefined,
+    number: row.ref?.replace("-", "\u2011"),
+    place: !inProject && row.project.name || undefined,
     tools: side && <IconButton variant="ghost" size="icon-sm" aria-label={`Open ${row.title} at the side`} title="Open at the side" onClick={side}>
       <PanelRightOpen aria-hidden="true" />
     </IconButton>,
@@ -87,8 +89,8 @@ function shared({ row, now, inProject, side, receipt, decisions, label, open, to
   };
 }
 
-function resultOf({ label, saving, undo, told, retry, retryLabel, dismiss, changed }: NeedReceipt, decisions?: ProjectOpenDecisions, side?: () => void): NeedResult {
-  if (saving) return { text: "Saving…", saving };
+function resultOf({ row, label, saving, undo, told, retry, retryLabel, dismiss, changed }: NeedReceipt, decisions?: ProjectOpenDecisions, side?: () => void): NeedResult {
+  if (saving) return { text: row.body.kind === "request" ? "Sending…" : "Saving…", saving };
   if (changed) {
     return {
       text: label,
@@ -144,11 +146,22 @@ function useWordsTo(sender: Pick<DecisionNoteSender, "send"> | null, after: stri
       }
       const missed = [...(sent.notSent ?? []).map(({ label, error }) => `Not sent to ${label}: ${error}`), ...(sent.unreachable ?? []).map(({ reason }) => reason)];
       const names = sent.sentTo ?? [];
+      if (sent.pending?.length) {
+        setStatus({ tone: missed.length ? "error" : "info", text: [
+          names.length ? `Sent to ${names.join(", ")}.` : "Kept in the discussion.",
+          `Delivery unconfirmed for ${sent.pending.join(", ")}.`, ...missed,
+        ].join(" ") });
+        return true;
+      }
       setStatus(missed.length || !names.length
         ? { tone: "error", text: ["Kept in the discussion.", ...(missed.length ? missed : ["No agent was told."])].join(" ") }
         : { tone: "done", text: `Sent to ${names.join(", ")}. ${after}` });
       return true;
     } catch (error) {
+      if (error instanceof NeedUnconfirmed) {
+        setStatus({ tone: "info", text: error.message });
+        return false;
+      }
       setStatus({ tone: "error", text: `Not sent: ${error instanceof Error ? error.message : "The agent could not be reached."}` });
       return false;
     }
@@ -296,6 +309,7 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
     });
   };
   /** Own words settle it: the agent gets them, and the entry leaves the list. */
+  const inReply = (said: string) => `In reply to "${item.reason}" (${item.id})\n\n${said}`;
   const settle = async (said: string) => {
     if (!door.send) {
       words.setStatus({ tone: "error", text: `Not sent: ${door.reason}` });
@@ -303,7 +317,7 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
     }
     words.setStatus(null);
     const recorded = await recordNeed(row, `Your answer: ${said}`, async () => {
-      await door.send!(said);
+      await door.send!(inReply(said));
       if (!resolve) {
         queue.refetch();
         return { label: `Sent to ${who}` };
@@ -315,7 +329,9 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
       }
       return { told: { tone: "done", text: "", to: who } };
     });
-    if (!recorded.ok) words.setStatus({ tone: "error", text: `Not sent: ${recorded.message}` });
+    if (!recorded.ok) words.setStatus(recorded.unconfirmed
+      ? { tone: "info", text: recorded.message }
+      : { tone: "error", text: `Not sent: ${recorded.message}` });
     return recorded.ok;
   };
 
@@ -343,7 +359,7 @@ function RequestedCard({ row, body, ...place }: RowProps<"request">) {
       {refused && <Button variant="outline" size="sm" title="Clears it without the check. The agent is still told." onClick={() => void finish(true)}>Mark done anyway</Button>}
     </>}
     ask={system ? null : askFor(who, row.why, place.now - row.since, row.title, words.say)}
-    own={system ? null : { label: `Answer or ask ${who}`, placeholder: OWN_WORDS, send: said => asksBack(said) ? words.say(said) : settle(said) }}
+    own={system ? null : { label: `Answer or ask ${who}`, placeholder: OWN_WORDS, send: said => asksBack(said) ? words.say(inReply(said)) : settle(said) }}
     status={refused ? { tone: "error", text: `Not done yet: ${refused}` } : words.status}>
     {(command || cwd || signIn || set || shown) && <>
       {command && !signIn && <CopyCommand command={command} />}

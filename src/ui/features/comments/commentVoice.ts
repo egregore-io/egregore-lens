@@ -24,3 +24,21 @@ export function registerCommentVoice(component: CommentVoice) {
 export function useCommentVoice() {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
+
+/** Speaks into a field that is still empty. `live` gets what is heard so far, `done` the whole text. */
+export function captureIntoEmpty(field: () => HTMLTextAreaElement | null, live: (text: string) => void, done: (text: string) => void): CaptureDraftSelection {
+  return () => {
+    const own = field();
+    if (!own) return null;
+    const current = () => field() === own && own.isConnected && !own.value && !own.matches(":disabled");
+    return { before: "", after: "", collapsed: true, current,
+      preview: text => { if (current()) live(text); },
+      replace: text => {
+        if (!current()) return false;
+        done(text);
+        live("");
+        return true;
+      },
+    };
+  };
+}

@@ -26,6 +26,7 @@ const PERSIST_FLUSH_MS = 500;
 const MAX_PERSIST_FAILURES = 3;
 
 const ring: RuntimeLogPerfMarkEntry[] = [];
+const browserSampleCounts = new Map<RuntimePerfMarkKind, number>();
 let persistQueue: RuntimeLogPerfMarkEntry[] = [];
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistInFlight = false;
@@ -73,6 +74,14 @@ function emitBrowserMark(kind: RuntimePerfMarkKind, durationMs: number): void {
   if (typeof performance === "undefined") return;
   const markName = `lens:${kind}`;
   try {
+    // User Timing retains entries independently of our ring and only clears by name.
+    let count = browserSampleCounts.get(kind) ?? 0;
+    if (count >= RING_LIMIT) {
+      performance.clearMarks?.(markName);
+      performance.clearMeasures?.(markName);
+      count = 0;
+    }
+    browserSampleCounts.set(kind, count + 1);
     if (typeof performance.mark === "function") {
       performance.mark(markName, { detail: { durationMs } });
     }
@@ -228,6 +237,11 @@ export function getLensPerfMarks(): readonly RuntimeLogPerfMarkEntry[] {
 }
 
 export function resetLensPerfMarksForTest(): void {
+  for (const kind of browserSampleCounts.keys()) {
+    performance.clearMarks?.(`lens:${kind}`);
+    performance.clearMeasures?.(`lens:${kind}`);
+  }
+  browserSampleCounts.clear();
   ring.length = 0;
   persistQueue = [];
   if (persistTimer != null) {

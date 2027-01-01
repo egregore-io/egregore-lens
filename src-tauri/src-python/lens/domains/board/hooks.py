@@ -243,6 +243,7 @@ _RULE_TOPIC_LABELS: dict[str, str] = {
     "assigned": "Assigned",
     "reassigned": "Reassigned",
     "enters_review": "Ready for review",
+    "reviewer_unavailable": "Needs a reviewer",
     "hold": "Review held",
     "pass": "Review passed",
     "done": "Done",
@@ -785,9 +786,11 @@ def process_event(event: dict[str, Any], *, now_ms: int | None = None) -> None:
         if ev_type == "review.started" or (ev_type == "item.status_changed" and after_status == "in_review" and before_status != "in_review"):
             active_rev = board_store.project_active_review_conn(conn, item_id)
             reviewer_id = payload.get("reviewerId")
-            if not reviewer_id:
-                reviewer_id = active_rev.get("reviewerId") if active_rev else None
+            if not reviewer_id and active_rev and active_rev.get("state") == "active" and not active_rev.get("verdict"):
+                reviewer_id = active_rev.get("reviewerId")
             builder_id = str(payload.get("builderId") or after_owner or before_owner or "")
+            if reviewer_id and builder_id and not board_store.is_person(str(reviewer_id)) and board_store.same_actor_conn(conn, project_id, str(reviewer_id), builder_id):
+                reviewer_id = None
             builder_label = _resolve_agent_label_conn(conn, project_id, builder_id) if builder_id else ""
             raw_pin = payload.get("pin") or (active_rev.get("pin") if active_rev else "") or ""
             pin = _short_sha(raw_pin)
@@ -1255,6 +1258,8 @@ def flush_due_intents(
             uconn.close()
 
     for is_uncertain_group, group in groups:
+        if not is_uncertain_group:
+            group = sorted(group, key=lambda row: row[4] != "enters_review")
         recipient_id = str(group[0][3])
         item_id = str(group[0][2])
         keys = [str(r[0]) for r in group]
@@ -1498,6 +1503,17 @@ def flush_due_intents(
                 last_error=str(exc),
                 increment_attempts=True,
             )
+            if not keep_uncertain and "enters_review" in rules and item_id:
+                problem_conn = _connect_ui_cache_db()
+                try:
+                    problem_conn.execute("BEGIN IMMEDIATE")
+                    record_reviewer_problem_conn(
+                        problem_conn, item_id=item_id, reviewer_id=send_recipient,
+                        problem="unreachable", dedupe_key=f"review-unreachable:{send_idem_key}", now_ms=ts_ms,
+                    )
+                    problem_conn.commit()
+                finally:
+                    problem_conn.close()
             continue
 
         try:
@@ -1531,6 +1547,107 @@ def flush_due_intents(
             }
         )
     return delivered
+
+
+def _human_reviewer_label_conn(conn: Any, project_id: str | None, reviewer_id: str | None) -> str:
+    clean = str(reviewer_id or "").strip()
+    if not clean:
+        return "The named reviewer"
+    if board_store.is_person(clean):
+        return "You"
+    label = _resolve_agent_label_conn(conn, project_id or "", clean)
+    if label and label != clean:
+        return label
+    from lens.domains.projects._agent_identity import is_durable_agent_id
+
+    if is_durable_agent_id(clean):
+        return "The named reviewer"
+    return clean
+
+
+def record_reviewer_problem_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    reviewer_id: str | None,
+    problem: str,
+    project_id: str | None = None,
+    item_ref: str | None = None,
+    title: str | None = None,
+    detail: str = "",
+    dedupe_key: str | None = None,
+    now_ms: int | None = None,
+) -> None:
+    """Record on the ticket and notify the project's PM when a ticket's reviewer
+    would be its builder or cannot be reached. Never picks another reviewer silently."""
+    ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    if project_id is None:
+        row = conn.execute("SELECT project_id, title FROM board_items WHERE id = ? LIMIT 1", (item_id,)).fetchone()
+        if row:
+            project_id = str(row[0]).strip() if row[0] else None
+            if not title and row[1]:
+                title = str(row[1]).strip()
+    if not item_ref or not title:
+        item_label = _resolve_item_label_conn(conn, item_id)
+    else:
+        item_label = f"{item_ref} ({title})" if title and title != item_ref else item_ref
+    rev_label = _human_reviewer_label_conn(conn, project_id, reviewer_id)
+    if problem == "same_as_builder":
+        ticket_note = (
+            f"No reviewer asked: {rev_label} is the builder on this ticket, "
+            "so someone else must be named to review it."
+        )
+        pm_body = (
+            f"Needs a reviewer: {item_label} — {rev_label} is the builder on this ticket, "
+            "so nobody was asked automatically."
+        )
+    else:
+        ticket_note = (
+            f"No reviewer asked: {rev_label} cannot be reached, "
+            "so someone else must be named to review it."
+        )
+        pm_body = (
+            f"Needs a reviewer: {item_label} — {rev_label} cannot be reached, "
+            "so nobody was asked automatically."
+        )
+
+    event_id = dedupe_key or f"reviewer-problem:{item_id}:{problem}:{ts_ms}"
+    try:
+        from lens.domains.projects.action_item_updates import insert_update
+
+        insert_update(
+            conn,
+            item_id=item_id,
+            kind="note",
+            body=ticket_note,
+            author="system",
+            source="bus",
+            bus_message_id=event_id[:200],
+            now_s=float(ts_ms) / 1000.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not write reviewer problem update on %s: %s", item_id, exc)
+
+    policy = role_policies.read_policy_conn(conn, project_id)
+    pm_id = policy.get("pm") if policy else None
+    _enqueue_signal(
+        conn,
+        event_id=event_id,
+        item_id=item_id,
+        actor="",
+        recipient_id=pm_id,
+        rule="reviewer_unavailable",
+        priority="normal",
+        body=pm_body,
+        policy=policy,
+        now_ms=ts_ms,
+        missing_label="pm",
+        extra={
+            "topic": f"Needs a reviewer: {item_label}",
+            "problem": problem,
+            **({"detail": detail[:240]} if detail else {}),
+        },
+    )
 
 
 def _is_verified_idle(facts: dict[str, Any] | None) -> bool:

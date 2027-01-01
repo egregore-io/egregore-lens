@@ -172,7 +172,7 @@ export function laneState(member: NexusMember | null, _turnActive: boolean = fal
 const PHONE_AGENT_STATE_LABELS: Record<LaneState["id"], string> = {
   working: "Working",
   working_background: "Working in background",
-  idle: "Idle",
+  idle: "Quiet",
   waiting: "Waiting on you",
   held: "Paused",
   offline: "Offline",
@@ -726,13 +726,24 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       hasLocalRuntimeWatch(ui.ctx, liveAuthority.gatewayUrl, liveAuthority.agentId)
     ) return;
     let cancelled = false;
-    void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
-      agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
-    }, { read: true }).then(result => {
-      if (cancelled) return;
-      const rows = result.runtimes.filter(row => row.agentId === liveAuthority.agentId && row.runtimeId === liveAuthority.sessionId);
-      setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
-    }).catch(() => { if (!cancelled) setRestRead(undefined); });
+    void (async () => {
+      const location = typeof ui.waitForLocalAgentSource === "function"
+        ? await ui.waitForLocalAgentSource(liveAuthority.gatewayUrl, liveAuthority.agentId)
+        : typeof ui.localAgentSourceState === "function"
+          ? ui.localAgentSourceState(liveAuthority.gatewayUrl, liveAuthority.agentId)
+          : "remote";
+      if (cancelled || location !== "remote") return;
+      try {
+        const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
+          agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
+        }, { read: true });
+        if (cancelled) return;
+        const rows = result.runtimes.filter(row => row.agentId === liveAuthority.agentId && row.runtimeId === liveAuthority.sessionId);
+        setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
+      } catch {
+        if (!cancelled) setRestRead(undefined);
+      }
+    })();
     return () => { cancelled = true; };
   }, [liveAuthority, hasWatch, isRemoteLane, sessionUnretained, ui]);
   const cachedHeaderRuntime =
@@ -1345,7 +1356,10 @@ export function makeFramedConversation(
     // Opened from a card: the way back to where that was.
     const place = useChatPlace(mode === "thread" || params.me ? null : target, typeof params.agentId === "string" ? params.agentId : null);
     const framedDecl = useMemo(
-      () => withWayBack(withSilencedBannerItem(ownDecl, silencedItem), place),
+      () => {
+        const decl = withWayBack(withSilencedBannerItem(ownDecl, silencedItem), place);
+        return decl && { ...decl, phoneEdge: true };
+      },
       [ownDecl, place, silencedItem],
     );
     useSurfaceHeader(framedDecl);

@@ -7,6 +7,7 @@
     "name": "Slides",
     "version": "0.1.0",
     "contributes": {
+      "surfaces": [{ "id": "outline", "label": "Outline", "slot": "main", "chrome": "main", "headerInset": "offset" }],
       "fileEditors": [
         {
           "id": "slides",
@@ -14,6 +15,13 @@
           "extensions": [".pptx", ".ppt"],
           "binaryCapable": true,
           "maxEditBytes": 52428800
+        },
+        {
+          "id": "outline",
+          "title": "Outline",
+          "extensions": [".odp"],
+          "binaryCapable": false,
+          "surface": "outline"
         }
       ]
     },

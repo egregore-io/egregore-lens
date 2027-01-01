@@ -179,6 +179,30 @@ afterEach(() => {
 });
 
 describe("Lens remote session unlock for Owner peer links", () => {
+  it("leads from any name to the one session of the person's own agents, and to the DM of people and of agents of others", async () => {
+    const person: NexusMember = { ...LOCAL_MEMBER, agentId: "a_person", name: "principal", sessionId: "s_person", kind: "human", agent: "human" };
+    const h = makeHarness({ members: [LOCAL_MEMBER, OWNER_REMOTE_MEMBER, TALK_REMOTE_APPROVER, person] });
+    try {
+      await h.ui.store.refresh();
+      await waitFor(() => expect(h.ui.isOwnerRemoteNode("laptop")).toBe(true));
+      const opened = (open: () => void) => {
+        h.openSurface.mockClear();
+        open();
+        expect(h.openSurface).toHaveBeenCalledTimes(1);
+        const { mode, target } = h.openSurface.mock.calls[0]![1] as { mode: string; target: string };
+        return [mode, target];
+      };
+      for (const [name, mode] of [[LOCAL_MEMBER.name, "session"], ["checker@laptop", "session"], ["approver@outpost", "dm"], ["principal", "dm"]] as const) {
+        expect(opened(() => h.ui.openAgentSession(name))).toEqual([mode, name]);
+        expect(opened(() => h.ui.openSenderInRail(name, "reader"))).toEqual([mode, name]);
+      }
+      // Nobody of that name is here: what it wrote stands in its DM.
+      expect(opened(() => h.ui.openSenderInRail("somebody"))).toEqual(["dm", "somebody"]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
   it("opens Owner-linked remote agents in session mode (with node, Brief on request) and keeps Talk-linked agents in dm mode (no brief)", async () => {
     const h = makeHarness();
     try {
@@ -301,8 +325,8 @@ describe("Lens remote session unlock for Owner peer links", () => {
       fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
       const ownerRow = await screen.findByRole("button", { name: /checker@laptop/i });
       fireEvent.contextMenu(ownerRow, { clientX: 40, clientY: 80 });
-      expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
-      const openSessionRail = screen.getByRole("menuitem", { name: "Open agent session in rail" });
+      expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+      const openSessionRail = screen.getByRole("menuitem", { name: "Open in rail" });
       expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
       fireEvent.click(openSessionRail);
       expect(openSideChat).toHaveBeenCalledWith(
@@ -319,8 +343,8 @@ describe("Lens remote session unlock for Owner peer links", () => {
       fireEvent.click(screen.getByRole("button", { name: "Remote · outpost" }));
       const talkRow = await screen.findByRole("button", { name: /approver@outpost/i });
       fireEvent.contextMenu(talkRow, { clientX: 40, clientY: 120 });
-      expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
-      expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
+      expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
       cleanup();
 
       // 2. AgentsGrid: each card opens the exact profile, remote node included.
@@ -392,7 +416,7 @@ describe("Lens remote session unlock for Owner peer links", () => {
       );
       cleanup();
 
-      // 5. AgentContextMenuContent explicit openMode override keeps remote gating for local actions
+      // 5. AgentContextMenuContent keeps remote gating for local actions
       render(
         <ContextMenu>
           <ContextMenuTrigger asChild>
@@ -400,7 +424,6 @@ describe("Lens remote session unlock for Owner peer links", () => {
           </ContextMenuTrigger>
           <AgentContextMenuContent
             remote
-            openMode="session"
             onOpenInMain={vi.fn()}
             onOpenInRail={vi.fn()}
             onRename={vi.fn()}
@@ -411,8 +434,8 @@ describe("Lens remote session unlock for Owner peer links", () => {
         clientX: 20,
         clientY: 20,
       });
-      expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
-      expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
+      expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Open in rail" })).toBeTruthy();
       expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
       cleanup();
 

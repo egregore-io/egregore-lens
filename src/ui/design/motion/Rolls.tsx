@@ -1,7 +1,7 @@
 import { Component, createRef } from "react";
 import { canMove, GOES } from "./movement";
 
-const ROLLS = 220;
+const ROLLS = 260;
 const STRETCHES = 240;
 
 /** A number that rolls like a counter when it changes: up when it grows, down when it falls. */

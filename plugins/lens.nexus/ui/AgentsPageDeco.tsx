@@ -6,10 +6,16 @@
  * invokes separated commands from `agentsPageCommands`.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
+import { CompactElapsed } from "./components/CompactingStrip";
 import { Rings } from "@/ui/design/motion/Rings";
+import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { BarFill } from "@/ui/design/motion/Rolls";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { PhoneAgents } from "./PhoneAgents";
 import { PageMotion } from "@/ui/design/motion/PageMotion";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import {
@@ -64,9 +70,9 @@ import {
   useCurrentStepFact,
 } from "./agentSessionSelectors";
 import { remoteMachineUnreachableLabel } from "./model";
+import { useOpenAgentChat } from "./agentChatBeside";
 import { openMachineInSettingsCommand } from "./nexusSettingsCommands";
 import {
-  openAgentChatFromAgentsPage,
   openAgentMemoryFromAgentsPage,
   openAgentProfileFromAgentsPage,
   openHarnessFromAgentsPage,
@@ -102,7 +108,7 @@ import {
 } from "./memorySettingsApi";
 import type { NexusUi } from "./runtime";
 import { useAgentsPage } from "./useAgentsPage";
-import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import { WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 import { RailLine, RailLines } from "@/plugin/railLines";
 import { useAgentsParts, type AgentsPart } from "./agentsParts";
 import "./agentsPageDeco.css";
@@ -133,7 +139,7 @@ function harnessOrbitSpec(harness: string, index: number) {
 
 function formatClock(epochMs: number): string {
   const d = new Date(epochMs);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return timeOfDay(d);
 }
 
 let readFor = "";
@@ -1606,6 +1612,7 @@ function AgentDetailSheet({
   onSignIn: () => void;
   onClose: () => void;
 }) {
+  const openChat = useOpenAgentChat(ui);
   const sheet = useSideSheet();
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
@@ -1862,7 +1869,7 @@ function AgentDetailSheet({
         <button
           type="button"
           className={`nx-ag-btn${activeRequest || row.signInRequired ? "" : " is-key"}`}
-          onClick={() => openAgentChatFromAgentsPage(ui, row.key)}
+          onClick={() => openChat(row.key)}
         >
           Open chat
         </button>
@@ -1952,7 +1959,7 @@ function AgentDetailSheet({
               <button
                 type="button"
                 className="nx-ag-btn is-key"
-                onClick={() => openAgentChatFromAgentsPage(ui, row.key)}
+                onClick={() => openChat(row.key)}
               >
                 Answer in the chat
               </button>
@@ -2064,7 +2071,11 @@ function AgentDetailSheet({
   );
 }
 
+/** The headings of the list and the agents under them. */
+const linesIn = (list: HTMLElement) => list.querySelectorAll<HTMLElement>(":scope > :not(div), :scope > div > *");
+
 export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
+  const openChat = useOpenAgentChat(ui);
   const pageRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
@@ -2082,6 +2093,10 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
   }, []);
 
   const vm = useAgentsPage(ui, { narrow });
+  const phone = usePhoneLayout();
+  const { setViewMode } = vm;
+  // The phone has the list only, and its search and filters belong to that.
+  useEffect(() => { if (phone) setViewMode("list"); }, [phone, setViewMode]);
   const [only, setOnly] = useState<AgentsPart | null>(null);
   const {
     offline,
@@ -2103,6 +2118,10 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
   } = vm;
 
   const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
+
+  usePhonePreview(phone && !!activeAgentKey, () => vm.setActiveAgentKey(null));
+  usePhonePreview(phone && !!activeHarnessSheet, () => vm.setActiveHarnessSheet(null));
+  usePhonePreview(phone && ramSheetOpen, () => vm.setRamSheetOpen(false));
 
   // Escape closes open sheet or expanded project cluster, respecting defaultPrevented
   useEffect(() => {
@@ -2172,11 +2191,12 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
     if (first) vm.setActiveAgentKey(first.key);
   };
 
+  const listRef = useRef<HTMLDivElement>(null);
   const renderRowWork = (row: AgentRosterRowFact) => {
     if (row.compacting) {
       return (
         <span className="nx-ag-rw-work">
-          Compacting
+          <CompactElapsed since={row.compactingSince} />
           {row.waitingCount > 0
             ? `, ${row.waitingCount} ${row.waitingCount === 1 ? "message waits" : "messages wait"}`
             : ""}
@@ -2250,6 +2270,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         key={row.key}
         type="button"
         className="nx-ag-rw"
+        data-agent={row.key}
         data-state={row.stateGroup}
         data-sign-in={!offline && row.signInRequired ? "true" : undefined}
         onClick={() => vm.setActiveAgentKey(row.key)}
@@ -2282,7 +2303,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
       <ContextMenu key={row.key}>
         <ContextMenuTrigger asChild>{rowButton}</ContextMenuTrigger>
         <ContextMenuContent>
-          <ContextMenuItem onSelect={() => openAgentChatFromAgentsPage(ui, row.key)}>
+          <ContextMenuItem onSelect={() => openChat(row.key)}>
             Open chat
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => openMachineInSettingsCommand(ui, node)}>
@@ -2482,7 +2503,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         })}
       </div>
 
-      <div className="nx-ag-tb" data-testid="nexus-agents-list">
+      <div ref={listRef} className="nx-ag-tb" data-testid="nexus-agents-list">
         {part ? (
           part.rows.length ? <>
             <h3>{part.label}<span>{part.rows.length}</span></h3>
@@ -2523,6 +2544,12 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
           <p className="nx-ag-none">No agent runs on this program yet.</p>
         )}
       </div>
+      <StackMotion within={listRef} wave="groups" comes="fades" pieces={linesIn} nameOf={(line) => line.dataset.agent}
+        list={[part?.id, query, selectedHarness, selectedMachine].join("\n")}
+        stamp={(part ? [{ group: part.id, rows: part.rows }]
+          : summary.searchResults ? [{ group: "found", rows: summary.searchResults }]
+            : summary.listGroups.map(({ group, visibleRows }) => ({ group, rows: visibleRows })))
+          .map(({ group, rows: shownRows }) => [group, ...shownRows.map(({ key }) => key)].join(" ")).join("\n")} />
     </>,
   };
   const shown = (row: AgentRosterRowFact) => ({
@@ -2541,23 +2568,95 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
       project: cluster && { name: cluster.label, count: cluster.count, back: () => vm.setExpandedProject(null) },
     };
   });
+  const sheets = <>
+      {activeAgentRow ? (
+        <WindowSide id="agent" label="Agent" asked={vm.sideAsks}>
+          <AgentDetailSheet
+            ui={ui}
+            pageRef={pageRef}
+            row={activeAgentRow}
+            ramSettings={ramSettings}
+            offline={offline}
+            canSignIn={Boolean(signInHost && !activeAgentRow.remote && activeAgentRow.agentId)}
+            onSignIn={() =>
+              setSignInTarget({
+                harness: activeAgentRow.harness,
+                agentId: activeAgentRow.agentId ?? undefined,
+              })
+            }
+            onClose={() => vm.setActiveAgentKey(null)}
+          />
+        </WindowSide>
+      ) : null}
+
+      {activeHarnessSummary ? (
+        <WindowSide id="harness" label="Harness" asked={vm.sideAsks}>
+          <HarnessPullOverSheet
+            ui={ui}
+            harnessItem={activeHarnessSummary}
+            harnessRows={activeHarnessRows}
+            ramSettings={ramSettings}
+            ramObservedAt={ramObservedAt}
+            pageOpenedAt={pageOpenedAt}
+            offline={offline}
+            onClose={() => vm.setActiveHarnessSheet(null)}
+            onShowInList={() => vm.showInListForHarness(activeHarnessSummary.harness)}
+            onOpenRamOverview={() => vm.setRamSheetOpen(true)}
+            onSelectAgent={(key) => vm.setActiveAgentKey(key)}
+          />
+        </WindowSide>
+      ) : null}
+
+      {ramSheetOpen ? (
+        <WindowSide id="ram" label="RAM" asked={vm.sideAsks}>
+          <RamOverviewSheet
+            ui={ui}
+            ramOverview={summary.ramOverview}
+            ramSettings={ramSettings}
+            ramObservedAt={ramObservedAt}
+            pageOpenedAt={pageOpenedAt}
+            offline={offline}
+            onClose={() => vm.setRamSheetOpen(false)}
+            onOpenHarness={(harness) => {
+              vm.setRamSheetOpen(false);
+              vm.setActiveHarnessSheet(harness);
+            }}
+          />
+        </WindowSide>
+      ) : null}
+
+      {signInTarget && signInHost ? (
+        <AccountSignInDialog
+          host={signInHost}
+          target={signInTarget}
+          onClose={() => setSignInTarget(null)}
+        />
+      ) : null}
+  </>;
+  if (phone) return (
+    <div ref={pageRef} className="nx-ag-page">
+      <PhoneAgents vm={vm} line={pageParts.Subtitle} nobody={pageParts.Nobody} says={(row) => shown(row).says} start={offline ? undefined : () => openNewAgentFromAgentsPage(ui)}
+        before={offline && <GatewayOfflineMark phone={vm.phoneGatewayOff} onRetry={() => refreshAgentsPage(ui)} />} />
+      {sheets}
+    </div>
+  );
   return (
     <div
       ref={pageRef}
       className="nx-ag-page"
       data-testid="nexus-agents"
     >
-      <CompanionContent kind="lists">
+      <WindowList kind="lists" label="Agents">
         <RailLines label="Agents">
           <RailLine label="All" count={rows.length} current={!part} onOpen={() => choosePart(null)} />
           {parts.map((entry) => (entry.rows.length || entry.id !== "waiting" ? (
             <RailLine key={entry.id} label={entry.label} count={entry.rows.length} current={part?.id === entry.id} onOpen={() => choosePart(entry.id)} />
           ) : null))}
         </RailLines>
-      </CompanionContent>
+      </WindowList>
       {offline ? (
         <div className="nx-ag-offline-bar">
-          <GatewayOfflineMark onRetry={() => refreshAgentsPage(ui)} />
+          <GatewayOfflineMark phone={vm.phoneGatewayOff} onRetry={() => refreshAgentsPage(ui)} />
         </div>
       ) : null}
 
@@ -2589,63 +2688,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
         ) : pageParts.List)}
       </AgentsPlace>
 
-      {activeAgentRow ? (
-        <AgentDetailSheet
-          ui={ui}
-          pageRef={pageRef}
-          row={activeAgentRow}
-          ramSettings={ramSettings}
-          offline={offline}
-          canSignIn={Boolean(signInHost && !activeAgentRow.remote && activeAgentRow.agentId)}
-          onSignIn={() =>
-            setSignInTarget({
-              harness: activeAgentRow.harness,
-              agentId: activeAgentRow.agentId ?? undefined,
-            })
-          }
-          onClose={() => vm.setActiveAgentKey(null)}
-        />
-      ) : null}
-
-      {activeHarnessSummary ? (
-        <HarnessPullOverSheet
-          ui={ui}
-          harnessItem={activeHarnessSummary}
-          harnessRows={activeHarnessRows}
-          ramSettings={ramSettings}
-          ramObservedAt={ramObservedAt}
-          pageOpenedAt={pageOpenedAt}
-          offline={offline}
-          onClose={() => vm.setActiveHarnessSheet(null)}
-          onShowInList={() => vm.showInListForHarness(activeHarnessSummary.harness)}
-          onOpenRamOverview={() => vm.setRamSheetOpen(true)}
-          onSelectAgent={(key) => vm.setActiveAgentKey(key)}
-        />
-      ) : null}
-
-      {ramSheetOpen ? (
-        <RamOverviewSheet
-          ui={ui}
-          ramOverview={summary.ramOverview}
-          ramSettings={ramSettings}
-          ramObservedAt={ramObservedAt}
-          pageOpenedAt={pageOpenedAt}
-          offline={offline}
-          onClose={() => vm.setRamSheetOpen(false)}
-          onOpenHarness={(harness) => {
-            vm.setRamSheetOpen(false);
-            vm.setActiveHarnessSheet(harness);
-          }}
-        />
-      ) : null}
-
-      {signInTarget && signInHost ? (
-        <AccountSignInDialog
-          host={signInHost}
-          target={signInTarget}
-          onClose={() => setSignInTarget(null)}
-        />
-      ) : null}
+      {sheets}
     </div>
   );
 }

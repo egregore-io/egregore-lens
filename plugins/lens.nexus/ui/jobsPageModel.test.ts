@@ -121,7 +121,7 @@ describe("selectJobsPageModel", () => {
       }),
       makeRow({
         id: "cond-sched",
-        name: "Build queue check",
+        name: "Job queue check",
         kind: "script",
         schedule: "Every 15 minutes",
         condition: "a build waited longer than 30 minutes",

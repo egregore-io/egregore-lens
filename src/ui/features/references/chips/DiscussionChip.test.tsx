@@ -19,7 +19,7 @@ vi.mock("./discussionReference", () => ({
 }));
 vi.mock("../openDiscussionReference", () => ({ openDiscussionReference: open }));
 vi.mock("@/stores/workbench/layout", async original => ({
-  ...await original<object>(), useLayoutPortOptional: () => layout,
+  ...await original<object>(), useLayoutPortOptional: () => layout, useLayoutOnPress: () => layout,
 }));
 
 const task = {

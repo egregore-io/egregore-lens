@@ -576,7 +576,6 @@ code .lens-refchip .lens-refchip-avatar {
   font-size: var(--lens-text-xs);
   line-height: 1.4;
   text-align: left;
-  animation: lens-peek-in 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .lens-hovercard-content.lens-peek > .lens-peek-row,
@@ -683,19 +682,6 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-peek-shell-body:empty,
 .lens-peek-shell-composer:empty {
   display: none;
-}
-
-@keyframes lens-peek-in {
-  from {
-    opacity: 0;
-    transform: translateY(2px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lens-hovercard-content.lens-peek {
-    animation: none;
-  }
 }
 
 .lens-peek-row {
@@ -1622,7 +1608,6 @@ code .lens-refchip .lens-refchip-avatar {
   padding: 10px 8px 8px;
   overflow: auto;
   border-top: 1px solid var(--lens-border-subtle);
-  scrollbar-width: thin;
   scrollbar-color: var(--lens-border-strong) transparent;
 }
 
@@ -2689,22 +2674,33 @@ html[data-lens-phone] {
     box-shadow: none; animation: none; font-size: 0.9375rem;
   }
   & .lens-phone-sheet:has(.lens-peek-shell) .lens-phone-sheet-head {
-    position: absolute; top: 28px; right: 16px; z-index: 1;
+    position: absolute; top: 17px; right: 20px; z-index: 1;
   }
   & .lens-phone-sheet:has(.lens-peek-shell) .lens-phone-sheet-head h2 {
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px;
   }
-  & .lens-phone-sheet .lens-peek-shell-head {
-    min-height: 48px; padding-right: 44px;
+  /* A peek on the phone is a sheet like the others: its mark, its name, a quiet line, no picture behind them. */
+  & .lens-phone-sheet .lens-peek-shell { background: none; font: var(--phone-read)/var(--phone-read-line) var(--lens-font-ui); }
+  & .lens-phone-sheet .lens-peek-shell-head { min-height: 52px; padding-inline-end: 44px; }
+  & .lens-phone-sheet :is(.lens-peek-wave, .lens-peek-scene) { display: none; }
+  & .lens-phone-sheet .lens-peek-shell-head > :is(.lens-peek-row, .lens-peek-v2-header) { gap: 12px; padding: 0 0 6px; background: none; }
+  & .lens-phone-sheet .lens-peek-v2-bar { margin: 0; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+  & .lens-phone-sheet .lens-peek-shell-head :is(.lens-peek-who, .lens-peek-title) {
+    font-size: 1.1875rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.2;
   }
-  /* Keep the artwork full bleed. Only the first line needs to clear the sheet's X. */
-  & .lens-phone-sheet .lens-peek-shell-head:has(.lens-peek-v2-header, .lens-peek-wave) {
-    padding-right: 0;
+  & .lens-phone-sheet .lens-peek-shell-head :is(.lens-agent-peek-subline, .lens-peek-meta, .lens-peek-snip, .lens-peek-scope, small) {
+    color: var(--lens-text-muted); font-family: var(--lens-font-ui); font-size: var(--phone-small);
   }
-  & .lens-phone-sheet .lens-peek-v2-bar { padding-right: 44px; }
-  & .lens-phone-sheet .lens-peek-shell-head > .lens-peek-row:has(.lens-peek-wave) { padding-right: 48px; }
+  & .lens-phone-sheet .lens-peek-shell-head .lens-peek-lead[data-lead="avatar"] :is(svg, img) { width: 36px; height: 36px; border: 0; border-radius: 20%; }
+  & .lens-phone-sheet .lens-peek-shell-body .lens-peek-note { margin: 0; padding-block: 2px 8px; font-size: inherit; }
+  & .lens-phone-peek-ticket {
+    align-items: center;
+    & .lens-board-status-ring { width: 20px; height: 20px; }
+    & .lens-peek-title { padding: 0; }
+    & .lens-ticket-copy-ref { position: relative; margin: 0; padding: 0; }
+    & .lens-ticket-copy-ref::after { content: ""; position: absolute; inset: -14px -8px; }
+  }
   & .lens-phone-sheet .lens-peek-l1 { flex-wrap: wrap; gap: 4px 6px; }
-  & .lens-phone-sheet .lens-peek-who { font-size: var(--lens-text-base); }
   & .lens-phone-sheet :is(.lens-peek-option, .lens-question-options button, .lens-peek-discuss, .lens-question-reply button, .lens-peek-discussion form button) {
     min-height: 44px; min-width: 44px;
   }
@@ -2718,21 +2714,20 @@ html[data-lens-phone] {
     min-height: 44px; min-width: 44px; font-size: 0.875rem;
   }
   & .lens-phone-sheet .lens-peek-btn-primary { flex: 1 0 100%; }
-  & .lens-phone-sheet .lens-peek-shell :is(.lens-phone-sheet-primary, .lens-peek-btn-primary) {
-    border-radius: var(--lens-radius-lg);
-    background: color-mix(in srgb, var(--lens-text-primary) 12%, var(--lens-bg-secondary));
-    border: 1px solid var(--lens-border-strong);
-    color: var(--lens-text-primary);
+  & .lens-phone-sheet .lens-peek-btn-primary {
+    justify-content: center; min-height: 50px; border: 0; border-radius: var(--lens-radius-full);
+    background: var(--phone-key-face); color: var(--phone-key-ink); font-size: 1rem; font-weight: 560;
   }
   & .lens-phone-sheet .lens-agent-peek-list {
-    max-height: max(48px, calc(var(--peek-max-height) - 178px));
+    max-height: max(48px, calc(var(--peek-max-height) - 230px));
+    padding: 2px 0 8px; border: 0;
   }
   & .lens-phone-sheet[data-tall] :is(.lens-hovercard-content.lens-peek, .lens-peek-shell, .lens-peek-shell-body, .lens-hovercard-content.lens-peek > div) {
     flex-grow: 1;
   }
   & .lens-phone-sheet .lens-agent-peek-comp {
-    margin: 8px 0 0; padding: 4px 4px 4px 16px;
-    border-color: var(--lens-border-strong); background: var(--lens-bg-primary);
+    margin: 8px 0 0; padding: 3px 3px 3px 17px;
+    border-color: var(--lens-border-subtle); background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
   }
   & .lens-phone-sheet .lens-agent-peek-send { width: 44px; height: 44px; }
 }

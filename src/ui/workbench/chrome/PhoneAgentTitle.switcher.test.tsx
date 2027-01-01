@@ -63,7 +63,7 @@ function swipe(target: HTMLElement, travel: number, { ms = 200 } = {}) {
 describe("phone header switcher", () => {
   it("a header tap opens the switcher, with the cue on the name button", () => {
     render(<Title />);
-    expect(header().querySelector(".lens-phone-switch-cue")).toBeTruthy();
+    expect(header().querySelector("svg")).toBeTruthy();
     expect(header().getAttribute("aria-haspopup")).toBe("dialog");
     fireEvent.click(header());
     expect(switcherOpen()).toBeTruthy();

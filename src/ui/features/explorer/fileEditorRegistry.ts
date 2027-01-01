@@ -66,6 +66,19 @@ export type SeatedFileEditorRegistration = Readonly<{
   Component: SeatedFileEditorComponent;
 }>;
 
+/** An editor in a surface of its own. The file is only shown; this one is opened by a button beside it. */
+export type FileOpener = Readonly<{
+  id: string;
+  pluginId: string;
+  title: string;
+  extensions: readonly string[];
+  /** The largest file it takes, in bytes, if it says one. */
+  largest?: number;
+  /** Opens the surface and hands it the file, which is read when the surface takes it. */
+  open(name: string, read: () => Promise<File>): boolean;
+}>;
+
+const openers = new Map<string, FileOpener>();
 const registrationsById = new Map<string, SeatedFileEditorRegistration>();
 const extensionIndex = new Map<string, string>();
 const listeners = new Set<() => void>();
@@ -141,6 +154,21 @@ export function registerFileEditor(
   };
 }
 
+export function registerFileOpener(opener: FileOpener): () => void {
+  openers.set(opener.id, opener);
+  notify();
+  return () => {
+    if (openers.get(opener.id) !== opener) return;
+    openers.delete(opener.id);
+    notify();
+  };
+}
+
+export function getFileOpenersForPath(path: string): readonly FileOpener[] {
+  const extension = fileExtensionForPath(path);
+  return extension ? [...openers.values()].filter((opener) => opener.extensions.includes(extension)) : [];
+}
+
 export function unregisterFileEditor(id: string): boolean {
   if (!registrationsById.delete(id)) return false;
   rebuildExtensionIndex();
@@ -188,5 +216,6 @@ export function useFileEditorForPath(
 export function resetFileEditorsForTest(): void {
   registrationsById.clear();
   extensionIndex.clear();
+  openers.clear();
   notify();
 }

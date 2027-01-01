@@ -1,0 +1,7740 @@
+{
+ "pages": [
+  {
+   "id": "life",
+   "documentation": "nexus",
+   "name": "Messages",
+   "title": "Messages and hooks",
+   "lead": "A message to an agent passes six places between Send and the finished work. At each of them your own program can listen, change something or say no. Such a place is called a hook.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "message"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Two rules carry the whole thing. ",
+        {
+         "strong": "Write first, then wake:"
+        },
+        " the line in the inbox exists before the bell rings, so after a crash the daemon finds it and rings again. ",
+        {
+         "strong": "Believe only the program itself:"
+        },
+        " a message has arrived when it stands in the program's record or in its request to the model, not when it was typed."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "cycle",
+     "title": "Life of a message",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus writes a message down before it does anything else, so that a crash cannot lose it. Then it hands it to the agent program and waits until the message turns up in the program's own record. Only that counts as arrived."
+      },
+      {
+       "kind": "film",
+       "id": "life"
+      },
+      {
+       "kind": "caption",
+       "words": "Put a hook or a crash on the line and send a message. The agent is played: it understands delete, deploy and test."
+      }
+     ]
+    },
+    {
+     "id": "states",
+     "title": "What the sender sees",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "State",
+        "Meaning",
+        "What to do"
+       ],
+       "rows": [
+        [
+         "Accepted",
+         "Nexus has it. The agent may still be busy or switched off",
+         "Nothing"
+        ],
+        [
+         "Delivered",
+         "The agent has it in front of it",
+         "Wait for its answer, if you need one"
+        ],
+        [
+         "Not delivered",
+         "It never arrived, for certain",
+         "Send it again"
+        ],
+        [
+         "Outcome unknown",
+         "It was being handed over when something broke. Nexus does not repeat it, because the job could then be done twice",
+         "Look first. If a program repeats it, then with the same key"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "An agent that is busy is not interrupted. Its messages wait and come as one bundle when the turn is over."
+      }
+     ]
+    },
+    {
+     "id": "together",
+     "title": "Several messages at once",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Each agent has one loop in the daemon. It sleeps, wakes when the bell rings, takes everything that has been waiting and hands it over as one turn. So ten messages during lunch cost one turn, not ten, and an agent never gets two turns at the same time."
+      },
+      {
+       "kind": "text",
+       "words": "A message to a thread becomes one line for each member. Each of them is delivered, repeated or put aside on its own."
+      }
+     ]
+    },
+    {
+     "id": "hooks",
+     "title": "Hooks",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "There are three levels. Which one you need depends on what you want to get in front of."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Level",
+        "It sees",
+        "It can",
+        "It cannot"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "strong": "Message"
+          }
+         ],
+         "What people and agents write to each other, once per message",
+         "Refuse, change the text, choose the moment",
+         "See what the agent does with it"
+        ],
+        [
+         [
+          {
+           "strong": "Agent program"
+          }
+         ],
+         "What the agent does: starts, asks, runs, ends",
+         "Allow or refuse a command",
+         "Look the same everywhere. Each program has its own, and Nexus translates them"
+        ],
+        [
+         [
+          {
+           "strong": "Proxy"
+          }
+         ],
+         "What goes to the model and comes back, for every single request",
+         "Refuse, change account and address, hold or replace the answer",
+         "Know that a command is about to run on your computer"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "One message can lead to many requests: each time the agent has run a command, the model is asked again with the result. A hook at the proxy is called each time, a hook on messages only once."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "To do this",
+        "use"
+       ],
+       "rows": [
+        [
+         "Know for certain that a message was accepted",
+         [
+          {
+           "code": "message.accepted"
+          }
+         ]
+        ],
+        [
+         "Refuse or change what is sent",
+         [
+          {
+           "code": "message.before_send"
+          }
+         ]
+        ],
+        [
+         "Be asked before a command runs",
+         [
+          {
+           "code": "PermissionRequest"
+          },
+          ", passed on to you"
+         ]
+        ],
+        [
+         "Use another account",
+         [
+          {
+           "code": "proxy.request"
+          }
+         ]
+        ],
+        [
+         "Keep something out of an answer",
+         [
+          {
+           "code": "proxy.response"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "write",
+     "title": "Write a hook",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A hook is a program that gets JSON and gives JSON back. This one puts a word in front of every message."
+      },
+      {
+       "kind": "code",
+       "language": "Python",
+       "text": "#!/usr/bin/env python3\nimport json, sys\ncall = json.load(sys.stdin)\njson.dump({\"message\": {\"body\": \"[checked] \" + call[\"message\"][\"body\"]}}, sys.stdout)"
+      },
+      {
+       "kind": "text",
+       "words": "A small file beside it says when it is called:"
+      },
+      {
+       "kind": "code",
+       "language": "TOML",
+       "text": "# ~/.nexus/gateway/hooks.d/010-checked.toml\nversion = 1\nid = \"checked\"\nevent = \"before_send\"\non_failure = \"continue\"      # or \"reject\"\n\n[handler]\nkind = \"local\"\nentry = \"checked.py\"\nrun = [\"python3\", \"{entry}\"]"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "nexus gateway hooks list"
+        },
+        " shows whether it was accepted. To refuse a message, answer ",
+        {
+         "code": "{\"action\": \"reject\"}"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "limits",
+     "title": "Times and failures",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Whoever only listens never holds anything up. Whoever guards something says beforehand what happens without them."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "Time",
+        "After that"
+       ],
+       "rows": [
+        [
+         "A message for an agent that is switched off",
+         "24 hours",
+         "It is put aside and can be sent again. Nobody is surprised next week by an old order"
+        ],
+        [
+         "Something typed in an agent's chat",
+         "1 hour",
+         "The same, but sooner: you are sitting in front of it"
+        ],
+        [
+         "Hook before sending",
+         "1 second, up to 30",
+         [
+          {
+           "code": "on_failure"
+          },
+          " decides: send anyway, or refuse"
+         ]
+        ],
+        [
+         "Plugin that is told about messages",
+         "10 seconds",
+         [
+          "It is told again, six times. The same message can come twice, so check ",
+          {
+           "code": "messageId"
+          }
+         ]
+        ],
+        [
+         "Hook at the proxy",
+         "15 seconds",
+         "The plugin decides beforehand whether the request may go without it"
+        ],
+        [
+         "Question to you",
+         "Until its deadline",
+         "It counts as no"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Hook files, all fields",
+         [
+          {
+           "file": "docs/hooks.md"
+          }
+         ]
+        ],
+        [
+         "Hooks for plugins",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_hooks.rs"
+          }
+         ]
+        ],
+        [
+         "Decisions at the proxy",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_runtime.rs"
+          }
+         ]
+        ],
+        [
+         "What counts as delivered",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/delivery_confirmation.rs"
+          }
+         ]
+        ],
+        [
+         "Waiting times",
+         [
+          {
+           "code": "NEXUS_DELIVERY_TTL_MS"
+          },
+          ", ",
+          {
+           "code": "NEXUS_PROMPT_STEER_DLQ_TTL_MS"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "identity",
+   "documentation": "nexus",
+   "name": "Identity and access",
+   "title": "Identity and access",
+   "lead": "An agent never has to say who it is. Nexus sees which process is calling and to which agent it belongs.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "identity"
+      }
+     ]
+    },
+    {
+     "id": "how",
+     "title": "How Nexus knows who calls",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Two things have to fit together:"
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "The process",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The operating system tells Nexus which process is calling. Nexus goes from there upwards, from child to parent, until it reaches the session of an agent that it has started itself."
+          }
+         ]
+        },
+        {
+         "title": "A fresh proof",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The call is signed with the key of this session. The key is given to the session at its start, or lies in a file that only you can read. A proof is good for one call and for a short time, so an old one that somebody has recorded is worth nothing."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "If one of the two is missing or they name different agents, the call is refused."
+      }
+     ]
+    },
+    {
+     "id": "env",
+     "title": "A variable is not enough",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nobody becomes an agent with a name or a key in a variable. Each request is signed with the key of the session, and Nexus checks the signature. Variables are passed on to every program an agent starts, they end up in logs, and anybody can set them. None of this is good for something that says who you are."
+      },
+      {
+       "kind": "text",
+       "words": "An agent that wants to know who it is asks:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus whoami"
+      }
+     ]
+    },
+    {
+     "id": "scripts",
+     "title": "Scripts",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A script that builder starts belongs to builder. You do not have to pass anything on. This also holds for what the script itself starts."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "The script",
+        "Who it is"
+       ],
+       "rows": [
+        [
+         "Started by an agent, in its session",
+         "The agent"
+        ],
+        [
+         "Started by you in a terminal",
+         "You"
+        ],
+        [
+         "Left the session: a system service, a container with its own processes, a tmux server that was started elsewhere",
+         "A script of its own. Its messages carry a mark until you register it"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "For the last kind, register the script once. It then has a name, a rank and an owner like an agent."
+      }
+     ]
+    },
+    {
+     "id": "os",
+     "title": "On each system",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The rule is the same on Linux, Windows and Mac. Only the way in which Nexus recognises the session differs. A program that detaches completely can be refused on Windows and Mac; the message says what to do."
+      }
+     ]
+    },
+    {
+     "id": "plugin",
+     "title": "The plugin behind it",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "The key of an agent that stays the same over all its sessions belongs to the plugin ",
+        {
+         "page": "identities",
+         "text": "Identities"
+        },
+        " It is installed with Nexus. The key of a session is made by Nexus itself, and Nexus itself checks the signature of each request."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "rights",
+     "title": "Ranks and rights",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The rank stands in the record, not in the key. It is read again for each request, so a change counts from the next one, without a restart."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "Agent",
+        "Admin agent",
+        "Script",
+        "You"
+       ],
+       "rows": [
+        [
+         "Send messages, read its own",
+         [],
+         [],
+         [],
+         []
+        ],
+        [
+         "Read other agents' messages",
+         "No",
+         [],
+         [],
+         []
+        ],
+        [
+         "Launch, stop, restart agents",
+         "No",
+         [],
+         "No",
+         []
+        ],
+        [
+         "Allow or forbid tools",
+         "No",
+         [],
+         "No",
+         []
+        ],
+        [
+         "Connect another computer",
+         "No",
+         "No",
+         "No",
+         []
+        ],
+        [
+         "Stop Nexus itself",
+         "No",
+         "No",
+         "No",
+         []
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "An action that is not in the table is refused."
+      }
+     ]
+    },
+    {
+     "id": "tools",
+     "title": "Tools",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Tools are checked twice: when the agent asks which ones exist, and when it uses one. So a tool can be taken away in the middle of a task. A \"no\" always wins over a \"yes\". Agents on this computer may use what is connected; agents from another computer need your permission for each tool."
+      }
+     ]
+    },
+    {
+     "id": "mind",
+     "title": "Keep in mind",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "A script that an agent starts writes under the agent's name.",
+        "A right has no end date. To allow something for one task, take it back afterwards.",
+        "A program that belongs to no agent counts as you only if it was really started by you. An agent cannot get rid of its session to become you."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "From the process to the session",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/handle_binding.rs"
+          }
+         ]
+        ],
+        [
+         "The person at the computer",
+         [
+          {
+           "code": "core/crates/nexus/src/operator_provenance.rs"
+          }
+         ]
+        ],
+        [
+         "Table of rights, one for daemon and Gateway",
+         [
+          {
+           "file": "gateway/src/server/permissions/actions.json"
+          }
+         ]
+        ],
+        [
+         "Tools",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/grants.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "transport",
+   "documentation": "nexus",
+   "name": "Transport",
+   "title": "Transport",
+   "lead": "Nexus carries anything between programs, on this computer or another one. It reads the address and never the contents, so a new kind of program needs no change in Nexus.",
+   "parts": [
+    {
+     "id": "film",
+     "title": "How a parcel travels",
+     "blocks": [
+      {
+       "kind": "film",
+       "id": "transport"
+      },
+      {
+       "kind": "caption",
+       "words": "The film: 56 seconds. Press a chapter to jump."
+      }
+     ]
+    },
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "transport"
+      },
+      {
+       "kind": "text",
+       "words": "A message between agents and a parcel between programs lie in the same kind of store and follow the same rules. The only thing special about an agent is the last step: its adapter turns the bytes into something it can read."
+      }
+     ]
+    },
+    {
+     "id": "use",
+     "title": "Send and receive",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Four commands. The same exist over HTTP, as a tool for agents, and in the SDK."
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus bus register '{\"name\":\"resizer\"}'\nnexus bus send     '{\"to\":\"resizer\",\"payload\":\"AP+A\",\"idempotencyKey\":\"job-42\"}'\nnexus bus receive  '{\"name\":\"resizer\"}'\nnexus bus ack      '{\"name\":\"resizer\",\"ids\":[\"DELIVERY_ID\"]}'"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "payload"
+        },
+        " is base64, so it can be a picture as well as text. For a program on another computer, write ",
+        {
+         "code": "resizer@studio"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "sure",
+     "title": "What you can rely on",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        [
+         {
+          "strong": "Accepted is not done."
+         },
+         " The receipt says that Nexus has the parcel. Whether the work is finished, only the receiver knows."
+        ],
+        [
+         {
+          "strong": "Something can come twice."
+         },
+         " A receiver can crash after the work and before \"done\". It has to stand that."
+        ],
+        [
+         {
+          "strong": "Sending again is safe with the same key."
+         },
+         " If the line breaks, repeat exactly the same. Nexus gives back the first receipt."
+        ]
+       ]
+      },
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "Time",
+        "After that"
+       ],
+       "rows": [
+        [
+         "A receiver has a parcel in hand",
+         "30 seconds, up to 5 minutes",
+         "It goes to the next one"
+        ],
+        [
+         "Nobody fetches it",
+         "30 minutes",
+         "It is put aside"
+        ],
+        [
+         "It lies aside",
+         "24 hours",
+         "It is deleted. Until then it can be looked at and sent again"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "many",
+     "title": "One, many, or only the latest",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Who gets it",
+        "Use"
+       ],
+       "rows": [
+        [
+         "One program",
+         "An address"
+        ],
+        [
+         "Everybody",
+         "A channel"
+        ],
+        [
+         "One of several that share the work",
+         "A channel with a group"
+        ],
+        [
+         "Only the newest value counts, such as a temperature",
+         [
+          "A channel of the kind ",
+          {
+           "code": "ephemeral"
+          },
+          ". It keeps one value for each thing, and nothing piles up"
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "All fields and limits",
+         [
+          {
+           "file": "docs/consumer-bus.md"
+          }
+         ]
+        ],
+        [
+         "Addresses and rights",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/consumer_bus.rs"
+          }
+         ]
+        ],
+        [
+         "Waiting, attempts, putting aside",
+         [
+          {
+           "file": "core/crates/nexus-store/src/repos/consumer_bus.rs"
+          }
+         ]
+        ],
+        [
+         "Other chat systems",
+         [
+          {
+           "file": "gateway/src/server/transport/protocol.ts"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "harness",
+   "documentation": "nexus",
+   "name": "Agent programs",
+   "title": "Agent programs",
+   "lead": "Nexus works with any agent program that has the right plug. The plug is called ACP, a common language between editors and agents.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "programs"
+      }
+     ]
+    },
+    {
+     "id": "acp",
+     "title": "The plug: ACP",
+     "blocks": [
+      {
+       "kind": "film",
+       "id": "harness"
+      }
+     ]
+    },
+    {
+     "id": "term",
+     "title": "In a terminal",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A program in a terminal has no plug. It expects a person at the keyboard. Nexus therefore does what a person would do, and is more careful about it:"
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "It holds the terminal itself",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": [
+            "Each agent gets a small program, ",
+            {
+             "code": "mux-host"
+            },
+            ", that owns the keyboard and the screen. The window you see is only a viewer. You can close it, open it twice, or restart the daemon, and the agent works on."
+           ]
+          }
+         ]
+        },
+        {
+         "title": "It types the message as one block",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Then it presses Enter, once the input line shows the text. If you are typing yourself, it waits. If it is unsure, it does not type again: a double message would be worse than a late one."
+          }
+         ]
+        },
+        {
+         "title": "It reads the program's own record",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Claude, Codex and the others write down what they take in and what they do. Nexus follows this file, and learns from it that the message has arrived and when the turn is over."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "With this, an agent in a window looks from outside like one that speaks ACP. ",
+        {
+         "file": "core/crates/nexus/src/daemon/headed_acp.rs"
+        },
+        " offers it as such, so that an app needs only one way to talk to both."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "file",
+     "title": "Add a program that speaks ACP",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Write one file. Its name becomes the name of the program."
+      },
+      {
+       "kind": "code",
+       "language": "TOML",
+       "text": "# ~/.nexus/harnesses/goose.toml\n[command]\nprogram = \"goose\"\nargs = [\"acp\"]"
+      },
+      {
+       "kind": "text",
+       "words": "Restart Nexus, since these files are read once at the start. Then launch an agent and look whether it is there:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus launch --headless --name helper goose\nnexus members"
+      },
+      {
+       "kind": "text",
+       "words": "Such an agent works in the background. It gets no window, because Nexus could not tell from a picture what happens in it."
+      }
+     ]
+    },
+    {
+     "id": "crate",
+     "title": "Add a program that needs more",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "A program with a window, or with habits of its own, needs a small crate in ",
+        {
+         "code": "core/crates/harness/"
+        },
+        ". It has two halves. The first says what the program ",
+        {
+         "strong": "is"
+        },
+        ", and is asked before anything runs. The second ",
+        {
+         "strong": "runs"
+        },
+        " it, once for each agent, and mostly just passes on to the shared engine."
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Rust",
+       "text": "impl Harness for AcmeHarness {\n    fn program(&self) -> &'static str { \"acme\" }\n    fn agent_token(&self) -> &'static str { \"acme\" }\n}\n\nimpl Adapter for AcmeAdapter {\n    async fn open_session(&self) -> Result<(), NexusError> { … }\n    async fn resume(&self, key: &str) -> Result<(), NexusError> { … }\n    async fn inject(&self, prompt: String) -> Result<(), AdapterInjectError> { … }\n    async fn stream_updates(&self) -> Result<Vec<StreamEvent>, NexusError> { … }\n}"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "It needs",
+        "Add"
+       ],
+       "rows": [
+        [
+         "A window",
+         [
+          {
+           "code": "program()"
+          },
+          " with the command that opens it"
+         ]
+        ],
+        [
+         "No tools at the start of a session",
+         [
+          {
+           "code": "suppress_acp_mcp = true"
+          },
+          ", and the ",
+          {
+           "code": "nexus"
+          },
+          " command instead"
+         ]
+        ],
+        [
+         "Its own way to take up a conversation",
+         [
+          {
+           "code": "resume_style()"
+          }
+         ]
+        ],
+        [
+         "A check before the start",
+         [
+          {
+           "code": "revive_readiness()"
+          }
+         ]
+        ],
+        [
+         "Its own events",
+         [
+          {
+           "code": "hook_capabilities()"
+          },
+          ". What is not declared here does not exist for Nexus, so it never presses a key the program does not know"
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Make both halves known in ",
+        {
+         "code": "harness_registry.rs"
+        },
+        " and ",
+        {
+         "code": "daemon/app.rs"
+        },
+        ". ",
+        {
+         "code": "harness_conformance!"
+        },
+        " checks the rest against a pretended agent, without an account."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ability",
+     "title": "Teach a program something new",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Say agy learns to ask questions. Three steps, all inside its own crate, so that no other program is touched:"
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "Declare it",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": [
+            "In ",
+            {
+             "code": "hook_capabilities"
+            },
+            ": the program really reports it, or Nexus imitates it, or it is impossible."
+           ]
+          }
+         ]
+        },
+        {
+         "title": "Translate it",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "What agy shows on its screen becomes the same standard question that all others send. An app shows it without knowing that it came from agy."
+          }
+         ]
+        },
+        {
+         "title": "Bring the answer back",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "As the keys a person would press. If the screen no longer looks as expected, nothing is pressed."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "The tests use recorded screens of the real program. When a new version draws them differently, they fail before a user notices."
+      }
+     ]
+    },
+    {
+     "id": "wrong",
+     "title": "When it does not start",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You see",
+        "Cause",
+        "Do"
+       ],
+       "rows": [
+        [
+         "no headless adapter is registered for harness goose",
+         "The file was not read, or has a mistake",
+         [
+          "Restart Nexus and look for ",
+          {
+           "code": "skipping invalid spawn-spec manifest"
+          },
+          " in ",
+          {
+           "code": "nexus logs"
+          }
+         ]
+        ],
+        [
+         "-32602 Invalid params",
+         "The program refuses the tools that Nexus hands over",
+         "It needs a crate"
+        ],
+        [
+         "It never comes online",
+         "30 seconds of silence at the start. Often it asks something on a screen nobody sees",
+         "Run its command by hand once"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Reading the files",
+         [
+          {
+           "file": "core/crates/nexus/src/spawn_spec.rs"
+          }
+         ]
+        ],
+        [
+         "Fields",
+         [
+          {
+           "code": "program"
+          },
+          ", ",
+          {
+           "code": "args"
+          },
+          ", ",
+          {
+           "code": "cwd"
+          },
+          ", ",
+          {
+           "code": "env"
+          },
+          ". Any other is refused, so that a typing mistake is noticed"
+         ]
+        ],
+        [
+         "The five sentences in ACP",
+         [
+          {
+           "code": "session/new"
+          },
+          ", ",
+          {
+           "code": "session/prompt"
+          },
+          ", ",
+          {
+           "code": "session/update"
+          },
+          ", ",
+          {
+           "code": "session/request_permission"
+          },
+          ", and the answer to ",
+          {
+           "code": "session/prompt"
+          }
+         ]
+        ],
+        [
+         "The shared engine",
+         [
+          {
+           "file": "core/crates/nexus-agent/src/adapter/engine.rs"
+          }
+         ]
+        ],
+        [
+         "Limits",
+         "Start 90 seconds, a turn 10 minutes"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "daemon",
+   "documentation": "nexus",
+   "name": "The daemon",
+   "title": "The daemon",
+   "lead": "One program in the background holds everything together. Agents, windows, plugins and phones are its clients: they ask, and the daemon decides, acts and writes it down.",
+   "parts": [
+    {
+     "id": "glance",
+     "title": "At a glance",
+     "blocks": [
+      {
+       "kind": "film",
+       "id": "scene"
+      },
+      {
+       "kind": "text",
+       "words": "You write in one window, and the words appear in another. The two windows do not know each other. Between them stands the daemon: it knows who you are, keeps the message until it has arrived, and tells each side what the other one did."
+      },
+      {
+       "kind": "text",
+       "words": "The window on the left can be any program. Nexus does not know which one it is, and treats them all the same."
+      }
+     ]
+    },
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "whole"
+      },
+      {
+       "kind": "text",
+       "words": "The line between the daemon and the rest is drawn where something may fail. Windows are closed, agents crash, plugins hang, networks break. None of this may touch what the others are doing. So each of them is a program of its own, and only the daemon knows the truth."
+      }
+     ]
+    },
+    {
+     "id": "inside",
+     "title": "Inside the daemon",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "inside"
+      },
+      {
+       "kind": "text",
+       "words": "An order is a line in the database before it is work. This has a price of a few milliseconds, and it buys two things: after a crash nothing is forgotten, and a click that arrives twice acts once."
+      }
+     ]
+    },
+    {
+     "id": "start",
+     "title": "What happens at the start",
+     "blocks": [
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "The tables are brought up to date",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Before anything else can use them. If that fails, nothing starts, instead of half of it."
+          }
+         ]
+        },
+        {
+         "title": "The parts are put together",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": [
+            "In one place, ",
+            {
+             "file": "core/crates/nexus/src/daemon/app.rs"
+            },
+            ": first the store, then the event line, identity, agents, bus. Each part gets what it needs handed in, so tests can hand in something else."
+           ]
+          }
+         ]
+        },
+        {
+         "title": "The agent programs are read in",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": [
+            "The built-in ones, then the files in ",
+            {
+             "code": "~/.nexus/harnesses/"
+            },
+            "."
+           ]
+          }
+         ]
+        },
+        {
+         "title": "Plugins and proxy start",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Every plugin gets a new token that is only good until the next start."
+          }
+         ]
+        },
+        {
+         "title": "The agents of before come back",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Those in a window never went away; the daemon finds them again. The others are started and take up their conversation."
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "stays",
+     "title": "What survives a restart",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "After a restart"
+       ],
+       "rows": [
+        [
+         "Agents in a window",
+         "Work on. Their terminal belongs to another program"
+        ],
+        [
+         "Agents in the background",
+         "Are started again and take up their conversation"
+        ],
+        [
+         "Messages that were waiting",
+         "Are delivered. The one that was just being handed over is marked as unknown"
+        ],
+        [
+         "Names, rights, jobs",
+         "Unchanged"
+        ],
+        [
+         "What windows were showing",
+         "They connect again and get a fresh picture"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Where the code is",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The program itself",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/app.rs"
+          }
+         ]
+        ],
+        [
+         "Who asks",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/daemon_ipc.rs"
+          }
+         ]
+        ],
+        [
+         "Orders",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/command_worker.rs"
+          },
+          " ",
+          {
+           "file": "core/crates/nexus/src/daemon/routing.rs"
+          }
+         ]
+        ],
+        [
+         "Messages",
+         [
+          {
+           "file": "core/crates/nexus-bus/src/service.rs"
+          },
+          " ",
+          {
+           "file": "core/crates/nexus-dispatch/src/event_loop.rs"
+          }
+         ]
+        ],
+        [
+         "Stores",
+         [
+          {
+           "file": "core/crates/nexus-store/src/daemon_store.rs"
+          }
+         ]
+        ],
+        [
+         "The guide in the repository",
+         [
+          {
+           "file": "docs/architecture.md"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "links",
+   "documentation": "nexus",
+   "name": "Other computers",
+   "title": "Other computers",
+   "lead": "Two Nexus can be linked. Their agents then write to each other as if they were on one computer, and each side decides what the other one sees.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "links"
+      },
+      {
+       "kind": "text",
+       "words": "Most computers at home cannot be called from outside. So both call the relay, and it joins the two lines. The relay is a post office, not a partner: it has no agents, no list of links, and it sees only encrypted bytes."
+      }
+     ]
+    },
+    {
+     "id": "join",
+     "title": "Link two computers",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "# on yours\nnexus link invite --visibility \"builder\"\n\n# on the other one\nnexus link accept nxinvite_…"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "An invitation works once. The link says which of your agents the other side may see; without a choice, all of them. You can change that later with ",
+        {
+         "code": "nexus link visibility"
+        },
+        ", and end the link with ",
+        {
+         "code": "nexus link remove"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "who",
+     "title": "Who is who over there",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Your agent appears as ",
+        {
+         "code": "builder@office"
+        },
+        ". The name comes from your Nexus, the part after the @ from the other one. So nobody can pretend to be a computer you trust. On the other side your agent is a guest: it can write, but not start agents, and it may use a tool only if somebody has allowed it."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "broken",
+     "title": "When the line breaks",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The receipt means: the other Nexus has written the message down. If it does not come within 15 seconds, yours asks again with the same number. The other side recognises the number and answers with its first receipt, without delivering twice."
+      },
+      {
+       "kind": "text",
+       "words": [
+        "If it stays silent, you get ",
+        {
+         "strong": "uncertain"
+        },
+        ", not \"failed\". Messages for a computer that is off are not kept for later: a sender has to know that nothing has arrived, instead of waiting for something nobody promised."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Links",
+         [
+          {
+           "file": "gateway/src/server/peer/manager.ts"
+          }
+         ]
+        ],
+        [
+         "Encryption",
+         [
+          {
+           "file": "gateway/src/server/peer/e2e.ts"
+          }
+         ]
+        ],
+        [
+         "Relay",
+         [
+          {
+           "file": "gateway/src/server/peer/relay.ts"
+          },
+          " ",
+          {
+           "file": "docs/peer-relay.md"
+          }
+         ]
+        ],
+        [
+         "Lost receipts",
+         [
+          {
+           "file": "gateway/src/server/peer/dmReceiptRecovery.ts"
+          }
+         ]
+        ],
+        [
+         "Commands",
+         [
+          {
+           "file": "docs/nexus-link.md"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "plugins",
+   "documentation": "nexus",
+   "name": "How plugins work",
+   "title": "How plugins work",
+   "lead": "A plugin adds something to Nexus without a change in Nexus. It is a program of its own, so it can be written in any language, updated alone, and can fail alone.",
+   "parts": [
+    {
+     "id": "which",
+     "title": "Those that come with Nexus",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "around"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Plugin",
+        "What it adds",
+        "If it is missing"
+       ],
+       "rows": [
+        [
+         "Proxy",
+         "Sees and can change the requests to a model",
+         "Agents ask the model directly"
+        ],
+        [
+         "Accounts",
+         "Several sign-ins",
+         "Agents use the sign-in of the computer"
+        ],
+        [
+         "Identities",
+         "An identity that survives a new name or another computer",
+         "Agents exist only on this computer"
+        ],
+        [
+         "PACT recorder",
+         "Conversations as files",
+         "A simpler history in the database"
+        ],
+        [
+         "MCP hub",
+         "Tools for all agents",
+         "Agents have only their own tools"
+        ],
+        [
+         "Gateway",
+         "The door for apps and other computers",
+         "Agents here go on talking to each other"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Accounts and the recorder are optional. The others are installed with Nexus. The last column is what makes them plugins: the daemon runs without each of them."
+      }
+     ]
+    },
+    {
+     "id": "arch",
+     "title": "How one is connected",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "plugins"
+      }
+     ]
+    },
+    {
+     "id": "two",
+     "title": "Two ways to take part",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "Asked",
+        "Told"
+       ],
+       "rows": [
+        [
+         "What it is for",
+         "Nexus needs an answer: which account, which tools, may this go out",
+         "Something has happened: a message was accepted, data was saved"
+        ],
+        [
+         "Does Nexus wait?",
+         "Yes, for a limited time",
+         "No"
+        ],
+        [
+         "If the plugin is silent",
+         "It has said beforehand: go on without me, or stop",
+         "It is told again later"
+        ],
+        [
+         "In the manifest",
+         [
+          {
+           "code": "provides"
+          }
+         ],
+         [
+          {
+           "code": "hooks"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "They are kept apart because a mistake costs differently. A plugin that only listens can be slow. One that is asked holds others up, therefore it gets a time limit: 200 milliseconds to say who a session belongs to, 15 seconds to fetch a sign-in."
+      }
+     ]
+    },
+    {
+     "id": "write",
+     "title": "Write a plugin",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A program, and beside it a file that says what it does:"
+      },
+      {
+       "kind": "code",
+       "language": "JSON",
+       "text": "{\n  \"schemaVersion\": 2,\n  \"id\": \"example\",\n  \"package\": \"@scope/nexus-example\",\n  \"version\": \"0.1.0\",\n  \"tier\": \"standard\",\n  \"binary\": \"bin/nexus-example\",\n  \"files\": { \"bin/nexus-example\": \"<sha256>\" },\n  \"requires\": { \"minNexusVersion\": \"0.3.2\" },\n  \"hooks\": [\n    { \"hook\": \"message.accepted\", \"rpc\": \"messages\",\n      \"transport\": \"worker\", \"timeoutMs\": 5000 }\n  ]\n}"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Add it with ",
+        {
+         "code": "nexus plugins add"
+        },
+        ". ",
+        {
+         "code": "nexus plugins list"
+        },
+        " says whether it runs, and if not, why. A hook this Nexus does not know is a reason not to start: better no plugin than one that waits forever for something."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "may",
+     "title": "What it may do",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "Write in tables that begin with its own name. Read those of others only if both sides have declared it.",
+        "Write so and so much per second. A plugin in a loop slows itself down, not your agents.",
+        "It never sees another plugin's sign-ins, and it cannot act as you."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Switching on and off",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_manager.rs"
+          }
+         ]
+        ],
+        [
+         "Asking",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_runtime.rs"
+          }
+         ]
+        ],
+        [
+         "Telling",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_hooks.rs"
+          }
+         ]
+        ],
+        [
+         "Data",
+         [
+          {
+           "file": "core/crates/nexus-store/src/plugin_db.rs"
+          }
+         ]
+        ],
+        [
+         "Those that come with Nexus",
+         [
+          {
+           "file": "plugins/official.json"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "data",
+   "documentation": "nexus",
+   "name": "Data",
+   "title": "Data",
+   "lead": "Nexus keeps three files. What has to stay is apart from what is on its way, and only one program writes to each file.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "data"
+      }
+     ]
+    },
+    {
+     "id": "what",
+     "title": "What is where",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "File",
+        "Holds",
+        "If it is lost"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "nexus.db"
+          }
+         ],
+         "Agents, rights, messages, jobs, the tables of all plugins",
+         "Everything is lost. This is the one to save"
+        ],
+        [
+         [
+          {
+           "code": "transport.db"
+          }
+         ],
+         "Messages on their way, open sessions",
+         "What had not arrived yet"
+        ],
+        [
+         [
+          {
+           "code": "stream.db"
+          }
+         ],
+         "How far viewers from outside have read",
+         "Nothing. The picture is loaded again"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "To save them, stop Nexus and copy the whole folder. Beside each file lie two more, ",
+        {
+         "code": "-wal"
+        },
+        " and ",
+        {
+         "code": "-shm"
+        },
+        "; the newest changes are in there."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "change",
+     "title": "Change a table",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Who owns a table also changes it. For the daemon this happens at every start, in ",
+        {
+         "file": "core/crates/nexus-store/src/migrate.rs"
+        },
+        ". A new column has to be allowed to be empty, so that the version of before can still read the table if somebody goes back."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For the Gateway there are ",
+        {
+         "strong": "two"
+        },
+        " numbers, and both have to go up:"
+       ]
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Raised",
+        "What happens at the user's"
+       ],
+       "rows": [
+        [
+         "Both",
+         "The column is added. All is well"
+        ],
+        [
+         "Only the plugin version",
+         "The column is added, too. But the next change can no longer tell what is there"
+        ],
+        [
+         "Only the schema version",
+         "Nexus does not notice that there is something to do. The Gateway finds an old table and does not start"
+        ],
+        [
+         "Neither",
+         [
+          "The same, with another message: ",
+          {
+           "code": "schema parity check failed"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "The Gateway does not repair this by itself during a normal start. A program that quietly changes tables could do so at the wrong moment, with an old version beside it."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Which table in which file",
+         [
+          {
+           "file": "core/crates/nexus-store/src/daemon_store.rs"
+          }
+         ]
+        ],
+        [
+         "Changes, daemon",
+         [
+          {
+           "file": "core/crates/nexus-store/src/migrate.rs"
+          }
+         ]
+        ],
+        [
+         "Changes, Gateway",
+         [
+          {
+           "file": "gateway/src/server/store/migrations.ts"
+          }
+         ]
+        ],
+        [
+         "One writer for all",
+         [
+          {
+           "file": "core/crates/nexus-store/src/plugin_db.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "systems",
+   "documentation": "nexus",
+   "name": "Windows, Linux and Mac",
+   "title": "Windows, Linux and Mac",
+   "lead": "Nexus does the same on all three systems. Underneath, each has its own tools for the same job.",
+   "parts": [
+    {
+     "id": "table",
+     "title": "The same job, three tools",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "Windows",
+        "Linux",
+        "Mac"
+       ],
+       "rows": [
+        [
+         "Starting with the computer",
+         "Task Scheduler",
+         "systemd",
+         "launchd"
+        ],
+        [
+         "Talking to programs here",
+         "Named pipe",
+         "Unix socket",
+         "Unix socket"
+        ],
+        [
+         "Opening a terminal",
+         "ConPTY",
+         "PTY",
+         "PTY"
+        ],
+        [
+         "Keeping secrets",
+         "Credential Manager",
+         "Secret Service",
+         "Keychain"
+        ],
+        [
+         "Folder of the programs",
+         [
+          {
+           "code": "%LOCALAPPDATA%\\Egregore\\nexus\\runtime"
+          }
+         ],
+         [
+          {
+           "code": "~/.local/share/egregore/nexus/runtime"
+          }
+         ],
+         [
+          {
+           "code": "~/Library/Application Support/Egregore/nexus/runtime"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "start",
+     "title": "Starting with the computer",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus runs for one person, never for the whole computer. So it needs no administrator, and two people on one computer have two of them that cannot see each other."
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus daemon install\nnexus daemon status"
+      },
+      {
+       "kind": "text",
+       "words": "The first command reports success only when the daemon really runs. On Linux this also holds for WSL."
+      }
+     ]
+    },
+    {
+     "id": "door",
+     "title": "The door for programs here",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "On Linux and Mac it is a socket file that only you may open. On Windows it is a named pipe that is locked to your user account. The SDK finds the right one, so a script is the same on all three."
+      }
+     ]
+    },
+    {
+     "id": "secret",
+     "title": "Keeping secrets",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Sign-ins and keys go into the store of the system. A server without a desktop has none; there Nexus writes an encrypted file that only you may read. The choice is made once at the start and does not change while Nexus runs. The MCP hub uses the store of the system only on Linux. On Windows and Mac it writes the keys of the tools into an encrypted file."
+      }
+     ]
+    },
+    {
+     "id": "change",
+     "title": "If you change Nexus",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Questions about the system have one place in the code, with a side for each system. Do not ask in the middle of other code which system it is."
+      },
+      {
+       "kind": "text",
+       "words": "What one system can do, all have to do. If one lacks a function, build a way there. And try it on the system itself: tests that only pretend to be Windows have missed real faults."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Starting",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/lifecycle.rs"
+          }
+         ]
+        ],
+        [
+         "The pipe on Windows",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/win_pipe_security.rs"
+          }
+         ]
+        ],
+        [
+         "Secrets",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/vault.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "trouble",
+   "documentation": "nexus",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "Find the last place that still worked. That is quicker than guessing, and it keeps you from sending the same message twice.",
+   "parts": [
+    {
+     "id": "first",
+     "title": "Two commands first",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus daemon status\nnexus doctor"
+      },
+      {
+       "kind": "text",
+       "words": "The first tells you whether Nexus runs. The second looks for what is missing around it: agent programs, sign-ins. Both only look and change nothing."
+      }
+     ]
+    },
+    {
+     "id": "arch",
+     "title": "Where a message can stop",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "trouble"
+      },
+      {
+       "kind": "text",
+       "words": "“Accepted” means that Nexus has the message. It does not mean that the agent has read it. These are two places, and most confusion comes from taking one for the other."
+      }
+     ]
+    },
+    {
+     "id": "follow",
+     "title": "Follow one message",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Each message has a number, and every part of Nexus writes it into its reports. So you can read the whole way in one list:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus logs --message <number>\nnexus logs --agent builder --since 10m --level warn"
+      },
+      {
+       "kind": "text",
+       "words": "If the message was put aside, the reason stands here. Remove the cause first, then send it on. The list shows its number:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus admin dlq list\nnexus admin dlq requeue <number>"
+      }
+     ]
+    },
+    {
+     "id": "see",
+     "title": "From what you see to the cause",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "Where to look",
+        "What it mostly is"
+       ],
+       "rows": [
+        [
+         "The agent does not start",
+         [
+          {
+           "code": "nexus logs --agent NAME --since 10m"
+          }
+         ],
+         "The program is not installed, or its sign-in has ended"
+        ],
+        [
+         "A message is accepted, and nothing happens",
+         [
+          {
+           "code": "nexus admin dlq list"
+          }
+         ],
+         "The agent could not be woken. The reason stands beside it"
+        ],
+        [
+         "“Not known whether it arrived”",
+         "The conversation of the agent",
+         "The line broke at the wrong moment. Look first, then send again"
+        ],
+        [
+         "The agent has answered, the app shows nothing",
+         "Open the conversation anew",
+         "The record is right, only the view stood still"
+        ],
+        [
+         "No agent with an attached account starts",
+         [
+          {
+           "code": "nexus daemon status"
+          }
+         ],
+         "The proxy is off, or another program holds its port"
+        ],
+        [
+         "The phone reaches nothing",
+         [
+          {
+           "code": "nexus gateway status"
+          }
+         ],
+         "The Gateway is off. Agents on this computer are not affected"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "dont",
+     "title": "What makes it worse",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Do not send a message again as long as it is not known whether it arrived. The agent might do the work twice."
+      },
+      {
+       "kind": "text",
+       "words": "Do not change the databases while Nexus runs. And do not end the program of an agent by hand to repair a stuck chat: Nexus would start it again, and you lose the trace of what happened."
+      }
+     ]
+    },
+    {
+     "id": "tell",
+     "title": "Report a fault",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Three things are enough to find most of them: the version, the time, and the reports around it."
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus --version\nnexus logs --since 15m --level warn --json > report.json"
+      },
+      {
+       "kind": "text",
+       "words": "Look through the file before you send it. It leaves out sign-ins and message text, though it can contain names of agents, folders, and error details."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "change",
+   "documentation": "nexus",
+   "name": "Changing Nexus",
+   "title": "Changing Nexus",
+   "lead": "From an idea to a version that others install. Every agent on every computer depends on the core, so most of this page is about noticing a mistake early.",
+   "parts": [
+    {
+     "id": "where",
+     "title": "Where does it belong?",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Most changes do not belong into the core. Go through this from top to bottom and stop at the first yes:"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Question",
+        "Then it belongs"
+       ],
+       "rows": [
+        [
+         "Is it about one agent program?",
+         [
+          "Into the crate of that program, under ",
+          {
+           "code": "core/crates/harness"
+          }
+         ]
+        ],
+        [
+         "Can a plugin do it with what exists today?",
+         "Into a plugin"
+        ],
+        [
+         "Would other plugins need the same door?",
+         "A general door into the core, and the rest into a plugin that uses it"
+        ],
+        [
+         "None of these?",
+         "Talk about it before you write it"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "“It would be quicker in the core” is never a reason. A fault in a plugin stops the plugin; a fault in the core stops all agents."
+      }
+     ]
+    },
+    {
+     "id": "arch",
+     "title": "The way of a change",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "release"
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try it without touching your own Nexus",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Your agents run in the Nexus on this computer. A trial with the same folder could change their data for good. So give the trial a real folder of its own (not a symlink); it gets its own data, plugins, proxy, and free ports:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "git clone -b nightly https://github.com/egregore-io/egregore-nexus.git\ncd egregore-nexus\ncargo build --manifest-path core/Cargo.toml -p egregore-nexus\n\nexport NEXUS_HOME=$(realpath \"$(mktemp -d)\")\ncore/target/debug/nexus daemon run"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "daemon run"
+        },
+        " stays in the terminal and shows everything it does. End it with Ctrl C, and nothing is left but the folder."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "You need Rust. Node and pnpm come on top only if you change the Gateway."
+      }
+     ]
+    },
+    {
+     "id": "test",
+     "title": "Which test, and why",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You changed",
+        "Run",
+        "It finds"
+       ],
+       "rows": [
+        [
+         "Anything",
+         [
+          {
+           "code": "scripts/check"
+          }
+         ],
+         "All of the below. Takes longest"
+        ],
+        [
+         "One crate",
+         [
+          {
+           "code": "scripts/check rust -p nexus-store"
+          }
+         ],
+         "Faults in this crate, in a few minutes"
+        ],
+        [
+         "A message between the parts",
+         [
+          {
+           "code": "pnpm --dir gateway check:contracts"
+          }
+         ],
+         "That the Gateway still expects the old form"
+        ],
+        [
+         "Code of one agent program",
+         [
+          {
+           "code": "scripts/check boundaries"
+          }
+         ],
+         "Knowledge about one program that has slipped into the core"
+        ],
+        [
+         "Starting, stopping, updating",
+         "The checks on Windows and Mac in the pull request",
+         "What your own system does not show"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "For a repair, write the test first and see it fail. A test that was green before the repair proves nothing."
+      }
+     ]
+    },
+    {
+     "id": "pr",
+     "title": "The pull request",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Say four things: what was wrong, what is different now, how you have proved it, and what you did not test. The last one is the most useful for the reviewer."
+      },
+      {
+       "kind": "text",
+       "words": "A reviewer stops a change for lost data, for a Nexus that does not start, and for a door that lets somebody in. Never for style alone. Whoever stops it names the place, the case that breaks it and a way out."
+      }
+     ]
+    },
+    {
+     "id": "release",
+     "title": "Make a release",
+     "blocks": [
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "One version everywhere",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The daemon, the Gateway and the npm packages carry the same number. A mixed set is refused."
+          }
+         ]
+        },
+        {
+         "title": "Build for all systems",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The packages are built on GitHub from the tag. What was built on somebody's own computer is not published."
+          }
+         ]
+        },
+        {
+         "title": "Try what will be published",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The finished packages are installed on an empty system and used once: start an agent, send a message, restart, read the answer."
+          }
+         ]
+        },
+        {
+         "title": "Update an old one",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "An installation of the version before is updated, with agents running. This is where most releases fail."
+          }
+         ]
+        },
+        {
+         "title": "Publish, then look",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Install it from npm like everybody else and compare the checksums."
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "back",
+     "title": "Go back",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "On one computer: the version before still lies in its own folder. Nexus points to it again and starts. A database that the new version has changed must still be readable by the old one. So a new version may add to the tables, and removes nothing in the same step."
+      },
+      {
+       "kind": "text",
+       "words": "For everybody: a version on npm is not deleted. It is marked as bad and names the one to take instead. The tag in the repository stays where it is, because it shows what went out."
+      }
+     ]
+    },
+    {
+     "id": "parts",
+     "title": "The parts that live elsewhere",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Some plugins have a repository of their own. The file ",
+        {
+         "code": "plugins/official.json"
+        },
+        " names for each one the repository and the exact commit that belongs to this version. To take in a new version of a plugin, change its commit there. Then the same checks run over the whole set, because a plugin that works alone can still break with the others."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "How a pull request goes",
+         [
+          {
+           "code": "CONTRIBUTING.md"
+          }
+         ]
+        ],
+        [
+         "Coding standards",
+         [
+          {
+           "file": "docs/coding-standards.md"
+          }
+         ]
+        ],
+        [
+         "Releases and what is tested",
+         [
+          {
+           "file": "docs/release-regression.md"
+          }
+         ]
+        ],
+        [
+         "Take a release back",
+         [
+          {
+           "file": "docs/release-recovery.md"
+          }
+         ]
+        ],
+        [
+         "The pinned plugins",
+         [
+          {
+           "code": "plugins/official.json"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "jobs",
+   "documentation": "nexus",
+   "name": "Jobs",
+   "title": "Jobs",
+   "lead": "A job is a small program that Nexus runs for you. It watches something and writes to an agent when there is something to say.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "jobs"
+      },
+      {
+       "kind": "text",
+       "words": "An agent that asks every few minutes whether something has changed costs a turn each time. A script that looks costs almost nothing. So the script does the looking, and the agent is woken for the one time that matters."
+      }
+     ]
+    },
+    {
+     "id": "kinds",
+     "title": "Four kinds",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Kind",
+        "When it runs",
+        "What it does",
+        "Good for"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "reminder"
+          }
+         ],
+         "At set times",
+         "Sends a text. There is no program",
+         "\"Look through the open reviews\" every morning"
+        ],
+        [
+         [
+          {
+           "code": "script"
+          }
+         ],
+         "At set times",
+         "Runs a program, waits for its end and reads the output",
+         "Is the build green? Is the disk full?"
+        ],
+        [
+         [
+          {
+           "code": "watcher"
+          }
+         ],
+         "All the time",
+         "Each line it prints is a message. If it ends, it is started again",
+         "New mail, a log, a chat outside"
+        ],
+        [
+         [
+          {
+           "code": "subscribed"
+          }
+         ],
+         "When something happens in Nexus",
+         "Gets the event itself, so nothing has to look",
+         "An agent has finished, a file was saved"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "make",
+     "title": "Make a job",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "With the SDK for JavaScript. This one runs a script every five minutes and writes to ",
+        {
+         "code": "builder"
+        },
+        " only when the answer has changed:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "import { Nexus } from \"@egregore/nexus-sdk\";\nconst nexus = await Nexus.connect();\n\nawait nexus.jobs.create({\n  name: \"Build watch\",\n  kind: \"script\",\n  program: \"python3\",\n  args: [\"/home/me/jobs/build.py\"],\n  scheduleKind: \"interval\",\n  intervalSecs: 300,\n  notifyWhen: \"on_change\",\n  target: \"builder\",\n  message: \"The state of the build has changed:\",\n});"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The script only has to print what it found. The same requests exist over HTTP at ",
+        {
+         "code": "/api/v1/jobs"
+        },
+        "."
+       ]
+      },
+      {
+       "kind": "heading",
+       "text": "Times"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "scheduleKind",
+        "Also needed"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "interval"
+          }
+         ],
+         [
+          {
+           "code": "intervalSecs"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "daily"
+          }
+         ],
+         [
+          {
+           "code": "clockHour"
+          },
+          ", ",
+          {
+           "code": "clockMinute"
+          },
+          ", ",
+          {
+           "code": "timeZone"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "weekly"
+          }
+         ],
+         [
+          "The same, and ",
+          {
+           "code": "weekdays"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "once"
+          }
+         ],
+         [
+          {
+           "code": "runAtMs"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Always give the time zone for clock times. Without one, UTC counts."
+      }
+     ]
+    },
+    {
+     "id": "watch",
+     "title": "Write a watcher",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A watcher keeps running and prints a line when something happens. A line can be plain text, or say more:"
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "for await (const mail of newMail())        // your own function\n  console.log(JSON.stringify({\n    title: \"Mail from \" + mail.sender,\n    text: mail.subject,\n    delivery: mail.isNewsletter ? \"quiet\" : \"wake\",\n  }));"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "A watcher can be written in any language. In Python, print with ",
+        {
+         "code": "flush=True"
+        },
+        ". Otherwise the lines are kept back, and the message comes an hour late."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "wake"
+        },
+        " starts the agent's turn at once. ",
+        {
+         "code": "quiet"
+        },
+        " leaves the message for the next time the agent works."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "calm",
+     "title": "So that a job does not flood anybody",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "A watcher may send 20 messages a minute. What comes on top is counted and arrives as one message, with the last line in it.",
+        "At most four scripts run at the same time, and never the same one twice.",
+        [
+         "A script is ended after 60 seconds. You can allow it up to ten minutes with ",
+         {
+          "code": "timeoutSecs"
+         },
+         "."
+        ],
+        "An agent can be left out of a job without stopping the job for the others.",
+        "If you have stopped the agent, the job does not wake it. The run is written down as skipped."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "fail",
+     "title": "When something goes wrong",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What happens",
+        "What Nexus does"
+       ],
+       "rows": [
+        [
+         "A script ends with a fault",
+         [
+          "Writes to the agent, with the end of its output. Only with ",
+          {
+           "code": "on_change"
+          },
+          " the output must be new, so let a script always print why it failed"
+         ]
+        ],
+        [
+         "A watcher ends",
+         "Starts it again after 1 second, then 2, 4, up to one minute"
+        ],
+        [
+         "The computer was asleep at the time",
+         [
+          "Leaves this run out. With ",
+          {
+           "code": "misfirePolicy: \"run_once\""
+          },
+          " it is done once afterwards"
+         ]
+        ],
+        [
+         "Nexus was restarted in the middle",
+         "The run is marked as interrupted, and the next one comes on time"
+        ],
+        [
+         "The message could not be delivered",
+         "The run counts as failed, and a change is reported again the next time"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "job.runs()"
+        },
+        " of the SDK shows the last runs with result, duration and output."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "safe",
+     "title": "Who may do what",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A job runs a program on your computer. So an agent can only propose a script or a watcher. You see which program with which arguments, and it runs after your yes. Reminders need no permission, because they only write."
+      },
+      {
+       "kind": "text",
+       "words": "Only you can change a script or a watcher; for a reminder, whoever made it can change it too. A text or an argument that looks like a password or a key is refused, because the list of jobs is no place for it. Let the script fetch its key from the protected store of your system."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Times, rules, permissions",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/jobs.rs"
+          }
+         ]
+        ],
+        [
+         "Starting and ending programs",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/jobs_exec.rs"
+          }
+         ]
+        ],
+        [
+         "The list and the runs",
+         [
+          {
+           "file": "core/crates/nexus-store/src/repos/scheduled_jobs.rs"
+          }
+         ]
+        ],
+        [
+         "SDK",
+         [
+          {
+           "code": "nexus.jobs"
+          },
+          ": ",
+          {
+           "code": "list"
+          },
+          ", ",
+          {
+           "code": "get"
+          },
+          ", ",
+          {
+           "code": "create"
+          },
+          ", ",
+          {
+           "code": "update"
+          },
+          ", ",
+          {
+           "code": "pause"
+          },
+          ", ",
+          {
+           "code": "resume"
+          },
+          ", ",
+          {
+           "code": "runNow"
+          },
+          ", ",
+          {
+           "code": "runs"
+          },
+          ", ",
+          {
+           "code": "delete"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "start",
+   "documentation": "nexus",
+   "name": "Start here",
+   "title": "Start here",
+   "lead": "Install Nexus, start two agents and let one write to the other.",
+   "parts": [
+    {
+     "id": "need",
+     "title": "What you need",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "Linux, Windows or a Mac. On Windows with WSL, install it inside WSL if your agents run there.",
+        "Node.js 22 or newer.",
+        "One agent program that you already use and are signed in to: Claude Code, Codex, Antigravity, OpenCode or Hermes. Nexus brings none of its own. It works with the sign-in that is already on your computer."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "install",
+     "title": "1. Install",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "npm install --global @egregore/nexus\nnexus --version"
+      },
+      {
+       "kind": "text",
+       "words": "If the second command is not found, open a new terminal. Your old one does not know the new folder yet."
+      }
+     ]
+    },
+    {
+     "id": "run",
+     "title": "2. Start it",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus daemon install"
+      },
+      {
+       "kind": "text",
+       "words": "From now on Nexus runs in the background and starts with the computer. Look whether it is there:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus daemon status"
+      },
+      {
+       "kind": "text",
+       "words": "From here on you can forget that it runs. It does nothing as long as nobody asks."
+      }
+     ]
+    },
+    {
+     "id": "agent",
+     "title": "3. Start an agent",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus launch --name builder claude"
+      },
+      {
+       "kind": "text",
+       "words": "The usual window of Claude Code opens, and you can work in it as always. One thing is different: the agent does not live in this window. Close it, and builder goes on. This brings the window back:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus attach builder"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For another program write ",
+        {
+         "code": "codex"
+        },
+        ", ",
+        {
+         "code": "agy"
+        },
+        ", ",
+        {
+         "code": "opencode"
+        },
+        " or ",
+        {
+         "code": "hermes"
+        },
+        " in place of ",
+        {
+         "code": "claude"
+        },
+        ". What belongs to Nexus stands before this word, what belongs to the program stands after it."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "write",
+     "title": "4. Write to it",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "In a second terminal:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus members\nnexus dm builder -m \"Which folder are you in?\""
+      },
+      {
+       "kind": "text",
+       "words": "Look at the first window. The message has arrived there, and builder answers. Nobody had to press a key, and builder did not have to look into a mailbox."
+      }
+     ]
+    },
+    {
+     "id": "two",
+     "title": "5. Let two agents talk",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Start a second one, this time without a window:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus launch --headless --name reviewer claude"
+      },
+      {
+       "kind": "text",
+       "words": "Now tell builder in its window:"
+      },
+      {
+       "kind": "quote",
+       "words": [
+        "Write a small function that turns a date into words. When you are done, ask reviewer with ",
+        {
+         "code": "nexus dm"
+        },
+        " to check it, and repair what it finds."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "builder writes the function and sends a message. reviewer wakes up, reads the file and answers. builder wakes up again and goes on. You have not copied anything from one window to the other. This is what Nexus is for."
+      }
+     ]
+    },
+    {
+     "id": "stuck",
+     "title": "If something does not work",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "What to do"
+       ],
+       "rows": [
+        [
+         "The agent window asks for a sign-in",
+         "Sign in once with the program itself, without Nexus. Then start the agent again"
+        ],
+        [
+         [
+          {
+           "code": "nexus members"
+          },
+          " does not show the agent"
+         ],
+         "Wait half a minute. The first start takes longest"
+        ],
+        [
+         "The message arrives, but there is no answer",
+         [
+          "The agent is asking you something in its window. ",
+          {
+           "code": "nexus attach"
+          },
+          " shows it"
+         ]
+        ],
+        [
+         "Something else",
+         [
+          {
+           "code": "nexus logs"
+          },
+          " names the reason. More is on the page ",
+          {
+           "page": "trouble",
+           "text": "When something is wrong"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "next",
+     "title": "Where to go from here",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You want to",
+        "Read"
+       ],
+       "rows": [
+        [
+         "Understand what has just happened",
+         [
+          {
+           "page": "daemon",
+           "text": "The daemon"
+          }
+         ]
+        ],
+        [
+         "Have something watched for you",
+         [
+          {
+           "page": "jobs",
+           "text": "Jobs"
+          }
+         ]
+        ],
+        [
+         "Write a program of your own",
+         [
+          {
+           "page": "sdk",
+           "text": "SDK"
+          }
+         ]
+        ],
+        [
+         "Bring in your phone or a second computer",
+         [
+          {
+           "page": "gateway",
+           "text": "Gateway"
+          }
+         ]
+        ],
+        [
+         "Give agents tools",
+         [
+          {
+           "page": "hub",
+           "text": "MCP hub"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "message": {
+   "says": "The parts a message passes. The dashed lines are places where a hook can sit.",
+   "height": 400,
+   "zones": [
+    {
+     "name": "Daemon",
+     "x": 20,
+     "y": 0,
+     "w": 49,
+     "h": 400
+    }
+   ],
+   "parts": {
+    "you": {
+     "name": "Sender",
+     "note": "you, an agent, a script",
+     "sign": "person",
+     "tone": "yours",
+     "x": 0,
+     "y": 58,
+     "w": 14,
+     "h": 58,
+     "says": "Gets a receipt as soon as the message is written down."
+    },
+    "hook": {
+     "name": "Hook",
+     "note": "before sending",
+     "sign": "code",
+     "tone": "plugin",
+     "dashed": true,
+     "x": 0,
+     "y": 170,
+     "w": 15,
+     "h": 58,
+     "says": "May change the text or refuse. It is asked before the message exists, so a refused one leaves no trace at the receiver.",
+     "files": [
+      "core/crates/nexus-bus/src/service.rs",
+      "docs/hooks.md"
+     ]
+    },
+    "bus": {
+     "name": "Bus",
+     "note": "accepts",
+     "sign": "box",
+     "x": 24,
+     "y": 58,
+     "w": 15,
+     "h": 58,
+     "says": "Finds out who the message is for: one agent, or everybody in a thread. Names become fixed numbers here, so a rename on the way does no harm.",
+     "files": [
+      "core/crates/nexus-bus/src/service.rs"
+     ]
+    },
+    "box": {
+     "name": "Inbox",
+     "note": "in transport.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 24,
+     "y": 170,
+     "w": 15,
+     "h": 58,
+     "says": "One line for each receiver, with its state. It is written before the bell rings; so a crash in between loses nothing.",
+     "files": [
+      "core/crates/nexus-store/src/repos/inbox.rs"
+     ]
+    },
+    "loop": {
+     "name": "Loop of the agent",
+     "note": "woken by a bell",
+     "sign": "loop",
+     "x": 49,
+     "y": 170,
+     "w": 18,
+     "h": 58,
+     "says": "Takes all that waits and makes one turn of it. If the agent is busy, it waits until the turn is over.",
+     "files": [
+      "core/crates/nexus-dispatch/src/event_loop.rs"
+     ]
+    },
+    "conf": {
+     "name": "Proof",
+     "note": "has it arrived?",
+     "sign": "check",
+     "tone": "check",
+     "x": 49,
+     "y": 58,
+     "w": 18,
+     "h": 58,
+     "says": "Looks for the message in the request to the model, or in the program's own record. What stands on the screen does not count.",
+     "files": [
+      "core/crates/nexus/src/daemon/delivery_confirmation.rs"
+     ]
+    },
+    "plug": {
+     "name": "Plugins that listen",
+     "note": "message.accepted",
+     "sign": "plug",
+     "tone": "plugin",
+     "dashed": true,
+     "x": 35,
+     "y": 310,
+     "w": 21,
+     "h": 56,
+     "says": "Are told for certain, also after a restart. Therefore the same message can come twice.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_hooks.rs"
+     ]
+    },
+    "ag": {
+     "name": "Agent program",
+     "note": "in a window or behind",
+     "sign": "term",
+     "tone": "agent",
+     "x": 77,
+     "y": 170,
+     "w": 23,
+     "h": 58,
+     "says": "Has hooks of its own. Nexus translates them, for example the question before a command.",
+     "files": [
+      "core/crates/nexus/src/daemon/hook_decisions.rs"
+     ]
+    },
+    "px": {
+     "name": "Its own record",
+     "note": "what it took in",
+     "sign": "store",
+     "tone": "agent",
+     "x": 77,
+     "y": 58,
+     "w": 23,
+     "h": 58,
+     "says": "The agent program writes down what it has taken in. Nexus looks for the message there.",
+     "files": [
+      "core/crates/nexus/src/daemon/delivery_confirmation.rs"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "you",
+     "to": "bus",
+     "word": "1",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "bus",
+     "to": "box",
+     "word": "2",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      2,
+      0
+     ]
+    },
+    {
+     "from": "box",
+     "to": "loop",
+     "word": "3",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "loop",
+     "to": "ag",
+     "word": "4",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "ag",
+     "to": "px",
+     "word": "5",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      2,
+      0
+     ]
+    },
+    {
+     "from": "px",
+     "to": "conf",
+     "word": "6",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "conf",
+     "to": "bus",
+     "word": "receipt",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "hook",
+     "to": "bus",
+     "word": "asked",
+     "sides": "rl",
+     "bend": 19.5,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      18
+     ],
+     "shift": [
+      0,
+      22
+     ],
+     "dashed": true
+    },
+    {
+     "from": "box",
+     "to": "plug",
+     "word": "told",
+     "sides": "bt",
+     "bend": 268,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ],
+     "dashed": true
+    }
+   ],
+   "ways": [
+    {
+     "name": "From Send to delivered",
+     "steps": [
+      [
+       "you",
+       "presses Send.",
+       "\"Hi\""
+      ],
+      [
+       "bus",
+       "finds out who it is for, and accepts.",
+       "\"Hi\""
+      ],
+      [
+       "box",
+       "holds one line for each receiver.",
+       "write"
+      ],
+      [
+       "loop",
+       "wakes up and takes all that waits.",
+       "ring"
+      ],
+      [
+       "ag",
+       "gets it as one turn.",
+       "\"Hi\""
+      ],
+      [
+       "px",
+       "has a line: this was taken in.",
+       "writes"
+      ],
+      [
+       "conf",
+       "has found it. That is the proof.",
+       "seen"
+      ],
+      [
+       "bus",
+       "marks it as delivered.",
+       "delivered"
+      ],
+      [
+       "you",
+       "sees it.",
+       "delivered"
+      ]
+     ]
+    },
+    {
+     "name": "With a hook in between",
+     "steps": [
+      [
+       "you",
+       "presses Send.",
+       "\"Deploy\""
+      ],
+      [
+       "bus",
+       "stops before accepting.",
+       "\"Deploy\""
+      ],
+      [
+       "hook",
+       "reads the text and says no.",
+       "may it?"
+      ],
+      [
+       "bus",
+       "refuses. Nothing was written down, nobody was woken.",
+       "no"
+      ],
+      [
+       "you",
+       "hears why.",
+       "refused"
+      ]
+     ]
+    }
+   ]
+  },
+  "identity": {
+   "says": "What happens between a request and a yes or no. The agent does not say who it is. Nexus finds it out.",
+   "height": 392,
+   "zones": [
+    {
+     "name": "Daemon",
+     "x": 26,
+     "y": 0,
+     "w": 74,
+     "h": 392
+    }
+   ],
+   "parts": {
+    "ag": {
+     "name": "Agent",
+     "note": "and all it starts",
+     "sign": "term",
+     "tone": "agent",
+     "x": 0,
+     "y": 44,
+     "w": 20,
+     "h": 62,
+     "says": "Runs a command such as nexus dm. It does not have to say who it is."
+    },
+    "os": {
+     "name": "Operating system",
+     "note": "knows who calls",
+     "sign": "hex",
+     "tone": "outside",
+     "dashed": true,
+     "x": 0,
+     "y": 178,
+     "w": 20,
+     "h": 62,
+     "says": "Tells Nexus which process is at the other end. The caller has no say in this."
+    },
+    "sig": {
+     "name": "Proof",
+     "note": "fresh for each call",
+     "sign": "key",
+     "tone": "check",
+     "x": 31,
+     "y": 44,
+     "w": 18,
+     "h": 62,
+     "says": "Each call is signed with the key of the session. The key is handed to the session at its start. It never stands in the environment, so no program that prints its variables can give it away."
+    },
+    "ses": {
+     "name": "Session",
+     "note": "up to the agent",
+     "sign": "split",
+     "tone": "check",
+     "x": 31,
+     "y": 178,
+     "w": 18,
+     "h": 62,
+     "says": "Nexus goes from the calling process upwards until it finds the session of an agent that it has started itself.",
+     "files": [
+      "core/crates/nexus/src/daemon/handle_binding.rs"
+     ]
+    },
+    "per": {
+     "name": "No session",
+     "note": "you, or a script?",
+     "sign": "person",
+     "tone": "check",
+     "x": 31,
+     "y": 306,
+     "w": 18,
+     "h": 62,
+     "says": "A call that belongs to no agent is yours if it comes from your own terminal. A script gets an identity of its own, and its messages carry a mark until you have registered it.",
+     "files": [
+      "core/crates/nexus/src/operator_provenance.rs"
+     ]
+    },
+    "rec": {
+     "name": "Record",
+     "note": "name, rank, owner",
+     "sign": "list",
+     "tone": "kept",
+     "x": 57,
+     "y": 44,
+     "w": 17,
+     "h": 62,
+     "says": "The only place where a name and a rank come from.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "rule": {
+     "name": "Table of rights",
+     "note": "which rank may what",
+     "sign": "list",
+     "tone": "check",
+     "x": 57,
+     "y": 178,
+     "w": 17,
+     "h": 62,
+     "says": "One table for the daemon and the Gateway, so both always say the same.",
+     "files": [
+      "gateway/src/server/permissions/actions.json",
+      "core/crates/nexus-identity/src/permissions.rs"
+     ]
+    },
+    "tool": {
+     "name": "Tools",
+     "note": "rules for each agent",
+     "sign": "plug",
+     "tone": "check",
+     "x": 57,
+     "y": 306,
+     "w": 17,
+     "h": 62,
+     "says": "Asked when the agent lists its tools, and again when it uses one. A no always wins.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/grants.rs"
+     ]
+    },
+    "ok": {
+     "name": "Yes or no",
+     "note": "for this one request",
+     "sign": "check",
+     "main": true,
+     "x": 82,
+     "y": 178,
+     "w": 15,
+     "h": 62,
+     "says": "Nothing is remembered. The next request is checked again, therefore a change of rights counts at once."
+    }
+   },
+   "lines": [
+    {
+     "from": "ag",
+     "to": "sig",
+     "word": "signs",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "os",
+     "to": "ses",
+     "word": "process",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "os",
+     "to": "per",
+     "sides": "bl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "sig",
+     "to": "rec",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ses",
+     "to": "rec",
+     "sides": "rl",
+     "bend": 53,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      18
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "per",
+     "to": "rule",
+     "sides": "rl",
+     "bend": 53,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      18
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "rec",
+     "to": "rule",
+     "word": "rank",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      3,
+      0
+     ]
+    },
+    {
+     "from": "rule",
+     "to": "ok",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tool",
+     "to": "ok",
+     "sides": "rb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "builder writes",
+     "steps": [
+      [
+       "ag",
+       "runs nexus dm. It says nothing about itself.",
+       "dm"
+      ],
+      [
+       "sig",
+       "is made new for this call.",
+       "proof"
+      ],
+      [
+       "rec",
+       "says: this is builder, an ordinary agent.",
+       "builder"
+      ],
+      [
+       "rule",
+       "knows what an agent may do.",
+       "rank"
+      ],
+      [
+       "ok",
+       "says yes, this time.",
+       "yes"
+      ]
+     ]
+    },
+    {
+     "name": "A script that builder started",
+     "steps": [
+      [
+       "os",
+       "names the process of the script.",
+       "process"
+      ],
+      [
+       "ses",
+       "goes upwards and finds the session of builder.",
+       "builder"
+      ],
+      [
+       "rec",
+       "gives the name and the rank of builder.",
+       "builder"
+      ],
+      [
+       "rule",
+       "knows what builder may do.",
+       "rank"
+      ],
+      [
+       "ok",
+       "says yes. The script writes as builder.",
+       "yes"
+      ]
+     ]
+    },
+    {
+     "name": "A program that belongs to nobody",
+     "steps": [
+      [
+       "os",
+       "names a process that no agent has started.",
+       "process"
+      ],
+      [
+       "per",
+       "is it you in a terminal? No. So it gets an identity of its own, as a script.",
+       "script"
+      ],
+      [
+       "rule",
+       "knows what a script may do.",
+       "rank"
+      ],
+      [
+       "ok",
+       "says yes or no. Its messages carry a mark, because you have not registered it.",
+       "marked"
+      ]
+     ]
+    }
+   ]
+  },
+  "transport": {
+   "says": "Five doors, one store, three kinds of receivers.",
+   "height": 390,
+   "zones": [
+    {
+     "name": "Nexus",
+     "x": 30,
+     "y": 0,
+     "w": 36,
+     "h": 390
+    }
+   ],
+   "parts": {
+    "cmd": {
+     "name": "nexus bus",
+     "note": "command",
+     "sign": "term",
+     "tone": "yours",
+     "x": 0,
+     "y": 20,
+     "w": 21,
+     "h": 46,
+     "says": "For scripts."
+    },
+    "http": {
+     "name": "HTTP, WebSocket",
+     "note": "Gateway",
+     "sign": "cloud",
+     "tone": "plugin",
+     "x": 0,
+     "y": 86,
+     "w": 21,
+     "h": 46,
+     "says": "For programs on other computers, and for those that want to stay connected."
+    },
+    "tool": {
+     "name": "Tool",
+     "note": "for agents",
+     "sign": "plug",
+     "tone": "agent",
+     "x": 0,
+     "y": 152,
+     "w": 21,
+     "h": 46,
+     "says": "The same operations as a tool an agent can call."
+    },
+    "sdk": {
+     "name": "SDK",
+     "note": "Python, JavaScript",
+     "sign": "code",
+     "tone": "yours",
+     "x": 0,
+     "y": 218,
+     "w": 21,
+     "h": 46,
+     "says": "The same as functions.",
+     "files": [
+      "sdk/python/src/egregore/nexus/_nexus.py"
+     ]
+    },
+    "hook": {
+     "name": "Source",
+     "note": "a build server",
+     "sign": "bell",
+     "tone": "outside",
+     "x": 0,
+     "y": 284,
+     "w": 21,
+     "h": 46,
+     "says": "A signed call from outside becomes a message on a topic."
+    },
+    "adr": {
+     "name": "Address book",
+     "note": "who owns which name?",
+     "sign": "list",
+     "main": true,
+     "x": 34,
+     "y": 74,
+     "w": 28,
+     "h": 62,
+     "says": "A name belongs to whoever registered it. Nobody else can fetch what is meant for it.",
+     "files": [
+      "core/crates/nexus/src/daemon/consumer_bus.rs"
+     ]
+    },
+    "st": {
+     "name": "Parcels",
+     "note": "bytes, untouched",
+     "sign": "box",
+     "tone": "kept",
+     "x": 34,
+     "y": 186,
+     "w": 28,
+     "h": 62,
+     "says": "Waiting, handed out, put aside. The content is never read, only kept.",
+     "files": [
+      "core/crates/nexus-store/src/repos/consumer_bus.rs"
+     ]
+    },
+    "clk": {
+     "name": "Clock",
+     "note": "30 s in hand, 30 min waiting",
+     "sign": "clock",
+     "x": 34,
+     "y": 298,
+     "w": 28,
+     "h": 56,
+     "says": "If nobody says done in time, the parcel is free again.",
+     "files": [
+      "core/crates/nexus-store/src/repos/consumer_bus.rs"
+     ]
+    },
+    "prog": {
+     "name": "Your program",
+     "note": "fetches, says done",
+     "sign": "code",
+     "tone": "yours",
+     "x": 76,
+     "y": 40,
+     "w": 24,
+     "h": 56,
+     "says": "Gets the bytes as they were sent."
+    },
+    "ag": {
+     "name": "Agent",
+     "note": "through its adapter",
+     "sign": "term",
+     "tone": "agent",
+     "x": 76,
+     "y": 168,
+     "w": 24,
+     "h": 62,
+     "says": "The only place where bytes become words. What is not text arrives as base64.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/mod.rs"
+     ]
+    },
+    "far": {
+     "name": "Another Nexus",
+     "note": "name@computer",
+     "sign": "phone",
+     "tone": "outside",
+     "x": 76,
+     "y": 298,
+     "w": 24,
+     "h": 56,
+     "says": "Looks the name up in its own address book. The sender's Nexus does not know the names over there.",
+     "files": [
+      "gateway/src/server/peer/manager.ts"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "cmd",
+     "to": "adr",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -12
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "http",
+     "to": "adr",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -4
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tool",
+     "to": "adr",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      4
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "sdk",
+     "to": "adr",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      12
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "hook",
+     "to": "adr",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      20
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "adr",
+     "to": "st",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "clk",
+     "to": "st",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "st",
+     "to": "prog",
+     "sides": "rl",
+     "bend": 71,
+     "out": [
+      0,
+      -12
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "st",
+     "to": "ag",
+     "sides": "rl",
+     "bend": 71,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "st",
+     "to": "far",
+     "sides": "rl",
+     "bend": 71,
+     "out": [
+      0,
+      12
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A picture for a program",
+     "steps": [
+      [
+       "sdk",
+       "sends bytes to resizer.",
+       "picture"
+      ],
+      [
+       "adr",
+       "knows whose name that is.",
+       "to: resizer"
+      ],
+      [
+       "st",
+       "keeps the parcel closed.",
+       "parcel"
+      ],
+      [
+       "prog",
+       "fetches it, works, and says done.",
+       "parcel"
+      ],
+      [
+       "st",
+       "may forget it now.",
+       "done"
+      ]
+     ]
+    },
+    {
+     "name": "Words for an agent",
+     "steps": [
+      [
+       "cmd",
+       "sends a sentence to builder.",
+       "sentence"
+      ],
+      [
+       "adr",
+       "sees: this name is an agent.",
+       "to: builder"
+      ],
+      [
+       "st",
+       "keeps it.",
+       "parcel"
+      ],
+      [
+       "ag",
+       "gets it opened, as a message.",
+       "\"Hi\""
+      ]
+     ]
+    },
+    {
+     "name": "Nobody says done",
+     "steps": [
+      [
+       "st",
+       "has handed the parcel out.",
+       ""
+      ],
+      [
+       "prog",
+       "crashes in the middle.",
+       "parcel"
+      ],
+      [
+       "clk",
+       "counts 30 seconds.",
+       ""
+      ],
+      [
+       "st",
+       "has the parcel free again.",
+       "again"
+      ],
+      [
+       "prog",
+       "another one fetches it.",
+       "2nd try"
+      ]
+     ]
+    }
+   ]
+  },
+  "programs": {
+   "says": "Two ways to run an agent, side by side. The daemon treats both alike; only the last step differs.",
+   "height": 470,
+   "zones": [
+    {
+     "name": "Daemon",
+     "x": 0,
+     "y": 0,
+     "w": 100,
+     "h": 112
+    },
+    {
+     "name": "In the background",
+     "x": 0,
+     "y": 140,
+     "w": 47,
+     "h": 330
+    },
+    {
+     "name": "In a window",
+     "x": 53,
+     "y": 140,
+     "w": 47,
+     "h": 330
+    }
+   ],
+   "parts": {
+    "con": {
+     "name": "What it is",
+     "note": "Harness, one per program",
+     "sign": "list",
+     "x": 3,
+     "y": 36,
+     "w": 26,
+     "h": 56,
+     "says": "Answers questions before anything runs: Does it have a window? Can it take up an old conversation? Which hooks does it have? What is not declared counts as missing.",
+     "files": [
+      "core/crates/harness/core/src/lib.rs",
+      "core/crates/nexus/src/harness_registry.rs"
+     ]
+    },
+    "tur": {
+     "name": "One turn",
+     "note": "the same for both",
+     "sign": "hex",
+     "main": true,
+     "x": 37,
+     "y": 36,
+     "w": 26,
+     "h": 56,
+     "says": "\"Here is a message, tell me when you have it, tell me when you are done.\" The rest of the daemon knows only this.",
+     "files": [
+      "core/crates/nexus-dispatch/src/event_loop.rs"
+     ]
+    },
+    "ada": {
+     "name": "How it runs",
+     "note": "Adapter, one per agent",
+     "sign": "plug",
+     "x": 71,
+     "y": 36,
+     "w": 26,
+     "h": 56,
+     "says": "Four things have to be there: start, take up again, hand over a message, report what happens.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/mod.rs"
+     ]
+    },
+    "eng": {
+     "name": "ACP engine",
+     "note": "one for all programs",
+     "sign": "pipe",
+     "x": 8,
+     "y": 182,
+     "w": 31,
+     "h": 58,
+     "says": "Waits, stops, and counts silence. This is hard to get right, so it exists only once.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/engine.rs"
+     ]
+    },
+    "bri": {
+     "name": "Adapter program",
+     "note": "only Claude and Codex",
+     "sign": "split",
+     "tone": "agent",
+     "x": 8,
+     "y": 278,
+     "w": 31,
+     "h": 50,
+     "says": "Translates between ACP and the program's own language. OpenCode, Hermes and agy do not need it.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/engine.rs"
+     ]
+    },
+    "p1": {
+     "name": "Agent program",
+     "note": "reads and writes plain lines",
+     "sign": "code",
+     "tone": "agent",
+     "x": 8,
+     "y": 378,
+     "w": 31,
+     "h": 56,
+     "says": "Says itself when it is done, with a reason."
+    },
+    "pty": {
+     "name": "Terminal transport",
+     "note": "types instead of speaking",
+     "sign": "term",
+     "x": 56,
+     "y": 182,
+     "w": 41,
+     "h": 46,
+     "says": "The one exchange compared with ACP: it pastes the message as one block and presses Enter. It types a text only once, even when unsure.",
+     "files": [
+      "core/crates/nexus/src/daemon/pty_transport.rs"
+     ]
+    },
+    "mux": {
+     "name": "mux-host",
+     "note": "holds the terminal",
+     "sign": "win",
+     "x": 56,
+     "y": 262,
+     "w": 22,
+     "h": 66,
+     "says": "A program of its own for each agent, outside the daemon. So the daemon can be updated while the agent works, and several windows can show the same agent.",
+     "files": [
+      "core/crates/nexus-mux/src/lib.rs"
+     ]
+    },
+    "rec": {
+     "name": "Its record",
+     "note": "file of the program",
+     "sign": "store",
+     "tone": "kept",
+     "x": 83,
+     "y": 262,
+     "w": 14,
+     "h": 66,
+     "says": "What the program writes down itself. From here Nexus learns what was really taken, said and finished. The screen only shows letters.",
+     "files": [
+      "core/crates/nexus/src/daemon/delivery_confirmation.rs"
+     ]
+    },
+    "p2": {
+     "name": "Agent program",
+     "note": "thinks a person is typing",
+     "sign": "term",
+     "tone": "agent",
+     "x": 56,
+     "y": 378,
+     "w": 41,
+     "h": 56,
+     "says": "The same program you would start by hand."
+    }
+   },
+   "lines": [
+    {
+     "from": "con",
+     "to": "tur",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tur",
+     "to": "ada",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tur",
+     "to": "eng",
+     "word": "a sentence",
+     "sides": "bt",
+     "bend": 126,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tur",
+     "to": "pty",
+     "word": "a turn",
+     "sides": "bt",
+     "bend": 126,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "eng",
+     "to": "bri",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "bri",
+     "to": "p1",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "pty",
+     "to": "mux",
+     "sides": "bt",
+     "out": [
+      -9.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "mux",
+     "to": "p2",
+     "word": "keys, picture",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      -9.5,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "p2",
+     "to": "rec",
+     "word": "writes",
+     "sides": "tb",
+     "out": [
+      13.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "rec",
+     "to": "tur",
+     "word": "what became of it",
+     "sides": "tb",
+     "bend": 171,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      9,
+      0
+     ],
+     "shift": [
+      14,
+      0
+     ],
+     "dashed": true
+    }
+   ],
+   "ways": [
+    {
+     "name": "A turn in the background",
+     "steps": [
+      [
+       "tur",
+       "has a message for the agent.",
+       "\"Hi\""
+      ],
+      [
+       "eng",
+       "says it as one clear sentence.",
+       "sentence"
+      ],
+      [
+       "bri",
+       "translates, if the program needs that.",
+       "sentence"
+      ],
+      [
+       "p1",
+       "answers piece by piece, and says when it is done.",
+       "\"Hi\""
+      ]
+     ]
+    },
+    {
+     "name": "A turn in a window",
+     "steps": [
+      [
+       "tur",
+       "has the same message.",
+       "\"Hi\""
+      ],
+      [
+       "pty",
+       "turns it into something to type.",
+       "\"Hi\""
+      ],
+      [
+       "mux",
+       "presses the keys.",
+       "keys"
+      ],
+      [
+       "p2",
+       "believes a person is typing.",
+       "keys"
+      ],
+      [
+       "rec",
+       "gets a line: this was taken in.",
+       "writes"
+      ],
+      [
+       "tur",
+       "reads the line. Now it is sure.",
+       "taken"
+      ]
+     ]
+    }
+   ]
+  },
+  "whole": {
+   "says": "Press a part to see what it does and where its code is, or follow one of the ways below.",
+   "height": 590,
+   "zones": [
+    {
+     "name": "Who asks",
+     "x": 0,
+     "y": 0,
+     "w": 100,
+     "h": 104
+    },
+    {
+     "name": "Nexus on your computer",
+     "x": 0,
+     "y": 130,
+     "w": 100,
+     "h": 206
+    },
+    {
+     "name": "Agents, on your computer",
+     "x": 0,
+     "y": 362,
+     "w": 70,
+     "h": 228
+    }
+   ],
+   "parts": {
+    "lens": {
+     "name": "Your app",
+     "note": "shows and steers",
+     "sign": "win",
+     "tone": "yours",
+     "x": 3,
+     "y": 32,
+     "w": 20,
+     "h": 54,
+     "says": "A program like any other to the daemon. It shows everything and decides nothing about agents. Its commands are signed, so that no other program can press a button in your name.",
+     "files": [
+      "core/crates/nexus/src/daemon/operator_proof.rs"
+     ]
+    },
+    "cli": {
+     "name": "nexus command",
+     "note": "you, agents, scripts",
+     "sign": "term",
+     "tone": "yours",
+     "x": 28,
+     "y": 32,
+     "w": 20,
+     "h": 54,
+     "says": "The same command for people, agents and scripts. It lives for a moment: it finds the daemon, hands over one request and ends.",
+     "files": [
+      "core/crates/nexus/src/cli/ambient.rs"
+     ]
+    },
+    "sdk": {
+     "name": "SDK, browser",
+     "note": "other programs",
+     "sign": "code",
+     "tone": "yours",
+     "x": 53,
+     "y": 32,
+     "w": 18,
+     "h": 54,
+     "says": "Programs that stay connected. They talk to the Gateway, so they work the same from this computer and from outside.",
+     "files": [
+      "sdk/python/src/egregore/nexus/_nexus.py"
+     ]
+    },
+    "far": {
+     "name": "Phone, other Nexus",
+     "note": "over the network",
+     "sign": "phone",
+     "tone": "outside",
+     "x": 77,
+     "y": 32,
+     "w": 20,
+     "h": 54,
+     "says": "Never reaches the daemon itself. The Gateway checks who it is first.",
+     "files": [
+      "gateway/src/server/peer/manager.ts"
+     ]
+    },
+    "daemon": {
+     "name": "nexus daemon",
+     "note": "decides, starts, writes down",
+     "sign": "hex",
+     "main": true,
+     "holds": [
+      "Identity",
+      "Messages",
+      "Agents",
+      "Jobs",
+      "Events"
+     ],
+     "x": 12,
+     "y": 176,
+     "w": 40,
+     "h": 88,
+     "says": "The one program that knows who is who, what may happen, and what is still to be done. Everything else can crash and come back, because the truth is only here.",
+     "files": [
+      "core/crates/nexus/src/daemon/app.rs",
+      "core/crates/nexus/src/daemon/daemon_ipc.rs"
+     ]
+    },
+    "gw": {
+     "name": "Gateway",
+     "note": "the door outward",
+     "sign": "door",
+     "tone": "plugin",
+     "x": 62,
+     "y": 176,
+     "w": 20,
+     "h": 60,
+     "says": "A plugin of its own. It speaks HTTP and WebSocket, keeps the links to other computers and the history for the screens. If it is down, agents on this computer go on talking to each other.",
+     "files": [
+      "gateway/src/server/store/migrations.ts"
+     ]
+    },
+    "db": {
+     "name": "nexus.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 12,
+     "y": 284,
+     "w": 19,
+     "h": 38,
+     "says": "Everything that has to stay: agents, rights, messages, jobs. Only the daemon opens it.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "tdb": {
+     "name": "transport.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 33,
+     "y": 284,
+     "w": 19,
+     "h": 38,
+     "says": "What is on its way right now. A file of its own, so that heavy traffic never holds up the questions of who is who.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "sdb": {
+     "name": "stream.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 62,
+     "y": 284,
+     "w": 20,
+     "h": 38,
+     "says": "How far each viewer from outside has read. It belongs to the Gateway and may be lost."
+    },
+    "acp": {
+     "name": "Agent, background",
+     "note": "speaks ACP",
+     "sign": "hex",
+     "tone": "agent",
+     "x": 41,
+     "y": 506,
+     "w": 26,
+     "h": 60,
+     "says": "Runs without a window. The daemon talks to it in clear sentences over its standard input and output.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/engine.rs"
+     ]
+    },
+    "mux": {
+     "name": "Terminal holder",
+     "note": "mux-host, one per agent",
+     "sign": "term",
+     "x": 3,
+     "y": 410,
+     "w": 24,
+     "h": 60,
+     "says": "Holds the terminal of one agent. The daemon can be restarted, and the agent does not notice.",
+     "files": [
+      "core/crates/nexus-mux/src/lib.rs"
+     ]
+    },
+    "tui": {
+     "name": "Agent, in a window",
+     "note": "the real program",
+     "sign": "win",
+     "tone": "agent",
+     "x": 41,
+     "y": 410,
+     "w": 26,
+     "h": 60,
+     "says": "The same Claude or Codex that you would start by hand.",
+     "files": [
+      "core/crates/nexus/src/daemon/pty_transport.rs"
+     ]
+    },
+    "model": {
+     "name": "Model",
+     "note": "Anthropic, OpenAI, Google",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 79,
+     "y": 410,
+     "w": 21,
+     "h": 156,
+     "says": "Somebody else's computer. The agent sends its requests there."
+    }
+   },
+   "lines": [
+    {
+     "from": "lens",
+     "to": "daemon",
+     "word": "signed",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      -12,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "cli",
+     "to": "daemon",
+     "word": "private socket",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      6,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "sdk",
+     "to": "gw",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      -4,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "far",
+     "to": "gw",
+     "word": "encrypted",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      5,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "daemon",
+     "word": "asks",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -14
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "daemon",
+     "to": "db",
+     "sides": "bt",
+     "out": [
+      -10.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "daemon",
+     "to": "tdb",
+     "sides": "bt",
+     "out": [
+      10.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "sdb",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "daemon",
+     "to": "mux",
+     "sides": "bt",
+     "bend": 348,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      12,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "daemon",
+     "to": "acp",
+     "word": "ACP",
+     "sides": "bl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -12
+     ]
+    },
+    {
+     "from": "mux",
+     "to": "tui",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "tui",
+     "to": "model",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -48
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "acp",
+     "to": "model",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      48
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A message to an agent",
+     "steps": [
+      [
+       "cli",
+       "hands the text to the daemon.",
+       "\"Is it green?\""
+      ],
+      [
+       "daemon",
+       "sees which process is calling, and checks the right to write.",
+       "\"Is it green?\""
+      ],
+      [
+       "tdb",
+       "keeps the message before anything else happens.",
+       "write"
+      ],
+      [
+       "daemon",
+       "wakes the agent, or starts it again if it is off.",
+       "written"
+      ],
+      [
+       "mux",
+       "types the message into the window.",
+       "\"Is it green?\""
+      ],
+      [
+       "tui",
+       "takes it and writes it into its own record. Nexus finds it there: delivered.",
+       "keys"
+      ],
+      [
+       "model",
+       "gets it with the next request.",
+       "request"
+      ]
+     ]
+    },
+    {
+     "name": "A command from an app",
+     "steps": [
+      [
+       "lens",
+       "signs the command.",
+       "stop"
+      ],
+      [
+       "daemon",
+       "checks the signature and that it is not older than a minute.",
+       "stop"
+      ],
+      [
+       "db",
+       "gets a line, so that the same click cannot act twice.",
+       "once"
+      ],
+      [
+       "daemon",
+       "carries it out and tells all windows.",
+       " done"
+      ]
+     ]
+    },
+    {
+     "name": "From another computer",
+     "steps": [
+      [
+       "far",
+       "comes over an encrypted link.",
+       "hello"
+      ],
+      [
+       "gw",
+       "checks the link and what it may see.",
+       "hello"
+      ],
+      [
+       "daemon",
+       "treats it like any other caller, with fewer rights.",
+       "hello"
+      ],
+      [
+       "acp",
+       "gets the message, from name@computer.",
+       "hello"
+      ]
+     ]
+    }
+   ]
+  },
+  "inside": {
+   "says": "From left to right: an order comes in, is written down, is worked off, and everybody who watches is told.",
+   "height": 430,
+   "zones": [
+    {
+     "name": "Door",
+     "x": 0,
+     "y": 0,
+     "w": 19,
+     "h": 430
+    },
+    {
+     "name": "Queue",
+     "x": 22,
+     "y": 0,
+     "w": 19,
+     "h": 430
+    },
+    {
+     "name": "Work",
+     "x": 44,
+     "y": 0,
+     "w": 32,
+     "h": 430
+    },
+    {
+     "name": "Result",
+     "x": 79,
+     "y": 0,
+     "w": 21,
+     "h": 430
+    }
+   ],
+   "parts": {
+    "door": {
+     "name": "Socket",
+     "note": "who are you?",
+     "sign": "door",
+     "tone": "check",
+     "x": 2,
+     "y": 90,
+     "w": 15,
+     "h": 64,
+     "says": "Only your user can open it. The operating system says which program is calling, and that is compared with the key.",
+     "files": [
+      "core/crates/nexus/src/daemon/daemon_ipc.rs",
+      "core/crates/nexus/src/daemon/handle_binding.rs"
+     ]
+    },
+    "live": {
+     "name": "Live line",
+     "note": "for watchers",
+     "sign": "pipe",
+     "x": 2,
+     "y": 300,
+     "w": 15,
+     "h": 64,
+     "says": "An app stays connected here and is told each thing as it happens. Nobody has to ask again and again.",
+     "files": [
+      "core/crates/nexus/src/daemon/core_events.rs"
+     ]
+    },
+    "queue": {
+     "name": "Orders",
+     "note": "written first",
+     "sign": "list",
+     "tone": "kept",
+     "x": 24,
+     "y": 90,
+     "w": 15,
+     "h": 64,
+     "says": "Each order is a line in the database first. After a crash the daemon sees what it had begun and does not begin it twice.",
+     "files": [
+      "core/crates/nexus/src/daemon/command_worker.rs"
+     ]
+    },
+    "route": {
+     "name": "Router",
+     "note": "one place for every order",
+     "sign": "split",
+     "x": 46.5,
+     "y": 50,
+     "w": 27,
+     "h": 48,
+     "says": "Decides which service does it. There is only one such place, so a rule cannot be forgotten in a second one.",
+     "files": [
+      "core/crates/nexus/src/daemon/routing.rs"
+     ]
+    },
+    "id": {
+     "name": "Identity",
+     "note": "who, rights",
+     "sign": "key",
+     "tone": "check",
+     "x": 46.5,
+     "y": 122,
+     "w": 12.5,
+     "h": 54,
+     "says": "Agents, names, ranks.",
+     "files": [
+      "core/crates/nexus-identity/src/permissions.rs"
+     ]
+    },
+    "bus": {
+     "name": "Bus",
+     "note": "messages",
+     "sign": "box",
+     "x": 61,
+     "y": 122,
+     "w": 12.5,
+     "h": 54,
+     "says": "Accepts messages and finds out who gets them.",
+     "files": [
+      "core/crates/nexus-bus/src/service.rs"
+     ]
+    },
+    "loop": {
+     "name": "One loop per agent",
+     "note": "sleeps until the bell rings",
+     "sign": "loop",
+     "x": 46.5,
+     "y": 214,
+     "w": 27,
+     "h": 58,
+     "says": "Takes everything that has been waiting, makes one turn of it and hands it over. One loop per agent means: never two turns at once.",
+     "files": [
+      "core/crates/nexus-dispatch/src/event_loop.rs"
+     ]
+    },
+    "ad": {
+     "name": "Adapter",
+     "note": "ACP or terminal",
+     "sign": "plug",
+     "x": 46.5,
+     "y": 306,
+     "w": 27,
+     "h": 58,
+     "says": "Knows how this one agent program takes a message.",
+     "files": [
+      "core/crates/nexus-agent/src/adapter/mod.rs"
+     ]
+    },
+    "store": {
+     "name": "Stores",
+     "note": "nexus.db, transport.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 81.5,
+     "y": 104,
+     "w": 16,
+     "h": 66,
+     "says": "One writer for all, so that two changes never get in each other's way.",
+     "files": [
+      "core/crates/nexus-store/src/plugin_db.rs"
+     ]
+    },
+    "hub": {
+     "name": "Events",
+     "note": "CoreEventHub",
+     "sign": "bell",
+     "x": 81.5,
+     "y": 304,
+     "w": 16,
+     "h": 62,
+     "says": "Everything that happens passes here once, in order. A slow watcher gets a gap and a fresh picture; it never slows the agents down.",
+     "files": [
+      "core/crates/nexus/src/daemon/core_events.rs"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "door",
+     "to": "queue",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "queue",
+     "to": "route",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "route",
+     "to": "id",
+     "sides": "bt",
+     "out": [
+      -7,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "route",
+     "to": "bus",
+     "sides": "bt",
+     "out": [
+      7,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "bus",
+     "to": "store",
+     "word": "write",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -14
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "bus",
+     "to": "loop",
+     "word": "then ring",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      7,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "loop",
+     "to": "ad",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ad",
+     "to": "hub",
+     "word": "news",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "hub",
+     "to": "live",
+     "sides": "bb",
+     "bend": 400,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "An order",
+     "steps": [
+      [
+       "door",
+       "lets the caller in, once it is known who it is.",
+       "order"
+      ],
+      [
+       "queue",
+       "gets a line. From now on it cannot be forgotten.",
+       "order"
+      ],
+      [
+       "route",
+       "finds the service that does it.",
+       "order"
+      ],
+      [
+       "bus",
+       "sees: a message for builder.",
+       "message"
+      ],
+      [
+       "store",
+       "keeps it first.",
+       "write"
+      ],
+      [
+       "bus",
+       "may now go on.",
+       "written"
+      ],
+      [
+       "loop",
+       "is woken by the bell.",
+       "ring"
+      ],
+      [
+       "ad",
+       "hands it to the agent program.",
+       "message"
+      ],
+      [
+       "hub",
+       "hears what the agent does.",
+       "news"
+      ],
+      [
+       "live",
+       "tells every window.",
+       "news"
+      ]
+     ]
+    }
+   ]
+  },
+  "links": {
+   "says": "Two computers, and a relay in the middle that carries but cannot read.",
+   "height": 350,
+   "zones": [
+    {
+     "name": "Your computer",
+     "x": 0,
+     "y": 0,
+     "w": 36,
+     "h": 250
+    },
+    {
+     "name": "The other computer",
+     "x": 64,
+     "y": 0,
+     "w": 36,
+     "h": 250
+    }
+   ],
+   "parts": {
+    "a": {
+     "name": "builder",
+     "note": "an agent of yours",
+     "sign": "term",
+     "tone": "agent",
+     "x": 3,
+     "y": 44,
+     "w": 30,
+     "h": 52,
+     "says": "Writes to reviewer@studio. It does not have to know where studio is."
+    },
+    "da": {
+     "name": "Daemon",
+     "sign": "hex",
+     "x": 3,
+     "y": 122,
+     "w": 13,
+     "h": 98,
+     "says": "Proves who is writing, as for every message.",
+     "files": [
+      "core/crates/nexus/src/daemon/daemon_ipc.rs"
+     ]
+    },
+    "ga": {
+     "name": "Gateway",
+     "sign": "door",
+     "tone": "plugin",
+     "x": 20,
+     "y": 122,
+     "w": 13,
+     "h": 98,
+     "says": "Keeps the link and sends the message with a number of its own. If the answer is lost, it asks again with the same number.",
+     "files": [
+      "gateway/src/server/peer/dmReceiptRecovery.ts",
+      "gateway/src/server/peer/e2e.ts"
+     ]
+    },
+    "rel": {
+     "name": "Relay",
+     "note": "on the internet",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 41,
+     "y": 122,
+     "w": 18,
+     "h": 98,
+     "says": "Both computers call it, so neither has to open a port at home. It passes bytes on. They are encrypted from Gateway to Gateway, so it cannot read them.",
+     "files": [
+      "gateway/src/server/peer/relay.ts"
+     ]
+    },
+    "gb": {
+     "name": "Gateway",
+     "sign": "door",
+     "tone": "plugin",
+     "x": 67,
+     "y": 122,
+     "w": 13,
+     "h": 98,
+     "says": "Checks that the link is approved and which agents it may see.",
+     "files": [
+      "gateway/src/server/peer/manager.ts"
+     ]
+    },
+    "db": {
+     "name": "Daemon",
+     "sign": "hex",
+     "x": 84,
+     "y": 122,
+     "w": 13,
+     "h": 98,
+     "says": "Treats the message like one of its own, with the rights of a guest.",
+     "files": [
+      "core/crates/nexus/src/daemon/command_worker.rs"
+     ]
+    },
+    "b": {
+     "name": "reviewer",
+     "note": "an agent over there",
+     "sign": "term",
+     "tone": "agent",
+     "x": 67,
+     "y": 44,
+     "w": 30,
+     "h": 52,
+     "says": "Sees: from builder@office. The part after the @ is written by its own Nexus, not by yours."
+    },
+    "ph": {
+     "name": "Your phone",
+     "sign": "phone",
+     "tone": "outside",
+     "x": 41,
+     "y": 290,
+     "w": 18,
+     "h": 50,
+     "says": "The same way in, but as you. It has to be paired once, and proves itself with a passkey."
+    }
+   },
+   "lines": [
+    {
+     "from": "a",
+     "to": "da",
+     "sides": "bt",
+     "out": [
+      -8.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "ga",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ga",
+     "to": "rel",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "rel",
+     "to": "gb",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gb",
+     "to": "db",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "db",
+     "to": "b",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      8.5,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ph",
+     "to": "rel",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A message to studio",
+     "steps": [
+      [
+       "a",
+       "writes to reviewer@studio.",
+       "\"Hi\""
+      ],
+      [
+       "da",
+       "knows that it is builder.",
+       "\"Hi\""
+      ],
+      [
+       "ga",
+       "encrypts it and gives it a number.",
+       "no. 4711"
+      ],
+      [
+       "rel",
+       "passes on what it cannot read.",
+       "#######"
+      ],
+      [
+       "gb",
+       "checks the link.",
+       "#######"
+      ],
+      [
+       "db",
+       "writes it down. This is the receipt you get.",
+       "\"Hi\""
+      ],
+      [
+       "b",
+       "reads it.",
+       "from builder@office"
+      ]
+     ]
+    }
+   ]
+  },
+  "around": {
+   "says": "Where each plugin takes part. The proxy stands on the way to the model, if it is on. The others are asked or told by the daemon.",
+   "height": 392,
+   "zones": [],
+   "parts": {
+    "ag": {
+     "name": "Agent",
+     "note": "asks a model",
+     "sign": "term",
+     "tone": "agent",
+     "x": 0,
+     "y": 62,
+     "w": 21,
+     "h": 62,
+     "says": "Needs no plugin to work. Without the proxy its requests go straight to the model."
+    },
+    "px": {
+     "name": "Proxy",
+     "note": "can be switched off",
+     "sign": "pipe",
+     "tone": "plugin",
+     "x": 37,
+     "y": 62,
+     "w": 26,
+     "h": 62,
+     "says": "If it is on, requests pass here. It can change the account and tell Nexus what it has seen.",
+     "files": [
+      "core/crates/nexus/src/daemon/proxy_control/policy.rs"
+     ]
+    },
+    "mo": {
+     "name": "Model",
+     "note": "the provider",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 79,
+     "y": 62,
+     "w": 21,
+     "h": 62,
+     "says": "Somebody else's computer."
+    },
+    "da": {
+     "name": "nexus daemon",
+     "note": "starts them, asks them, tells them",
+     "sign": "hex",
+     "main": true,
+     "x": 30,
+     "y": 190,
+     "w": 40,
+     "h": 62,
+     "says": "Starts every plugin as a program of its own. If one crashes, the daemon goes on and starts it again.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_manager.rs",
+      "core/crates/nexus/src/daemon/plugin_runtime.rs"
+     ]
+    },
+    "acc": {
+     "name": "Accounts",
+     "note": "sign-ins",
+     "sign": "key",
+     "tone": "plugin",
+     "x": 0,
+     "y": 330,
+     "w": 22,
+     "h": 60,
+     "says": "Optional. Says which sign-in an agent uses.",
+     "files": [
+      "core/crates/nexus/src/daemon/account_launch.rs"
+     ]
+    },
+    "idn": {
+     "name": "Identities",
+     "note": "who it stays",
+     "sign": "person",
+     "tone": "plugin",
+     "x": 26,
+     "y": 330,
+     "w": 22,
+     "h": 60,
+     "says": "Gives an agent an identity that lasts, also under a new name or on another computer."
+    },
+    "rec": {
+     "name": "PACT recorder",
+     "note": "conversations",
+     "sign": "store",
+     "tone": "plugin",
+     "x": 52,
+     "y": 330,
+     "w": 22,
+     "h": 60,
+     "says": "Optional. Writes each finished turn into a file that belongs to you.",
+     "files": [
+      "core/crates/nexus/src/daemon/pact_history.rs"
+     ]
+    },
+    "hub": {
+     "name": "MCP hub",
+     "note": "tools",
+     "sign": "list",
+     "tone": "plugin",
+     "x": 78,
+     "y": 330,
+     "w": 22,
+     "h": 60,
+     "says": "One server with the tools of all agents.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/grants.rs"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "ag",
+     "to": "mo",
+     "word": "straight to the model",
+     "sides": "tt",
+     "bend": 20,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ag",
+     "to": "px",
+     "word": "if on",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ],
+     "dashed": true
+    },
+    {
+     "from": "px",
+     "to": "mo",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ],
+     "dashed": true
+    },
+    {
+     "from": "da",
+     "to": "px",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "acc",
+     "sides": "bt",
+     "bend": 291,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "idn",
+     "sides": "bt",
+     "bend": 291,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "rec",
+     "sides": "bt",
+     "bend": 291,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "hub",
+     "sides": "bt",
+     "bend": 291,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "Without the proxy",
+     "steps": [
+      [
+       "ag",
+       "sends its request.",
+       "request"
+      ],
+      [
+       "mo",
+       "answers.",
+       "answer"
+      ],
+      [
+       "ag",
+       "has the answer.",
+       "answer"
+      ]
+     ]
+    },
+    {
+     "name": "With the proxy",
+     "steps": [
+      [
+       "ag",
+       "sends its request.",
+       "request"
+      ],
+      [
+       "px",
+       "lets it pass, and tells the daemon what it saw.",
+       "request"
+      ],
+      [
+       "mo",
+       "answers.",
+       "answer"
+      ],
+      [
+       "px",
+       "passes on every piece at once.",
+       "answer"
+      ],
+      [
+       "ag",
+       "has the answer.",
+       "answer"
+      ]
+     ]
+    },
+    {
+     "name": "A turn is kept",
+     "steps": [
+      [
+       "da",
+       "has a finished turn.",
+       "turn"
+      ],
+      [
+       "rec",
+       "writes it into the file of the agent.",
+       "turn"
+      ],
+      [
+       "da",
+       "hears that it is safe.",
+       "written"
+      ]
+     ]
+    }
+   ]
+  },
+  "plugins": {
+   "says": "A plugin is a program of its own. It has two lines to the daemon and no other way in.",
+   "height": 370,
+   "zones": [
+    {
+     "name": "Daemon",
+     "x": 0,
+     "y": 0,
+     "w": 46,
+     "h": 370
+    },
+    {
+     "name": "Plugin",
+     "x": 62,
+     "y": 0,
+     "w": 38,
+     "h": 370
+    }
+   ],
+   "parts": {
+    "reg": {
+     "name": "Registry",
+     "note": "which plugins, which files",
+     "sign": "list",
+     "tone": "kept",
+     "x": 3,
+     "y": 44,
+     "w": 18,
+     "h": 56,
+     "says": "Each file has a fingerprint. If one was changed, the plugin does not start.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_manager.rs"
+     ]
+    },
+    "man": {
+     "name": "Manager",
+     "note": "on, off, new version",
+     "sign": "split",
+     "x": 26,
+     "y": 44,
+     "w": 17,
+     "h": 56,
+     "says": "Exchanges plugins while everything runs. An update of one plugin does not restart your agents.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_manager.rs"
+     ]
+    },
+    "run": {
+     "name": "Caller",
+     "note": "asks and tells",
+     "sign": "bell",
+     "main": true,
+     "x": 26,
+     "y": 150,
+     "w": 17,
+     "h": 62,
+     "says": "Calls at fixed places, with a time limit. Whoever is too slow is stopped; the plugin has said beforehand what happens then.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_runtime.rs",
+      "core/crates/nexus/src/daemon/plugin_hooks.rs"
+     ]
+    },
+    "gate": {
+     "name": "Data gate",
+     "note": "checks every statement",
+     "sign": "check",
+     "tone": "check",
+     "x": 26,
+     "y": 276,
+     "w": 17,
+     "h": 62,
+     "says": "Lets a plugin write only in tables that begin with its own name, and only so much per second. A wild plugin cannot block the daemon.",
+     "files": [
+      "core/crates/nexus-store/src/plugin_db.rs"
+     ]
+    },
+    "db": {
+     "name": "nexus.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 3,
+     "y": 276,
+     "w": 18,
+     "h": 62,
+     "says": "The plugin's tables lie beside the daemon's own. One file to save and to put back."
+    },
+    "wk": {
+     "name": "Your program",
+     "note": "does one thing at a time",
+     "sign": "code",
+     "tone": "plugin",
+     "x": 66,
+     "y": 150,
+     "w": 30,
+     "h": 62,
+     "says": "Any language. It reads one line and answers with one line.",
+     "files": [
+      "plugins/official.json"
+     ]
+    },
+    "own": {
+     "name": "What it keeps",
+     "note": "tables: example_…",
+     "sign": "box",
+     "tone": "plugin",
+     "x": 66,
+     "y": 276,
+     "w": 30,
+     "h": 62,
+     "says": "It never opens the database file. It asks, with a token that is only good until the next start."
+    }
+   },
+   "lines": [
+    {
+     "from": "reg",
+     "to": "man",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "man",
+     "to": "run",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "run",
+     "to": "wk",
+     "word": "questions, news",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "own",
+     "to": "gate",
+     "word": "with a token",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "gate",
+     "to": "db",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "wk",
+     "to": "own",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A plugin hears of a message",
+     "steps": [
+      [
+       "run",
+       "tells: a message was accepted.",
+       ""
+      ],
+      [
+       "wk",
+       "does its work.",
+       "news"
+      ],
+      [
+       "own",
+       "wants to keep something.",
+       "keep"
+      ],
+      [
+       "gate",
+       "checks the table's name and the amount.",
+       "write"
+      ],
+      [
+       "db",
+       "has it, beside the daemon's own.",
+       "write"
+      ]
+     ]
+    },
+    {
+     "name": "Switching one on",
+     "steps": [
+      [
+       "reg",
+       "holds the fingerprint of every file.",
+       ""
+      ],
+      [
+       "man",
+       "compares, then starts it.",
+       "files fit"
+      ],
+      [
+       "run",
+       "may call it from now on.",
+       "ready"
+      ],
+      [
+       "wk",
+       "answers the first call.",
+       "hello"
+      ]
+     ]
+    }
+   ]
+  },
+  "data": {
+   "says": "Three files, and exactly one writer for each.",
+   "height": 380,
+   "zones": [
+    {
+     "name": "Who writes",
+     "x": 0,
+     "y": 0,
+     "w": 100,
+     "h": 110
+    },
+    {
+     "name": "Files",
+     "x": 0,
+     "y": 250,
+     "w": 100,
+     "h": 130
+    }
+   ],
+   "parts": {
+    "da": {
+     "name": "Daemon",
+     "sign": "hex",
+     "main": true,
+     "x": 4,
+     "y": 36,
+     "w": 36,
+     "h": 54,
+     "says": "Writes its own tables directly.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "pl": {
+     "name": "Plugins",
+     "note": "each its own tables",
+     "sign": "plug",
+     "tone": "plugin",
+     "x": 46,
+     "y": 36,
+     "w": 22,
+     "h": 54,
+     "says": "Accounts, identities, your own. None opens the file.",
+     "files": [
+      "core/crates/nexus-store/src/plugin_db.rs"
+     ]
+    },
+    "gw": {
+     "name": "Gateway",
+     "note": "tables gateway_…",
+     "sign": "door",
+     "tone": "plugin",
+     "x": 74,
+     "y": 36,
+     "w": 22,
+     "h": 54,
+     "says": "A plugin as well. Therefore there is no gateway.db: its tables lie in nexus.db.",
+     "files": [
+      "gateway/src/server/store/migrations.ts"
+     ]
+    },
+    "wr": {
+     "name": "One writer",
+     "note": "the daemon's own work first",
+     "sign": "list",
+     "x": 24,
+     "y": 150,
+     "w": 44,
+     "h": 54,
+     "says": "All changes to nexus.db stand in one line. What the daemon needs goes ahead, but after eight of them a plugin gets its turn.",
+     "files": [
+      "core/crates/nexus-store/src/plugin_db.rs"
+     ]
+    },
+    "n": {
+     "name": "nexus.db",
+     "note": "agents, rights, messages, jobs",
+     "sign": "store",
+     "tone": "kept",
+     "x": 24,
+     "y": 288,
+     "w": 32,
+     "h": 70,
+     "says": "What has to stay. Save this one.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "t": {
+     "name": "transport.db",
+     "note": "on its way now",
+     "sign": "store",
+     "tone": "kept",
+     "x": 2,
+     "y": 288,
+     "w": 18,
+     "h": 70,
+     "says": "SQLite locks a whole file while it writes. With the traffic in a file of its own, a flood of messages does not hold up a question about rights.",
+     "files": [
+      "core/crates/nexus-store/src/daemon_store.rs"
+     ]
+    },
+    "s": {
+     "name": "stream.db",
+     "note": "how far viewers have read",
+     "sign": "store",
+     "tone": "kept",
+     "x": 74,
+     "y": 288,
+     "w": 22,
+     "h": 70,
+     "says": "Kept for 24 hours. If it is lost, a phone loads its picture again."
+    }
+   },
+   "lines": [
+    {
+     "from": "da",
+     "to": "wr",
+     "sides": "bt",
+     "out": [
+      14,
+      0
+     ],
+     "in": [
+      -10,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "pl",
+     "to": "wr",
+     "word": "asks",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      4,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "wr",
+     "word": "asks",
+     "sides": "br",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "wr",
+     "to": "n",
+     "sides": "bt",
+     "out": [
+      -6,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "t",
+     "sides": "bt",
+     "out": [
+      -11,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "s",
+     "sides": "bt",
+     "out": [
+      7,
+      0
+     ],
+     "in": [
+      7,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A plugin saves something",
+     "steps": [
+      [
+       "pl",
+       "asks. It cannot open the file itself.",
+       "write"
+      ],
+      [
+       "wr",
+       "puts it in the line.",
+       "write"
+      ],
+      [
+       "n",
+       "has it.",
+       "saved"
+      ]
+     ]
+    },
+    {
+     "name": "A message on its way",
+     "steps": [
+      [
+       "da",
+       "writes at once, without waiting for anybody.",
+       "write"
+      ],
+      [
+       "t",
+       "holds it until it has arrived.",
+       "message"
+      ]
+     ]
+    }
+   ]
+  },
+  "trouble": {
+   "says": "A message passes these places in this order. Find the last one that has seen it. The fault lies right behind it.",
+   "height": 280,
+   "zones": [],
+   "parts": {
+    "you": {
+     "name": "Sender",
+     "note": "you, an app, a script",
+     "sign": "person",
+     "tone": "yours",
+     "x": 0,
+     "y": 36,
+     "w": 17,
+     "h": 62,
+     "says": "If the command itself fails, the message never left. The error says why."
+    },
+    "acc": {
+     "name": "Accepted",
+     "note": "it has a number",
+     "sign": "box",
+     "main": true,
+     "x": 27.5,
+     "y": 36,
+     "w": 17,
+     "h": 62,
+     "says": "Nexus has stored it and given it a number. From here on it cannot get lost. Use this number for every further question."
+    },
+    "wake": {
+     "name": "Agent found",
+     "note": "awake, or started",
+     "sign": "loop",
+     "x": 55,
+     "y": 36,
+     "w": 17,
+     "h": 62,
+     "says": "The agent runs, or is being started again with its old conversation. If that fails, the message is put aside with the reason."
+    },
+    "seen": {
+     "name": "At the model",
+     "note": "seen by the proxy",
+     "sign": "pipe",
+     "tone": "plugin",
+     "x": 83,
+     "y": 36,
+     "w": 17,
+     "h": 62,
+     "says": "The message stands in a request to the model. This is the proof that the agent has it."
+    },
+    "dlq": {
+     "name": "Put aside",
+     "note": "with a reason",
+     "sign": "list",
+     "tone": "check",
+     "x": 55,
+     "y": 182,
+     "w": 17,
+     "h": 62,
+     "says": "Nexus has given up on this message. It is not tried again by itself. You can send it on when the cause is gone."
+    },
+    "log": {
+     "name": "nexus logs",
+     "note": "every place writes here, with the number of the message",
+     "sign": "store",
+     "tone": "kept",
+     "x": 0,
+     "y": 182,
+     "w": 44.5,
+     "h": 62,
+     "says": "One place for the reports of the daemon, the Gateway, the proxy, the recorder and the plugins."
+    },
+    "view": {
+     "name": "Your screen",
+     "note": "reads the record",
+     "sign": "win",
+     "tone": "yours",
+     "x": 83,
+     "y": 182,
+     "w": 17,
+     "h": 62,
+     "says": "If the agent has answered and the screen shows nothing, the fault lies in showing it. Do not send the message again."
+    }
+   },
+   "lines": [
+    {
+     "from": "you",
+     "to": "acc",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "acc",
+     "to": "wake",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "wake",
+     "to": "seen",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "wake",
+     "to": "dlq",
+     "word": "fails",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      4,
+      0
+     ]
+    },
+    {
+     "from": "seen",
+     "to": "view",
+     "word": "answer",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      -5,
+      0
+     ]
+    },
+    {
+     "from": "acc",
+     "to": "log",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      14,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ],
+     "dashed": true
+    }
+   ],
+   "ways": [
+    {
+     "name": "A message that arrives",
+     "steps": [
+      [
+       "you",
+       "sends it.",
+       "\"Hi\""
+      ],
+      [
+       "acc",
+       "stores it.",
+       "\"Hi\""
+      ],
+      [
+       "wake",
+       "wakes the agent.",
+       "\"Hi\""
+      ],
+      [
+       "seen",
+       "sees it in the request.",
+       "\"Hi\""
+      ],
+      [
+       "view",
+       "shows the answer.",
+       "answer"
+      ]
+     ]
+    },
+    {
+     "name": "An agent that does not start",
+     "steps": [
+      [
+       "you",
+       "sends it.",
+       "\"Hi\""
+      ],
+      [
+       "acc",
+       "stores it.",
+       "\"Hi\""
+      ],
+      [
+       "wake",
+       "tries to start the agent and cannot.",
+       "\"Hi\""
+      ],
+      [
+       "dlq",
+       "keeps the message and the reason.",
+       "\"Hi\""
+      ]
+     ]
+    }
+   ]
+  },
+  "release": {
+   "says": "A change comes in on the left and reaches the people on the right. Each step can say no, and the last one can be taken back.",
+   "height": 300,
+   "zones": [],
+   "parts": {
+    "you": {
+     "name": "Your branch",
+     "note": "one change",
+     "sign": "code",
+     "tone": "yours",
+     "x": 0,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "Starts from the newest nightly. One concern for each branch, so that it can be taken back alone."
+    },
+    "pr": {
+     "name": "Pull request",
+     "note": "checks and a reviewer",
+     "sign": "check",
+     "tone": "check",
+     "x": 21,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "The checks run by themselves on Linux, Windows and Mac. The reviewer looks first for lost data, a Nexus that does not start, and doors that stand open."
+    },
+    "ni": {
+     "name": "nightly",
+     "note": "all changes together",
+     "sign": "split",
+     "main": true,
+     "x": 42,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "Here the changes meet each other for the first time. It is used every day before it goes further."
+    },
+    "ma": {
+     "name": "main",
+     "note": "what is released",
+     "sign": "hex",
+     "x": 63,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "Gets a tested set from nightly in one step. Each release is a tag here, and a tag is never moved."
+    },
+    "us": {
+     "name": "Computers",
+     "note": "npm, an app",
+     "sign": "win",
+     "tone": "outside",
+     "x": 84,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "The packages have one version and a list of checksums. The installer compares them before it changes anything."
+    },
+    "old": {
+     "name": "The version before",
+     "note": "stays on the computer until the new one runs",
+     "sign": "store",
+     "tone": "kept",
+     "x": 63,
+     "y": 204,
+     "w": 37,
+     "h": 62,
+     "says": "A new version gets a folder of its own beside the old one. Going back means pointing to the old folder again."
+    },
+    "fix": {
+     "name": "Withdraw",
+     "note": "warn on npm, publish a repaired version",
+     "sign": "bell",
+     "tone": "check",
+     "x": 21,
+     "y": 204,
+     "w": 37,
+     "h": 62,
+     "says": "A published version cannot be made undone. It is marked as bad with a pointer to the good one."
+    }
+   },
+   "lines": [
+    {
+     "from": "you",
+     "to": "pr",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "pr",
+     "to": "ni",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ni",
+     "to": "ma",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ma",
+     "to": "us",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "us",
+     "to": "old",
+     "word": "back",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      11,
+      0
+     ],
+     "shift": [
+      4,
+      0
+     ]
+    },
+    {
+     "from": "old",
+     "to": "fix",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "fix",
+     "to": "you",
+     "sides": "lb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A change gets in",
+     "steps": [
+      [
+       "you",
+       "is pushed.",
+       "change"
+      ],
+      [
+       "pr",
+       "is green, and somebody has read it.",
+       "change"
+      ],
+      [
+       "ni",
+       "is used for a while.",
+       "change"
+      ],
+      [
+       "ma",
+       "gets the tested set and a tag.",
+       "0.4.0"
+      ],
+      [
+       "us",
+       "install it.",
+       "0.4.0"
+      ]
+     ]
+    },
+    {
+     "name": "A release was bad",
+     "steps": [
+      [
+       "us",
+       "do not come up.",
+       "0.4.0"
+      ],
+      [
+       "old",
+       "takes over again.",
+       "0.3.9"
+      ],
+      [
+       "fix",
+       "warns everybody else.",
+       "warning"
+      ],
+      [
+       "you",
+       "repair the cause and begin at the front.",
+       "repair"
+      ]
+     ]
+    }
+   ]
+  },
+  "jobs": {
+   "says": "A job looks at something and stays quiet. Only when there is something to say does an agent get a message.",
+   "height": 300,
+   "zones": [
+    {
+     "name": "Nexus on your computer",
+     "x": 0,
+     "y": 0,
+     "w": 78,
+     "h": 300
+    }
+   ],
+   "parts": {
+    "list": {
+     "name": "List of jobs",
+     "note": "in nexus.db",
+     "sign": "store",
+     "tone": "kept",
+     "x": 3,
+     "y": 44,
+     "w": 20,
+     "h": 62,
+     "says": "What runs, when, and whom it writes to. Every run is written down here with its result, so a fault is still there after a restart.",
+     "files": [
+      "core/crates/nexus-store/src/repos/scheduled_jobs.rs"
+     ]
+    },
+    "al": {
+     "name": "One alarm",
+     "note": "for all jobs",
+     "sign": "clock",
+     "main": true,
+     "x": 30,
+     "y": 44,
+     "w": 20,
+     "h": 62,
+     "says": "Sleeps until the next job is due, or until the list changes. It does not look every second whether there is something to do.",
+     "files": [
+      "core/crates/nexus/src/daemon/jobs.rs"
+     ]
+    },
+    "pr": {
+     "name": "Your script",
+     "note": "a program of its own",
+     "sign": "code",
+     "tone": "yours",
+     "x": 57,
+     "y": 44,
+     "w": 19,
+     "h": 62,
+     "says": "Any language. It gets no keys and no sign-ins from Nexus, only its name and the usual places of the system. What it starts itself ends together with it.",
+     "files": [
+      "core/crates/nexus/src/daemon/jobs_exec.rs"
+     ]
+    },
+    "wo": {
+     "name": "The world",
+     "note": "mail, builds, files",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 84,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "Whatever you want to have watched."
+    },
+    "you": {
+     "name": "You",
+     "note": "allow scripts",
+     "sign": "person",
+     "tone": "yours",
+     "x": 3,
+     "y": 196,
+     "w": 20,
+     "h": 62,
+     "says": "An agent can propose a script. It stays switched off until you allow it."
+    },
+    "ag": {
+     "name": "Agent",
+     "note": "is woken, or reads it later",
+     "sign": "term",
+     "tone": "agent",
+     "x": 30,
+     "y": 196,
+     "w": 20,
+     "h": 62,
+     "says": "Gets an ordinary message from the job. It can also be a thread with several agents."
+    },
+    "say": {
+     "name": "Something to say?",
+     "note": "by the rule of the job",
+     "sign": "check",
+     "tone": "check",
+     "x": 57,
+     "y": 196,
+     "w": 19,
+     "h": 62,
+     "says": "Always, only on a fault, when there is output, when the output is different from last time, or never.",
+     "files": [
+      "core/crates/nexus/src/daemon/jobs.rs"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "list",
+     "to": "al",
+     "word": "when",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "al",
+     "to": "pr",
+     "word": "starts",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "pr",
+     "to": "wo",
+     "word": "looks",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "pr",
+     "to": "say",
+     "word": "output",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      4,
+      0
+     ]
+    },
+    {
+     "from": "say",
+     "to": "ag",
+     "sides": "lr",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "you",
+     "to": "list",
+     "word": "yes",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      3,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "Something has happened",
+     "steps": [
+      [
+       "list",
+       "says: every five minutes.",
+       "5 min"
+      ],
+      [
+       "al",
+       "wakes up on time.",
+       "5 min"
+      ],
+      [
+       "pr",
+       "starts and looks.",
+       "build?"
+      ],
+      [
+       "wo",
+       "answers.",
+       "red"
+      ],
+      [
+       "pr",
+       "prints one line and ends.",
+       "red"
+      ],
+      [
+       "say",
+       "sees that this is new.",
+       "red"
+      ],
+      [
+       "ag",
+       "gets a message and starts to work.",
+       "build is red"
+      ]
+     ]
+    },
+    {
+     "name": "Nothing new",
+     "steps": [
+      [
+       "list",
+       "says: every five minutes.",
+       "5 min"
+      ],
+      [
+       "al",
+       "wakes up on time.",
+       "5 min"
+      ],
+      [
+       "pr",
+       "looks and prints the same as before.",
+       "green"
+      ],
+      [
+       "say",
+       "says nothing. Nobody is woken.",
+       "green"
+      ]
+     ]
+    },
+    {
+     "name": "An agent proposes one",
+     "steps": [
+      [
+       "you",
+       "read which program would run, and say yes.",
+       "yes"
+      ],
+      [
+       "list",
+       "switches it on.",
+       "on"
+      ],
+      [
+       "al",
+       "sets itself to the first time.",
+       "on"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

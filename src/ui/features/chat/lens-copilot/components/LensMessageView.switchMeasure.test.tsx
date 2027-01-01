@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/lib/types";
 import { beginMovement, clearMovements } from "@/ui/workbench/routing/panelDragSignals";
@@ -263,6 +263,31 @@ describe("LensMessageView switch measurement bounds", () => {
     expect(list.scrollTop).toBe(rewrapped ? 6400 : 100);
     view.unmount();
     vi.unstubAllGlobals();
+  });
+
+  it("further up in a chat another width is made up for in the same picture", async () => {
+    const chatId = "rewrap-further-up";
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const view = render(<LensMessageView viewModel={makeViewModel(chatId, makeRows(chatId, 80))} />);
+    const list = view.container.querySelector<HTMLElement>("[data-lens-copilot-messages]")!;
+    const column = view.container.querySelector<HTMLElement>(".lens-copilot__column")!;
+    act(() => { fireEvent.wheel(list, { deltaY: -100 }); list.scrollTop = 100; fireEvent.scroll(list); });
+    expect(view.container.querySelector("[data-lens-jump-to-latest]")).toBeTruthy();
+    const was = column.style.blockSize;
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      for (const one of [...roCallbacks]) {
+        if (one.target === column) one.cb([{ target: column, contentRect: new DOMRect(0, 0, 300, 6400) } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      }
+      // Nothing is painted before these are done.
+      for (let n = 0; n < 5; n += 1) await Promise.resolve();
+      expect(column.style.blockSize).not.toBe(was);
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = true;
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("keeps arranged exchange identity stable with primitive flags keys", () => {

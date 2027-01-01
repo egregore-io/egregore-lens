@@ -74,7 +74,7 @@ export function canTakeWholeScreen(
 ): boolean {
   if (!surface) return false;
   if (surface.kind === "chat" || surface.presentation === "chat") return false;
-  if (surface.kind === "context" || surface.presentation === "inspector") return false;
+  if (surface.presentation === "inspector") return false;
   if (surface.extensionId && surface.extensionSurfaceId) {
     const ext = getExtensionSurface(surface.extensionId, surface.extensionSurfaceId);
     if (ext?.surface.wholeScreen?.eligible === false) return false;

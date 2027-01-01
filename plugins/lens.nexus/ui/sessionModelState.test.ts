@@ -819,3 +819,18 @@ describe("NexusSessionModelState", () => {
     expect(state.getSnapshot(targets.at(-1)!).catalog).not.toBeNull();
   });
 });
+
+it("claims a held model once and drops it when the caller changes", () => {
+  const state = new NexusSessionModelState();
+  const lane = binding("bridge://local", "agent", "session");
+  const choice = { scope: "viewer-runtime", id: "target-model", label: "Target model" };
+  state.replaceHeldChoice(lane, state.getSnapshot(lane), choice);
+  state.replaceCatalog(lane, catalog(lane));
+  const shared = state.getSnapshot(lane);
+  expect(shared.heldChoice).toEqual(choice);
+  expect(state.replaceHeldChoice(lane, shared)).toBe(true);
+  expect(state.replaceHeldChoice(lane, shared)).toBe(false);
+  state.replaceHeldChoice(lane, state.getSnapshot(lane), choice);
+  state.invalidateCallerCorrelations();
+  expect(state.getSnapshot(lane).heldChoice).toBeUndefined();
+});

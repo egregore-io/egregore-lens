@@ -12,6 +12,11 @@ export const WEIGHT = "cubic-bezier(0.3, 1.45, 0.5, 1)";
 /** Something that slides in from an edge, and out again. */
 export const COMES_MS = 240;
 export const GOES_MS = 180;
+/** A page that takes the place of another one. */
+export const FADES_MS = 120;
+/** An edge that goes from one place to another: it starts and ends calmly, and a longer way takes more time. */
+export const SHIFTS = "cubic-bezier(0.4, 0, 0.1, 1)";
+export const shiftsMs = (way: number) => Math.round(Math.min(380, 240 + Math.abs(way) * 0.25));
 
 const GROW = 260;
 const SHRINK = 170;
@@ -40,20 +45,21 @@ const SHADOW = 80;
 
 /** What stands on a plate that takes another size: seen from the first picture on, and never beyond the plate.
  * `from` is where the plate was. Use the timing of the plate. */
-export function staysOnPlate(words: Element | null | undefined, from: DOMRect, timing: KeyframeAnimationOptions): void {
+export function staysOnPlate(words: Element | null | undefined, from: DOMRect, timing: KeyframeAnimationOptions): Animation | undefined {
   if (!words) return;
   const at = words.getBoundingClientRect();
   const cut = [from.top - at.top, at.right - from.right, at.bottom - from.bottom, from.left - at.left];
   // It gets smaller: nothing has to wait for the plate, and what reaches over its edge is seen all the way.
   if (cut.every((side) => side <= 1)) return;
   const inset = (ends: boolean) => `inset(${cut.map((side) => `${side <= 1 ? -SHADOW : ends ? 0 : side}px`).join(" ")})`;
-  words.animate([{ clipPath: inset(false) }, { clipPath: inset(true) }], timing);
+  return words.animate([{ clipPath: inset(false) }, { clipPath: inset(true) }], timing);
 }
 
 /** A window grows out of what was pressed. It is cut to the size it has on its way: its words stand there from the
  * first picture on, as large as they stay, and nothing of the page is seen through it. */
-export function growsOutOf(element: HTMLElement | null, source: Element | null | undefined): void {
+export function growsOutOf(element: HTMLElement | null, source: Element | null | undefined, behind?: HTMLElement | null): void {
   if (!canMove(element)) return;
+  behind?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: GROW, easing: GOES });
   const at = element.getBoundingClientRect();
   if (!at.width || !at.height) return;
   const from = seenAt(source);
@@ -120,19 +126,62 @@ export function comesFromTheRight(element: Element): void {
   moving(element.animate([{ translate: past(element.getBoundingClientRect()) }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS }));
 }
 
+const below = (box: DOMRect) => `0 ${Math.ceil(window.innerHeight - box.top)}px`;
+
+/** A sheet that rises from the lower edge, over what steps back behind it. */
+export function comesFromBelow(element: HTMLElement | null, behind?: HTMLElement | null): void {
+  if (!canMove(element)) return;
+  const timing = { duration: COMES_MS, easing: LANDS };
+  behind?.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+  moving(element.animate([{ translate: below(element.getBoundingClientRect()) }, { translate: "0 0" }], timing));
+}
+
+/** Called while it still stands there: it goes down from where it is, also when a finger has pulled it half way. */
+export function leavesDownwards(element: HTMLElement | null, behind?: HTMLElement | null): void {
+  if (!canMove(element) || !element.isConnected) return;
+  if (behind?.isConnected) {
+    const veil = plateOf(behind, behind.getBoundingClientRect());
+    veil.animate([{ opacity: 1 }, { opacity: 0 }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = () => veil.remove();
+  }
+  leaves(element, element.getBoundingClientRect(), below, { maxHeight: "none", transform: "none" });
+}
+
+/** Another page of the phone: the next one comes from the right, the one before from the left. */
+export function comesAsPage(element: HTMLElement | null, back: boolean): void {
+  if (!canMove(element)) return;
+  moving(element.animate([{ translate: back ? "-22% 0" : "36% 0", opacity: 0 }, { opacity: 1, offset: 0.6 }, { translate: "0 0", opacity: 1 }], { duration: COMES_MS, easing: LANDS }));
+}
+
+/** Called while a drawer still stands there: it goes over its edge from where it is. Only its plate is seen leaving,
+ * and nothing at all when another drawer took its place in the same step. */
+export function drawerLeaves(element: HTMLElement | null, side: "left" | "right", stays: () => boolean): void {
+  if (!canMove(element) || !element.isConnected) return;
+  const box = element.getBoundingClientRect();
+  if (!box.width) return;
+  const plate = plateOf(element, box);
+  queueMicrotask(() => {
+    if (stays()) return plate.remove();
+    const away = side === "left" ? -Math.ceil(box.right) : Math.ceil(window.innerWidth - box.left);
+    plate.animate([{ translate: "0 0" }, { translate: `${away}px 0` }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = () => plate.remove();
+  });
+}
+
 /** What was taken out of the page leaves as a picture of itself. */
 export function leavesToTheRight(element: Element, box: DOMRect): void {
-  if (!(element instanceof HTMLElement)) return;
+  if (element instanceof HTMLElement) leaves(element, box, past);
+}
+
+function leaves(element: HTMLElement, box: DOMRect, to: (box: DOMRect) => string, look: Partial<CSSStyleDeclaration> = {}): void {
   const picture = element.cloneNode(true) as HTMLElement;
   if (!canMove(picture)) return;
   picture.setAttribute("aria-hidden", "true");
   picture.inert = true;
   Object.assign(picture.style, {
     position: "fixed", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    margin: "0", zIndex: "var(--lens-z-toast, 70)", pointerEvents: "none",
+    margin: "0", zIndex: "var(--lens-z-toast, 70)", pointerEvents: "none", ...look,
   });
   document.body.append(picture);
-  picture.animate([{ translate: "0 0" }, { translate: past(box) }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = () => picture.remove();
+  picture.animate([{ translate: "0 0" }, { translate: to(box) }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = () => picture.remove();
 }
 
 /** The page a sheet lies on: it cuts the sheet off at its edge. */
@@ -141,9 +190,17 @@ const pageOf = (sheet: HTMLElement) => {
   return { page, box: page?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight) };
 };
 
+/** The picture of a sheet on its way out, by the page it leaves. */
+const leaving = new WeakMap<Element, HTMLElement>();
+
 export function sheetComes(sheet: HTMLElement): void {
+  const { page, box } = pageOf(sheet);
+  const old = page && leaving.get(page);
+  const oldAt = old?.isConnected ? old.getBoundingClientRect().left : box.right;
+  // One sheet at a time: opened again before it was gone, it turns round where it is.
+  old?.parentElement?.remove();
   if (!canMove(sheet)) return;
-  const away = Math.ceil(pageOf(sheet).box.right - sheet.getBoundingClientRect().left);
+  const away = Math.ceil(Math.min(oldAt, box.right) - sheet.getBoundingClientRect().left);
   if (away > 0) moving(sheet.animate([{ translate: `${away}px 0` }, { translate: "0 0" }], { duration: COMES_MS, easing: LANDS }));
 }
 
@@ -177,6 +234,7 @@ export function sheetLeaves(sheet: HTMLElement): void {
     });
     frame.append(picture);
     host.append(frame);
+    leaving.set(host, picture);
     const inside = [picture, ...picture.querySelectorAll("*")];
     for (const [index, top] of scrolled) inside[index]!.scrollTop = top;
     picture.animate([{ translate: "0 0" }, { translate: `${Math.ceil(box.right - at.left)}px 0` }], { duration: GOES_MS, easing: GOES, fill: "forwards" })

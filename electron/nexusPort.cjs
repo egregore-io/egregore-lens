@@ -62,7 +62,8 @@ function nexusWindows(connect, objects) {
     if (!boot || !frame || frame !== sender.mainFrame || !current()) return;
     if (scopes.has(sender)) retire(sender);
     const scope = { frame, controller: new AbortController(), close: () => retire(sender),
-      generation: require("node:crypto").randomUUID(), rows: new Map(), pendingTokens: new Map() };
+      generation: require("node:crypto").randomUUID(), rows: new Map(), pendingTokens: new Map(),
+      inflightListReads: new Map() };
     scopes.set(sender, scope);
     sender.once("destroyed", scope.close);
     try {
@@ -144,6 +145,9 @@ function nexusWindows(connect, objects) {
       return sdk.permits(call, { capabilities: scope.nexus.capabilities, lookup }) &&
         (call.method !== "live.command" || bound);
     };
+    let finishShared = value => value;
+    let sharedList = null;
+    let listKind = null;
     try {
       const decode = data => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
       const call = decode(bytes);
@@ -164,6 +168,23 @@ function nexusWindows(connect, objects) {
       const ScheduledJob = sdk.ScheduledJob;
       const ToolRight = sdk.ToolRight;
       const method = call.mode === "query" ? call.method : null;
+      listKind = method && Account?.decodeList && method === Account.listMethod
+        ? "AccountList"
+        : method && ScheduledJob?.decodeList && method === ScheduledJob.listMethod
+          ? "ScheduledJobList"
+          : null;
+      if (listKind) {
+        const inFlight = scope.inflightListReads.get(listKind);
+        if (inFlight) {
+          const reply = await inFlight;
+          return current() ? reply : "unknown";
+        }
+        let resolveShared;
+        sharedList = new Promise(resolve => { resolveShared = resolve; });
+        scope.inflightListReads.set(listKind, sharedList);
+        finishShared = value => { resolveShared(value); return value; };
+      }
+      const region = await (async () => {
       let tracking = null;
       if (method === sdk.Agent.roster) {
         const rows = new Map();
@@ -195,6 +216,7 @@ function nexusWindows(connect, objects) {
         scope.rows.get("AccountRemoval")?.delete(id);
         scope.pendingTokens.get("AccountRemoval")?.delete(id);
         scope.pendingTokens.delete("AccountList");
+        scope.inflightListReads?.delete("AccountList");
         const token = Symbol();
         ensureTokenMap(scope, "AccountGet").set(id, token);
         tracking = { kind: "AccountGet", expectedMap, id, token };
@@ -222,6 +244,7 @@ function nexusWindows(connect, objects) {
         const id = call.params.id.trim();
         expectedMap.delete(id);
         scope.pendingTokens.delete("ScheduledJobList");
+        scope.inflightListReads?.delete("ScheduledJobList");
         const token = Symbol();
         ensureTokenMap(scope, "ScheduledJobGet").set(id, token);
         tracking = { kind: "ScheduledJobGet", expectedMap, id, token };
@@ -241,8 +264,10 @@ function nexusWindows(connect, objects) {
       if (tracking) {
         const value = decode(reply);
         if (tracking.kind === "Agent" || tracking.kind === "Question") {
-          if (scope.rows.get(tracking.kind) !== tracking.rows) return "unknown";
           const agents = tracking.kind === "Agent";
+          // Of two agent lists read at once only the later one stands for permissions; both are answers.
+          const latest = scope.rows.get(tracking.kind) === tracking.rows;
+          if (!latest && !agents) return "unknown";
           if (agents && value.nodeId !== scope.nexus.nodeId) return "unknown";
           const list = agents ? sdk.Agent.decodeRoster(value).agents : sdk.Question.decodePending(value).items;
           const verified = new Map(), sessions = new Map();
@@ -258,7 +283,7 @@ function nexusWindows(connect, objects) {
             verified.set(id, row);
           }
           // A fresh local daemon can have no node ID. Its roster is read-only.
-          if (scope.nexus.nodeId) {
+          if (latest && scope.nexus.nodeId) {
             scope.rows.set(tracking.kind, verified);
             if (agents) {
               scope.hasRoster = true;
@@ -392,6 +417,7 @@ function nexusWindows(connect, objects) {
             scope.pendingTokens.get("AccountRemoval")?.delete(innerParams.id);
             scope.pendingTokens.get("AccountGet")?.delete(innerParams.id);
             scope.pendingTokens.delete("AccountList");
+            scope.inflightListReads?.delete("AccountList");
           }
         } else if (Account && innerMethod === Account.loginCancelMethod) {
           const value = decode(reply);
@@ -409,15 +435,24 @@ function nexusWindows(connect, objects) {
             }
             scope.pendingTokens.get("ScheduledJobGet")?.delete(innerParams.id);
             scope.pendingTokens.delete("ScheduledJobList");
+            scope.inflightListReads?.delete("ScheduledJobList");
             clearJobSourcesForSource(scope, innerParams.id);
             scope.pendingTokens.delete("JobSource");
           }
         }
       }
       return reply;
+      })();
+      if (sharedList && scope.inflightListReads.get(listKind) === sharedList) {
+        scope.inflightListReads.delete(listKind);
+      }
+      return finishShared(region);
     } catch (error) {
-      return error?.state === "not_reached" ? "not_reached" :
-        error?.state === "refused" && current() ? { reason: error.message } : "unknown";
+      if (sharedList && scope.inflightListReads.get(listKind) === sharedList) {
+        scope.inflightListReads.delete(listKind);
+      }
+      return finishShared(error?.state === "not_reached" ? "not_reached" :
+        error?.state === "refused" && current() ? { reason: error.message } : "unknown");
     }
   }
   return { grant, hostBinding, readLocal, retire, revoke, reset, dispatch };

@@ -921,3 +921,11 @@
   background: var(--lens-surface-current, var(--lens-surface-raised));
   box-shadow: inset 0 1px 0 var(--lens-border-strong);
 }
+
+/* The list in the right drawer of the phone. */
+html[data-lens-phone] .mockups-list-view {
+  padding: 0 var(--phone-side) 24px;
+  & .mockups-list-toolbar { display: block; padding: 0; border: 0; }
+  & .mockups-list-project-select { width: 100%; min-height: var(--phone-press); margin-block: 4px 8px; padding-inline: 16px; border-radius: 22px; font-size: 1rem; }
+  & .mockups-empty { padding: 14px 0; text-align: start; font-size: var(--phone-read); }
+}

@@ -299,7 +299,7 @@
 
 .nx-pm-experimental-note {
   margin: 0 0 6px;
-  font-size: 0.78125rem;
+  font-size: var(--lens-text-note);
   color: var(--lens-providers-faint);
 }
 
@@ -435,7 +435,7 @@
 .nx-pm-days {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  font-size: 0.78125rem;
+  font-size: var(--lens-text-note);
   color: var(--lens-providers-faint);
   padding: 2px 0 3px;
 }

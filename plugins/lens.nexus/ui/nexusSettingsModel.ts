@@ -7,6 +7,7 @@
  * Connection, Plugins (read-only: Managed by Lens + Others), and Records.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { humanAgentName } from "@/lib/humanLabels";
 import type { AgentAccountStoreSnapshot } from "./agentAccountStore";
 import type { AgentRamStoreSnapshot } from "./agentRamStore";
@@ -362,16 +363,14 @@ function formatStartedLabel(startedAt: number | null, now: number): string | nul
   }
   const then = new Date(startedAt);
   const today = new Date(now);
-  const hh = String(then.getHours()).padStart(2, "0");
-  const mm = String(then.getMinutes()).padStart(2, "0");
   if (then.toDateString() === today.toDateString()) {
-    return `since ${hh}:${mm}`;
+    return `since ${timeOfDay(then)}`;
   }
   const yesterday = new Date(now - 86_400_000);
   if (then.toDateString() === yesterday.toDateString()) {
-    return `since yesterday ${hh}:${mm}`;
+    return `since yesterday ${timeOfDay(then)}`;
   }
-  return `since ${then.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${hh}:${mm}`;
+  return `since ${then.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${timeOfDay(then)}`;
 }
 
 function harnessDisplayName(key: string): string {

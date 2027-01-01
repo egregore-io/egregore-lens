@@ -169,7 +169,7 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
     finally { setBusy(false); }
   }
 
-  const dialog = <DialogFrame title="Page history" size="large"
+  const dialog = <DialogFrame title="Page history" kind="shows" size="large"
     overlayClassName="lens-page-history-overlay" panelClassName="lens-page-history" bodyClassName="lens-nerve-dialog-body"
     closeLabel="Close history" onClose={close} returnFocusTo={returnTo} closeDisabled={busy} closeOnOverlayMouseDown={!busy}>
       {current?.reviewable && current.sha256 && (

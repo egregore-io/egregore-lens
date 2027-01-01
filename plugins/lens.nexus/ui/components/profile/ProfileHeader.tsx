@@ -62,7 +62,7 @@ export function ProfileHeader({
           ) : null}
         </div>
         <div className="nx-pf-commands">
-          <Button variant="primary" onClick={() => ui.openConversation("dm", m.name, memberBinding(m))}>
+          <Button variant="primary" onClick={() => ui.openAgentSession(m.name, memberBinding(m))}>
             Message
             <ArrowUpRight size={15} aria-hidden="true" />
           </Button>

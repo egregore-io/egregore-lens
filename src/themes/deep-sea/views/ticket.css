@@ -1,0 +1,60 @@
+/* Without a layer, as the look of the ticket itself (ticketHalves.css): what lies in a layer could not reach over it. */
+.ds-view.ds-ticket {
+  --ticket-side: 0px;
+  position: relative; isolation: isolate; flex: 1; display: grid; grid-template-columns: clamp(13rem, 19cqi, 17rem) minmax(0, 1fr) clamp(15rem, 21cqi, 18.5rem); gap: clamp(1.25rem, 3cqi, 3.25rem); min-block-size: 0; box-sizing: border-box; padding: 0 clamp(1rem, 2.4cqi, 2rem);
+  &[data-alone] { grid-template-columns: minmax(0, 1fr) clamp(15rem, 21cqi, 18.5rem); }
+  & > .ds-ticket-shell { position: absolute; z-index: -1; inset: -2rem 0 auto auto; inline-size: 36%; block-size: 26rem; pointer-events: none; }
+  & > :is(aside, article) { min-block-size: 0; min-inline-size: 0; overflow: hidden auto; scrollbar-width: none; padding-block: 1.25rem 2rem; }
+
+  /* The line of what happened. */
+  & .ds-sink {
+    position: relative; padding-inline-start: 1.375rem; background: linear-gradient(var(--ds-line) 85%, transparent) .3125rem 0 / 1.5px 100% no-repeat;
+    & > nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; margin-block-end: .625rem; & > span { flex: 1; } & > button[aria-pressed] { padding: .3125rem 1px; border-block-end: 2px solid transparent; border-radius: 0; color: var(--lens-text-muted); font-size: var(--lens-text-sm); &:hover { color: var(--lens-text-primary); } &[aria-pressed="true"] { border-color: var(--lens-accent); color: var(--lens-text-primary); font-weight: 540; } } }
+    & > :is(.ticket-happened, .ticket-seat, .ticket-details, .ticket-say) { margin: 0; padding: 0; background: none; }
+    & :is(.ticket-happened li, .ticket-happened article) { position: relative; }
+  }
+
+  /* The ticket is read in the open water. */
+  & .ds-read { max-inline-size: 46rem; padding-inline: 0; overflow: hidden auto; }
+  & .ds-read-place { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; min-inline-size: 0; & > small { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & .ticket-part { margin: 0; } }
+  & .ds-read h2 { margin-block: .5rem .875rem; font-size: clamp(1.75rem, 3.9cqi, 3.125rem); font-weight: 540; letter-spacing: -.045em; line-height: 1.06; overflow-wrap: anywhere; text-wrap: balance; }
+  & .ds-read .lens-task-text { max-inline-size: 43em; font-size: 1.03125rem; line-height: 1.62; & > :first-child { color: var(--lens-text-primary); font-size: 1.0938em; } }
+  & .ds-said {
+    margin-block-start: 1.75rem;
+    & > h3 { display: flex; align-items: baseline; gap: .5rem; font-size: var(--lens-text-lead); & small { font-weight: 400; letter-spacing: 0; } }
+    & > .lens-comments { display: block; block-size: auto; }
+    & .lens-comments-plates { overflow: visible; padding: .75rem 0 .5rem; }
+    & .lens-comments-plate { border-radius: 18px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge); }
+    & .lens-comments-foot { --lens-surface-inset: var(--ds-near); position: static; padding: .75rem 0 .5rem; background: none; }
+    & .lens-comments-composer { border-radius: 22px; background: var(--ds-near); box-shadow: inset 0 0 0 1px var(--ds-line); }
+  }
+
+  /* How it stands: the near plate, and further back what belongs to it. */
+  & .ds-facts {
+    display: flex; flex-direction: column; padding-block-start: 12.5rem; padding-inline: 2px;
+    & > .ds-lay { position: relative; z-index: 2; flex: none; padding: 1.0625rem 1.125rem 1.125rem; }
+    & > .ds-lay + .ds-lay { z-index: 1; margin: -.75rem .875rem 0; padding-block-start: 1.625rem; background: var(--ds-3); &:not(:has(*)) { display: none; } }
+    & .ticket-standing { flex-flow: column nowrap; align-items: stretch; gap: .375rem; margin: 0; & > * { max-inline-size: 100%; } }
+    & .ticket-standing-word { min-inline-size: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
+    & .ticket-standing > .ticket-key.lens-button { margin: .375rem 0 0; border-radius: 99px; justify-content: center; }
+    & .ticket-belongings { margin: 0; border: 0; & > dl { margin: 0; border: 0; & > div { grid-template-columns: minmax(0, 1fr); } } }
+  }
+}
+/* With less room the plates lie beside the text, and what happened comes after it. */
+@container ticket-halves (max-width: 1060px) {
+  .ds-view.ds-ticket {
+    grid-template-columns: minmax(0, 1fr) clamp(13.5rem, 27cqi, 16rem); grid-auto-rows: max-content; align-content: start; overflow: hidden auto;
+    & > :is(aside, article) { overflow: visible; }
+    & > .ds-sink { grid-column: 1 / -1; order: 3; padding-block-start: 0; background: none; padding-inline-start: 0; }
+    & > .ds-facts { padding-block-start: 9rem; }
+  }
+}
+@container ticket-halves (max-width: 660px) {
+  .ds-view.ds-ticket {
+    display: flex; flex-direction: column; gap: 0; padding-inline: .875rem;
+    & > * { flex: none; }
+    & > .ds-ticket-shell { inline-size: 70%; block-size: 13rem; opacity: .32; }
+    & > article { padding-block-end: .75rem; }
+    & > .ds-facts { padding-block: .5rem 1.25rem; & .ticket-standing { flex-flow: row wrap; } }
+  }
+}

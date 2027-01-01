@@ -110,15 +110,15 @@ export function StageRings({ gates, byGate, open, onOpenStage, hoveredKey, onHov
 }
 
 /** A way to the branches that stand beside the stages, with a drawing of its own. */
-export function BranchesTile({ name, says, drawing, open, onPress }: {
+export function BranchesTile({ name, says, drawing, open, press }: {
   name: string; says: string; drawing: BranchesDrawing;
   /** Absent where it leads to another page. */
   open?: boolean;
-  onPress(): void;
+  press(): void;
 }) {
   const draw = useCallback((sheet: LineSheet) => drawBranches(sheet, drawing), [drawing]);
   return (
-    <button type="button" className="changes-tile" data-drawing={drawing} aria-expanded={open} onClick={onPress}>
+    <button type="button" className="changes-tile" data-drawing={drawing} aria-expanded={open} onClick={press}>
       <LineFigure draw={draw} />
       <b>{name}</b>{" "}
       <small>{says}</small>

@@ -227,8 +227,7 @@ describe("agent peek card with chat in place", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Send" }));
     await waitFor(() => expect(ctx.sendSpy).toHaveBeenCalledWith("Continue"));
     const openChat = within(dialog).getByRole("button", { name: "Open chat" });
-    expect(openChat.closest(".lens-peek-shell-head")).toBeTruthy();
-    expect(openChat.textContent).toBe("");
+    expect(openChat.closest(".lens-peek-shell-foot")).toBeTruthy();
     expect(input.closest(".lens-peek-shell-foot")).toBeTruthy();
     fireEvent.click(openChat);
     expect(ctx.openMainSpy).toHaveBeenCalledOnce();

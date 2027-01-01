@@ -665,6 +665,7 @@ function renderWindowsApplyScript() {
     "}",
     "if ($exitCode -eq 0) {",
     "  Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue",
+    "  Start-Process -FilePath $OldExePath -WorkingDirectory $InstallDir | Out-Null",
     "  exit 0",
     "}",
     "try {",
@@ -1428,6 +1429,8 @@ function createAppUpdater({
             pendingPath,
           ],
           {
+            // Keep the detached helper outside the directory NSIS must rename.
+            cwd: path.dirname(scriptPath),
             detached: true,
             windowsHide: true,
             stdio: "ignore",

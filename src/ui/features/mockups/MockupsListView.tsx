@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { PhoneRow, PhoneSections } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ProjectMeta } from "@/runtime/types/projects";
 import type { MockupReviewState } from "./mockupApproval";
 import type { MockupCatalogEntry } from "./mockupDiscovery";
@@ -42,6 +44,7 @@ export function MockupsListView({
   onOpenMockup,
   linksMissing = false,
 }: MockupsListViewProps) {
+  const phone = usePhoneLayout();
   const [filter, setFilter] = useState<StatusFilter>("all");
 
   const counts = useMemo(() => {
@@ -70,7 +73,8 @@ export function MockupsListView({
     <div className="mockups-list-view">
       {linksMissing && <p className="mockups-list-lean">Some approvals and tickets are not loaded in this list. Open a mock-up to see them.</p>}
       <div className="mockups-list-toolbar">
-        <div aria-label="Mock-up status" className="mockups-list-tabs" role="tablist">
+        {phone ? <PhoneSections<StatusFilter> label="Mock-up status" value={filter} onChange={setFilter} choices={FILTER_TABS.map((tab) => ({ ...tab, count: counts[tab.id] || undefined }))} />
+        : <div aria-label="Mock-up status" className="mockups-list-tabs" role="tablist">
           {FILTER_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -84,7 +88,7 @@ export function MockupsListView({
               <span className="mockups-list-tab-count">{counts[tab.id]}</span>
             </button>
           ))}
-        </div>
+        </div>}
         {projects.length > 1 ? (
           <select
             aria-label="Project"
@@ -119,7 +123,10 @@ export function MockupsListView({
             ? "No mock-ups in this project yet. Open a mock-up from a chat, a ticket or Files."
             : `No ${stateLabel(filter as MockupReviewState).toLowerCase()} mock-ups in this project.`}
         </p>
-      ) : (
+      ) : phone ? filtered.map((entry) => (
+        <PhoneRow key={entry.id} title={entry.name} aria-current={entry.path === currentPath || undefined} onPress={() => onOpenMockup(entry)}
+          line={[stateLabel(entry.state), entry.versionLabel, entry.versionCount > 1 && `${entry.versionCount} versions`, entry.ticket?.ref].filter(Boolean).join(", ")} />
+      )) : (
         <div className="mockups-list-grid">
           {filtered.map((entry) => (
             <button

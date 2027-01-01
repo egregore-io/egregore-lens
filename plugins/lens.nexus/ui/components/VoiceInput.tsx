@@ -1,7 +1,10 @@
 import { Mic, Square, X } from "lucide-react";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "@/ui/design/primitives/controls";
-import { PhoneDraftActionActive, PhoneDraftActionFallback, type CaptureDraftSelection, type DraftSpanEdit } from "@/ui/features/chat/composer/ComposerInput";
+import { createPortal } from "react-dom";
+import { PhoneSign, PhoneWave, type PhoneHold } from "@/ui/design/patterns/phone";
+import { PhoneBoxContext, PhoneBoxKey } from "@/ui/features/chat/composer/phoneBox";
+import { PhoneDraftActionFallback, type CaptureDraftSelection, type DraftSpanEdit } from "@/ui/features/chat/composer/ComposerInput";
 import type { PluginContext } from "../plugin-api";
 import { dictate } from "../modelHub";
 import { subscribeRegistry } from "../modelRegistry";
@@ -35,7 +38,10 @@ function safeVoiceUnavailableMessage(error: unknown): string | null {
 
 export function VoiceInput({ capture, backend, recent }: Props) {
   const fallback = useContext(PhoneDraftActionFallback);
-  const setPhoneActive = useContext(PhoneDraftActionActive);
+  const box = useContext(PhoneBoxContext);
+  const boxRef = useRef(box);
+  boxRef.current = box;
+  const setPhoneActive = box?.speaks ?? null;
   const setPhoneActiveRef = useRef(setPhoneActive);
   setPhoneActiveRef.current = setPhoneActive;
   const phone = !!setPhoneActive || !!fallback;
@@ -54,6 +60,12 @@ export function VoiceInput({ capture, backend, recent }: Props) {
   const cleaning = useRef<AbortController | null>(null);
   const [finish, setFinish] = useState<(() => void) | null>(null);
   const [status, setStatus] = useState("");
+  const [heard, setHeard] = useState("");
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  /** Release finishes dictation in the draft. Pull away to cancel. */
+  const [held, setHeld] = useState<"here" | "away" | null>(null);
+  /** Only tapping Send during capture submits the finished transcript. */
+  const sendAfter = useRef(false);
   const busy = !!operation.current;
 
   function cancel() {
@@ -62,6 +74,8 @@ export function VoiceInput({ capture, backend, recent }: Props) {
     setPhoneActiveRef.current?.(false);
     setFinish(null);
     setStatus("");
+    setHeld(null);
+    setStream(null);
   }
   useLayoutEffect(() => () => {
     operation.current?.abort();
@@ -142,6 +156,8 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       trace("cancel");
     }, {once: true});
     operation.current = controller;
+    sendAfter.current = false;
+    setHeard("");
     setPhoneActiveRef.current?.(true);
     setStatus("Opening microphone…");
     const unwatchText = phone
@@ -174,6 +190,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
         if (!trimmed) return;
         if (firstPreview) trace("preview");
         firstPreview = false;
+        if (boxRef.current) return setHeard(trimmed);
         const chars = Array.from(trimmed);
         const visible = chars.length > maxPreviewChars
           ? "…" + chars.slice(-(maxPreviewChars - 1)).join("")
@@ -193,7 +210,7 @@ export function VoiceInput({ capture, backend, recent }: Props) {
         text = await dictate(backend, binding, controller.signal, recording, finishing, () => edit.current(), {
           ...context,
           recent: (recent?.() ?? "").slice(-800).replace(/^[\uDC00-\uDFFF]/, ""),
-        }, trace, preview);
+        }, trace, preview, boxRef.current ? setStream : undefined);
       }
       if (controller.signal.aborted) return;
       if (!edit.current()) return setStatus("Draft changed");
@@ -207,6 +224,10 @@ export function VoiceInput({ capture, backend, recent }: Props) {
       const inserted = edit.replace(pad[0] + text + pad[1], {...context, cue:"sorry"});
       trace(inserted ? "inserted" : "changed");
       setStatus(!inserted ? "Draft changed" : interrupted ? "Interrupted · Kept confirmed words" : "");
+      if (inserted && sendAfter.current && !interrupted && boxRef.current) {
+        boxRef.current.submit();
+        return;
+      }
       const span = inserted && !interrupted && dictationCleanupEnabled() ? edit.inserted?.() : null;
       if (span) void tidy(span, text, pad, context, trace);
     } catch (error) {
@@ -228,11 +249,48 @@ export function VoiceInput({ capture, backend, recent }: Props) {
         operation.current = null;
         setPhoneActiveRef.current?.(false);
         setFinish(null);
+        setHeld(null);
+        setStream(null);
       }
     }
   }
 
-  if (phone && !phoneSpeech && !configured && !busy) return fallback;
+  const offered = phoneSpeech || configured || busy;
+  if (box) {
+    const hold: PhoneHold = {
+      start() { setHeld("here"); void start(); },
+      move(away) { setHeld(away ? "away" : "here"); },
+      end(kept) {
+        if (kept && finish) {
+          setHeld(null);
+          finish();
+          return;
+        }
+        // It may have ended by itself; what it said then stays to be read.
+        if (!operation.current) return setHeld(null);
+        cancel();
+        if (kept) setStatus("Hold until it listens");
+      },
+    };
+    const cue = held === "away" ? "Release to cancel" : held ? "Release to edit, pull away to cancel" : busy ? "" : status;
+    const main = held ? { does: "speak" as const, label: "Release to edit", press() {} }
+      : busy ? { does: "send" as const, label: "Send what is said", disabled: !finish, press: () => { sendAfter.current = true; finish?.(); } }
+      : offered && box.main.empty ? { does: "speak" as const, label: "Start voice input", quiet: true, press: () => void start() }
+      : box.main;
+    return <>
+      {cue && box.cue && createPortal(<span className="lens-phone-cue" role="status" data-away={held === "away" || undefined}>{cue}</span>, box.cue)}
+      {busy && <div className="nx-speaking">
+        {!held && <PhoneSign bare label="Cancel voice input" onClick={cancel}><X /></PhoneSign>}
+        {finish && stream ? <PhoneWave stream={stream} />
+          : <span className="nx-speaking-words" role="status" data-heard={finish && heard ? "" : undefined}>{finish ? heard || "Listening…" : status}</span>}
+        {!held && <PhoneSign bare label="Finish voice input" disabled={!finish} onClick={finish ?? undefined}><Square fill="currentColor" /></PhoneSign>}
+      </div>}
+      {!busy && offered && box.main.does === "send" && !box.main.empty &&
+        <PhoneSign bare label="Start voice input" onMouseDown={event => event.preventDefault()} onClick={() => void start()}><Mic /></PhoneSign>}
+      <PhoneBoxKey main={main} full={box.full} hold={offered && (!busy || held) ? hold : undefined} held={!!held} />
+    </>;
+  }
+  if (phone && !offered) return fallback;
   const action = finish ? "Finish voice input" : "Start voice input";
   return <span className="nx-voice-input">
     {status && <span className="nx-voice-status" role="status">{status}</span>}

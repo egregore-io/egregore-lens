@@ -113,7 +113,7 @@ describe("Sessions", () => {
     expect(runningSession.textContent).toContain("/ Lens · 2 min ago");
     expect(within(runningSession).getByText("Running")).toBeTruthy();
     expect(
-      within(within(list).getByRole("button", { name: /Estimator · Available/ })).getByText("Idle"),
+      within(within(list).getByRole("button", { name: /Estimator · Available/ })).getByText("Quiet"),
     ).toBeTruthy();
     const ended = within(list).getByRole("button", { name: /Designer · Ended session/ });
     expect(within(ended).getByText("Ended")).toBeTruthy();
@@ -161,7 +161,7 @@ describe("Agent profile", () => {
     expect(screen.queryByText("Shared spaces")).toBeNull();
     expect(screen.queryByText("Project role")).toBeNull();
     fireEvent.click(within(hero).getByRole("button", { name: /Message/ }));
-    expect(ui.openConversation).toHaveBeenCalledWith("dm", "Designer", {
+    expect(ui.openAgentSession).toHaveBeenCalledWith("Designer", {
       agentId: "a_designer",
       sessionId: "s_designer",
     });

@@ -9,6 +9,12 @@
  * `--lens-agent-*` tokens.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { Picture } from "@/ui/theme-views/Picture";
 import { formatSupportDetails, humanRoleName } from "@/lib/humanLabels";
@@ -120,12 +126,12 @@ function resolveProbeColor(el: HTMLElement | null): string {
 
 function formatClockTime(epochMs: number): string {
   const date = new Date(epochMs < 1e11 ? epochMs * 1000 : epochMs);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return timeOfDay(date);
 }
 
 function formatObservedTime(epochMs: number): string {
   const date = new Date(epochMs);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return timeOfDay(date);
 }
 
 function formatGbNumber(gb: number): string {
@@ -244,10 +250,15 @@ export function AgentPageDeco({
   initialFrom?: unknown;
 }) {
   const vm = useAgentPage(ui, member, { initialTab });
+  const phone = usePhoneLayout();
+  const { setActiveSection } = vm;
+  const closeSection = () => setActiveSection(null);
+  usePhonePreview(phone && !!vm.activeSection, closeSection);
   const driver = useRoleAgentDriver();
   const jobRoles = useJobRoles();
   const resolvedMember = vm.member ?? member;
   const displayName = memberShortName(resolvedMember);
+  useSurfaceHeader(useMemo(() => phone ? { phoneEdge: true, identity: { title: displayName } } : null, [phone, displayName]));
   const avatar = avatarForMember(resolvedMember, ui.store.getSnapshot().avatars);
   const toneColor = identiconMark(avatar.seed).color;
   const harness = harnessKind(resolvedMember.agent);
@@ -1793,11 +1804,13 @@ export function AgentPageDeco({
     .map((_, i) => String(i + 1))
     .join("\n");
 
+  const tone = { ["--ap-tone" as string]: toneColor } as CSSProperties;
   return (
     <div
       className="nx-ap"
+      data-phone-scroll={phone ? "" : undefined}
       data-testid="nexus-agent-page-deco"
-      style={{ ["--ap-tone" as string]: toneColor } as CSSProperties}
+      style={tone}
     >
       {/* Hidden theme probes for canvas drawing (100% token-driven, zero literal rgba) */}
       <span
@@ -1840,20 +1853,21 @@ export function AgentPageDeco({
       {/* Left tinted portrait */}
       <section className="nx-ap-portrait" aria-label={displayName}>
         <Picture kind="backdrop" name="agents" className="nx-ap-portrait-canvas"><PortraitWaves offline={vm.offline} probeRef={portraitWaveProbeRef} /></Picture>
-        <button
+        {!phone && <button
           type="button"
           className="nx-ap-back"
           onClick={() => openAgentsDirectoryFromAgentPage(ui)}
         >
           <ArrowLeft size={16} aria-hidden="true" />
           Agents
-        </button>
+        </button>}
         <div className="nx-ap-face-wrap">
           <span className="nx-ap-portrait-face">
             <Identicon name={avatar.seed} />
           </span>
         </div>
-        <div className="nx-ap-portrait-id">
+        {phone ? <PhoneTitle title={displayName} line={<><span className="nx-ap-dot" data-tone={vm.summary.statusTone} aria-hidden="true" /> {[vm.summary.statusLabel, vm.summary.subtitleLine].filter(Boolean).join(", ")}</>} />
+        : <div className="nx-ap-portrait-id">
           <p className="nx-ap-status">
             <span className="nx-ap-dot" data-tone={vm.summary.statusTone} aria-hidden="true" />
             <span>{vm.summary.statusLabel}</span>
@@ -1862,7 +1876,7 @@ export function AgentPageDeco({
           {vm.summary.subtitleLine ? (
             <p className="nx-ap-subtitle">{vm.summary.subtitleLine}</p>
           ) : null}
-        </div>
+        </div>}
       </section>
 
       {/* Right setup pane */}
@@ -2084,7 +2098,7 @@ export function AgentPageDeco({
         {/* 4 fixed groups + gliding pill + sliding right display */}
         <div
           ref={sectionsRef}
-          className={`nx-ap-sections${activeSection ? " is-detail-open" : ""}`}
+          className={`nx-ap-sections${activeSection && !phone ? " is-detail-open" : ""}`}
         >
           <span
             className="nx-ap-pill"
@@ -2147,7 +2161,11 @@ export function AgentPageDeco({
             </div>
           ))}
 
-          {activeSection ? (
+          {activeSection && phone ? (
+            <PhoneSheet label={AGENT_PAGE_SECTION_LABELS[activeSection]} subtitle={activeSummary?.readOnlyNotice} onClose={closeSection}>
+              <div className={`nx-ap-detail-body${activeReadOnly ? " is-readonly" : ""}`} style={tone} data-testid={`agent-detail-${activeSection}`}>{renderSectionDetail(activeSection)}</div>
+            </PhoneSheet>
+          ) : activeSection ? (
             <div
               className="nx-ap-detail"
               role="region"

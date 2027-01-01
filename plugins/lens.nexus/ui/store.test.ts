@@ -1655,10 +1655,11 @@ it("immediately surfaces failed crash-loop, older_daemon, and incompatible_store
       ownership: "none",
       state: "older_daemon",
       lastError: "An older Nexus (0.1.8) is running.",
-      olderDaemon: { pid: 4242, detectedVersion: "0.1.8", expectedVersion: "0.3.6", socketPath: null, reason: "older", details: "PID: 4242" },
+      olderDaemon: { pid: 4242, detectedVersion: "0.1.8", expectedVersion: "0.3.6", socketPath: null, reason: "external_service", details: "PID: 4242" },
     });
     expect(store.getSnapshot().localFailure).toBeNull();
     expect(store.getSnapshot().localOlderDaemon?.detectedVersion).toBe("0.1.8");
+    expect(store.getSnapshot().localOlderDaemon?.managed).toBe(true);
 
     emit({
       ownership: "none",

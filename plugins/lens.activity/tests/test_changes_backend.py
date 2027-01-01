@@ -762,7 +762,7 @@ def test_store_explanation_proof_verdicts_gate_progression_and_custom_gates(worl
         "activity__set",
         MAKER,
         ticket=ticket.ref,
-        source="lens.ext.build-queue",
+        source="lens.ext.check-queue",
         kind="build",
         key="run-green-1",
         state="passed",
@@ -2116,7 +2116,7 @@ def test_build_tool_runs_on_branch_commit_stay_attached_to_branch_and_merge(
         "activity__set",
         MAKER,
         ticket=ticket.ref,
-        source="lens.ext.build-queue",
+        source="lens.ext.check-queue",
         kind="build",
         key="run-branch-1",
         state="passed",
@@ -2194,7 +2194,7 @@ def test_full_review_lifecycle_with_needs_you_and_single_store_answer(
         "activity__set",
         MAKER,
         ticket=ticket.ref,
-        source="lens.ext.build-queue",
+        source="lens.ext.check-queue",
         kind="build",
         key="run-full-1",
         state="passed",
@@ -5970,7 +5970,7 @@ def test_manual_stage_moves_for_operator_with_undo_and_agent_refusal(
         "activity__set",
         MAKER,
         ticket=ticket.ref,
-        source="lens.ext.build-queue",
+        source="lens.ext.check-queue",
         kind="build",
         key="manual-stage-run",
         state="failed",
@@ -6391,7 +6391,7 @@ def test_manual_merge_validates_inputs_rejects_repo_mismatch_recovers_on_save_fa
         "activity__set",
         MAKER,
         ticket=ticket.ref,
-        source="lens.ext.build-queue",
+        source="lens.ext.check-queue",
         kind="build",
         key="guard-failing-run",
         state="failed",
@@ -11691,3 +11691,44 @@ def test_template_code_search_document_additions_and_wrong_way_rule_holds(
     )
     assert ns_stop.rule_ref == "AGENTS.md"
     assert ns_stop.suggested_rule == "Add token rule"
+
+def test_in_progress_change_shows_planned_reviewer_without_entering_review(
+    world: ChangesWorld, tmp_path: Path
+):
+    from lens.domains.projects import action_items
+    from lens.schemas import ActionItemUpdateArgs
+
+    world.live_agents[REVIEWER.agent_id] = (REVIEWER.name, "seed")
+    repo = init_sample_repo(tmp_path / "planned-reviewer-repo")
+    project_id, repo_id = world.create_project_with_repo(repo["root"], label="demo")
+    world.run("activity.change_config_set", projectId=project_id, enabledAt=1_699_000_000_000)
+
+    ticket = world.create_ticket(project_id, title="Planned review display", status="in_progress")
+    asyncio.run(
+        action_items.action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=ticket.id,
+                patch={"reviewerId": REVIEWER.agent_id},
+                update_author="Coordinator",
+            ),
+            world.app,
+        )
+    )
+    world.link_commit_attribution(
+        ticket.id,
+        to_type="branch",
+        to_ref=repo["wip_branch"],
+        agent_id=MAKER.agent_id,
+        agent_name=MAKER.name,
+    )
+
+    detail = world.run(
+        "activity.change_detail",
+        projectId=project_id,
+        repoId=repo_id,
+        branch=repo["wip_branch"],
+    )
+    assert detail["inProgress"] is True
+    assert detail["reviewerId"] is None
+    assert detail["plannedReviewerId"] == REVIEWER.agent_id
+    assert detail["plannedReviewerName"] == REVIEWER.name

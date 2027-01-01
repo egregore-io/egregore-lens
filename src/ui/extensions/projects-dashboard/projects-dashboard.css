@@ -2418,7 +2418,7 @@
     background: var(--lens-text-muted);
   }
 
-  .lens-projects-overview-rail > * + * {
+  .lens-projects-overview-rail > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
     border-top: 1px solid var(--lens-border-default);
     padding-top: var(--lens-space-3);
@@ -2442,7 +2442,7 @@
     }
 
     .lens-projects-overview-rail > *,
-    .lens-projects-overview-rail > * + * {
+    .lens-projects-overview-rail > :where(:not(:first-child)) {
       margin-top: 0;
       border-top: 1px solid var(--lens-border-default);
       padding-top: var(--lens-space-3);

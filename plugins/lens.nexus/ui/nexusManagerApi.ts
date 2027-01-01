@@ -322,10 +322,25 @@ export function countManagerAlerts(
   return { total: critical + warnings, critical, warnings };
 }
 
+const localSourceWaits = new WeakMap<object, () => Promise<unknown>>();
+
+export function registerLocalSourceWaitForBackend(
+  backend: PluginBackend | null | undefined,
+  wait: (() => Promise<unknown>) | null,
+): () => void {
+  if (!backend) return () => {};
+  if (wait) localSourceWaits.set(backend, wait);
+  else localSourceWaits.delete(backend);
+  return () => {
+    if (localSourceWaits.get(backend) === wait) localSourceWaits.delete(backend);
+  };
+}
+
 export function createNexusManagerClient(
   backend: PluginBackend,
-  options?: { guard?: () => void },
+  options?: { guard?: () => void; waitForLocalSource?: () => Promise<unknown> },
 ) {
+  const waitForLocalSource = options?.waitForLocalSource ?? localSourceWaits.get(backend);
   const runGuarded = async <T>(task: () => Promise<T>): Promise<T> => {
     options?.guard?.();
     const result = await task();
@@ -338,7 +353,8 @@ export function createNexusManagerClient(
   };
   return {
     listAccounts(): Promise<AccountsListResponse> {
-      return runGuarded(() => {
+      return runGuarded(async () => {
+        await waitForLocalSource?.();
         const b = bridge();
         if (b) return b.listAccounts();
         return backend.invoke("accounts_list", {}) as Promise<AccountsListResponse>;

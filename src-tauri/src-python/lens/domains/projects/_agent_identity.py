@@ -28,6 +28,7 @@ class LiveNexusAgent:
 class LiveAgentSnapshot:
     gateway_url: str | None = None
     agents: tuple[LiveNexusAgent, ...] = ()
+    members_read_failed: bool = False
 
 
 EMPTY_LIVE_SNAPSHOT = LiveAgentSnapshot()
@@ -248,11 +249,11 @@ async def fetch_live_nexus_agents(app_handle: Any) -> LiveAgentSnapshot:
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("fetch_live_nexus_agents members read failed: %s", exc)
-        return LiveAgentSnapshot(gateway_url=gateway_url, agents=())
+        return LiveAgentSnapshot(gateway_url=gateway_url, members_read_failed=True)
 
-    raw_members = members_data.get("members") if isinstance(members_data, dict) else []
+    raw_members = members_data.get("members") if isinstance(members_data, dict) else None
     if not isinstance(raw_members, list):
-        return LiveAgentSnapshot(gateway_url=gateway_url, agents=())
+        return LiveAgentSnapshot(gateway_url=gateway_url, members_read_failed=True)
 
     agents: list[LiveNexusAgent] = []
     for row in raw_members:

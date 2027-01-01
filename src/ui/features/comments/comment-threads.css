@@ -598,11 +598,6 @@
 
   /* Keep prose and controls in the pane. Only the table pans, with long
      cells wrapping at a readable measure even on a narrow task card. */
-  .lens-comments-markdown .lens-chat-table {
-    max-inline-size: 100%;
-    overflow-x: auto;
-  }
-
   .lens-comments-markdown table {
     inline-size: max-content;
     min-inline-size: 100%;

@@ -1,5 +1,5 @@
 @layer lens-features {
-  .lens-nerve-shell .lens-nerve-home {
+  .lens-nerve-shell .lens-nerve-home:where(:not(.nerve-deco-home)) {
     --paper: var(--lens-bg-secondary);
     --fg: var(--lens-text-primary);
     --quiet: color-mix(in srgb, var(--lens-text-secondary) 22%, var(--lens-text-muted));
@@ -17,7 +17,7 @@
     font-size: clamp(14px, .8cqi, 18px);
     line-height: 1.45;
   }
-  .lens-nerve-home :where(*, *::before, *::after) { min-inline-size: 0; }
+  .lens-nerve-home:where(:not(.nerve-deco-home)) :where(*, *::before, *::after) { min-inline-size: 0; }
   .lens-nerve-home .lens-nerve-search-row button { color: var(--quiet); }
   .lens-nerve-row-update:not(:empty) { display: flex; align-items: center; gap: .5em; flex-wrap: wrap; }
   .lens-nerve-row-update:empty { display: none; }
@@ -337,7 +337,7 @@
     .lens-nerve-bento[data-style="spotlight"] { grid-template-columns: 1.25fr 1fr; }
   }
   @container lens-nerve (max-width:960px) {
-    .lens-nerve-shell .lens-nerve-home { grid-template-columns: minmax(0,1fr) auto; gap: 16px; }
+    .lens-nerve-shell .lens-nerve-home:where(:not(.nerve-deco-home)) { grid-template-columns: minmax(0,1fr) auto; gap: 16px; }
     .lens-nerve-home .lens-nerve-home-acts { grid-area: 1/2; }
     .lens-nerve-home .lens-nerve-search-row { grid-area: 2/1/3/-1; }
     .lens-nerve-home .lens-nerve-bento[data-style] { grid-template-columns: 100%; }
@@ -382,12 +382,12 @@
     .lens-nerve-bento[data-style="gallery"] .lens-nerve-contributors { margin: 0; }
   }
   @container lens-nerve (max-width:530px) {
-    .lens-nerve-shell .lens-nerve-home { margin-top: -5px; }
+    .lens-nerve-shell .lens-nerve-home:where(:not(.nerve-deco-home)) { margin-top: -5px; }
     .lens-nerve-bento[data-style="spotlight"] .lens-nerve-contributors { min-height: 85px; }
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open { padding: 13px; }
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:first-child { padding: 18px; }
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:not(:first-child) b { font-size: 16px; }
-    .lens-nerve-shell .lens-nerve-home { grid-template-columns: minmax(0,1fr); gap: 12px; }
+    .lens-nerve-shell .lens-nerve-home:where(:not(.nerve-deco-home)) { grid-template-columns: minmax(0,1fr); gap: 12px; }
     .lens-nerve-home .lens-nerve-home-acts { grid-area: 2/1; font-size: 13px; gap: 10px; justify-content: space-between; }
     .lens-nerve-home .lens-nerve-search-row { grid-area: 3/1; }
     .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles:has(h2) { grid-template-columns: 100%; }

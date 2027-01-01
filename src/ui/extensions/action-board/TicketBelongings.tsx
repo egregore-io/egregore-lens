@@ -62,7 +62,7 @@ function Picture({ doc, read, items }: { doc: ActionItemDocument; read: (id: str
         <img src={url} alt="" />
       </button>
     </MarkerMenu>
-    {large ? <DialogFrame title={name} size="large" onClose={() => setLarge(false)}>
+    {large ? <DialogFrame title={name} kind="shows" size="large" onClose={() => setLarge(false)}>
       <img className="ticket-picture-large" src={url} alt={name} />
       <FileChip path={doc.target} written={doc.target} label={name} />
     </DialogFrame> : null}

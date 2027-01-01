@@ -4,6 +4,7 @@
 // the asking agent's exact id, fenced to the Gateway the item names
 // (`nexus.dm_agent` via the host's comment delivery). The answers name their set,
 // and close that question server-side (needs_you_note_message).
+import { NeedUnconfirmed } from "./ProjectsHomeNeedsModel";
 import { useCallback, useMemo, useRef } from "react";
 import {
   useProjectCommentDelivery,
@@ -80,14 +81,25 @@ export function useNeedsYouAnswerDoor(item: NeedsYouItem): NeedsYouAnswerDoor {
     const pick = local.length ? local : matches;
     return pick.length === 1 ? pick[0]! : null;
   }, [agentId, delivery?.rosterTargets, gatewayUrl]);
+  const uncertain = useRef<{ identity: string; key: string } | null>(null);
   const live = useRef({ delivery, target });
   live.current = { delivery, target };
   const send = useCallback(async (text: string) => {
     const { delivery: current, target: recipient } = live.current;
     if (!current || !recipient) throw new Error("The agent is not reachable from this window.");
-    sends += 1;
-    const outcome = await current.send(recipient, { text, key: `needs-you-ask-${item.id}-${Date.now().toString(36)}-${sends}` });
-    if (outcome.status !== "accepted") throw new Error(outcome.reason);
+    // A deliberate repeat of an unconfirmed answer must keep the original
+    // key. A refusal on that repeat cannot settle the earlier attempt.
+    const identity = JSON.stringify([item.id, recipient.direct, text]);
+    const retry = uncertain.current?.identity === identity ? uncertain.current : null;
+    const key = retry?.key ?? `needs-you-ask-${item.id}-${Date.now().toString(36)}-${++sends}`;
+    const outcome = await current.send(recipient, { text, key }).catch(() => null);
+    if (outcome?.status === "accepted") {
+      uncertain.current = null;
+      return;
+    }
+    if (!retry && outcome?.status === "refused") throw new Error(outcome.reason);
+    uncertain.current = { identity, key };
+    throw new NeedUnconfirmed("Nexus has not confirmed delivery.");
   }, [item.id]);
   if (!agentId) return { reason: "This question has no agent to answer." };
   if (!delivery) return { reason: "Answers can't be sent from this window." };

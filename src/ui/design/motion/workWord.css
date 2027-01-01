@@ -4,7 +4,8 @@
   .lens-work-word > :is(i, span) { grid-area: 1 / 1; }
   .lens-work-word > i { height: 0; overflow: hidden; visibility: hidden; font-style: normal; }
   .lens-work-word > i::before { content: attr(data-word); }
-  .lens-work-word > i[data-shown] { height: auto; visibility: visible; }
+  .lens-work-word > i[data-shown] { position: relative; height: auto; overflow: visible; visibility: visible; }
+  .lens-work-word > i > svg { position: absolute; inset: 0 calc(100% + 0.25em) 0 auto; width: 1em; height: 1em; margin-block: auto; }
   .lens-work-word[data-says] > span { opacity: 0; }
   .lens-work-word > b {
     position: absolute;

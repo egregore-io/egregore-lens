@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { useState } from "react";
 import { ArrowRight, Ban, CircleCheck, CirclePlay, Eye, Pause, Ticket, type LucideIcon } from "lucide-react";
 import { activityCaption, projectAuthor } from "./projectActivityDisplay";
@@ -60,7 +61,7 @@ export function RecentActivity({ projectId, actions, open }: { projectId: string
       const caption = activityCaption(entry, actions);
       return <button key={entry.id} className="log" title={caption} onClick={() => open(entry)}>
         <i className={entry.kind === "done" ? "t2" : "t1"} />
-        <span><small className="pc-log-time">{new Date(entry.created_at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})}</small>
+        <span><small className="pc-log-time">{timeOfDay(new Date(entry.created_at))}</small>
           {name && <HorizonPerson name={name} />}<span className="summary">{caption}</span>
         </span>
       </button>;

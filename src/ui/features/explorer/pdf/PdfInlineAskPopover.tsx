@@ -13,6 +13,8 @@ import {
 export interface PdfInlineAskSelection {
   /** 1-based page number. */
   page: number;
+  /** Where the page stands now, when pages were moved. */
+  shownPage?: number;
   rect: ReviewSuggestionRect;
   quote?: string;
   anchorKey?: string;
@@ -161,7 +163,7 @@ export function PdfInlineAskPopover({
     }
   };
 
-  const snippet = selection.quote?.trim() || selection.label?.trim() || `Page ${selection.page} selection`;
+  const snippet = selection.quote?.trim() || selection.label?.trim() || `Page ${selection.shownPage ?? selection.page} selection`;
   const truncatedSnippet = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
 
   return (

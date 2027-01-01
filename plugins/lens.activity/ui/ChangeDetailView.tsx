@@ -1,3 +1,9 @@
+import { PhoneArt } from "@/ui/design/DecoDrawing";
+import { PhoneSign } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { TrackMotion } from "./TrackMotion";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ColumnMotion } from "@/ui/design/motion/ColumnMotion";
@@ -14,7 +20,7 @@ import { isOpaqueAgentId, isOpaqueSessionId } from "@/lib/humanLabels";
 import { openReferenceOverlay } from "@/ui/features/references/chips/referenceOverlay";
 import { openWrittenTarget } from "@/ui/features/references/chips/openWrittenTarget";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
-import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import { useSideInRail, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 import {
   useChangeDetailTarget,
   type ChangeAnswerNeedsYouResult,
@@ -570,6 +576,7 @@ function ExplainedPane({
     retryNotifyOnly?: boolean,
   ) => Promise<ChangeAnswerNeedsYouResult>;
 }) {
+  const phone = usePhoneLayout();
   const [linking, setLinking] = useState(false);
   const [ticketInput, setTicketInput] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -687,8 +694,18 @@ function ExplainedPane({
     if (detail.reviewerName && detail.reviewerAvatarSeed && !map.has(detail.reviewerName)) {
       map.set(detail.reviewerName, detail.reviewerAvatarSeed);
     }
+    if (detail.plannedReviewerName && detail.plannedReviewerAvatarSeed && !map.has(detail.plannedReviewerName)) {
+      map.set(detail.plannedReviewerName, detail.plannedReviewerAvatarSeed);
+    }
     return map;
-  }, [detail.agents, detail.gate, detail.reviewerName, detail.reviewerAvatarSeed]);
+  }, [
+    detail.agents,
+    detail.gate,
+    detail.reviewerName,
+    detail.reviewerAvatarSeed,
+    detail.plannedReviewerName,
+    detail.plannedReviewerAvatarSeed,
+  ]);
 
   const track = useRef<HTMLOListElement>(null);
   const hasKnownMaker = detail.makers.some((name) => name && name !== "?");
@@ -701,6 +718,7 @@ function ExplainedPane({
   // It came in and nothing holds it: nobody is asked for anything any more.
   const through = detail.merged && !detail.gate?.stopped && detail.gates.some((gate) => gate.id === detail.gate?.gateId && gate.kind === "done");
   const lastVerdict = activeVerdicts.find((v) => !v.fromBefore) ?? null;
+  const planned = !through && !detail.reviewerName && !detail.reviewerId ? detail.plannedReviewerName : null;
   const reviewer = detail.reviewerName ? displayAgentName(detail.reviewerName) : lastVerdict ? displayAgentName(lastVerdict.actorName) : "";
   const reviewerId = detail.reviewerId ?? (detail.reviewerName ? null : lastVerdict?.actorId ?? null);
   const reviewerDone = Boolean(lastVerdict && (reviewerId ? lastVerdict.actorId === reviewerId : displayAgentName(lastVerdict.actorName) === reviewer));
@@ -816,18 +834,19 @@ function ExplainedPane({
   const summaryText = detail.summary ?? detail.explanation;
 
   return (
-    <section className="chg-pane" aria-label="Explained">
+    <section className="chg-pane" aria-label="Explained" data-phone-scroll="">
+      {phone && <PhoneTitle title={detail.title} art={<PhoneArt name="task" />} signs={onOpenComments && <PhoneSign bare label={commentCount ? `Comments, ${commentCount}` : "Comments"} lit={!!commentCount} onClick={onOpenComments}><MessageSquare aria-hidden="true" /></PhoneSign>} />}
       <div className="chg-in">
-        <h1>{detail.title}</h1>
+        {phone ? null : <h1>{detail.title}</h1>}
         <div className="chg-meta chg-people">
           <PersonOfChange role="builder" name={hasKnownMaker ? makerNames(detail.makers) : ""} now={detail.agents.map(({ id }) => id)} chosen={detail.builderChosen} assign={through ? null : assign}>
             <MakerFaces makers={detail.makers} agents={detail.agents} max={6} small />
             {hasKnownMaker ? <span>Built by <b>{makerNames(detail.makers)}</b></span> : <span>{assign && !through ? "Assign a builder" : "Maker not known"}</span>}
           </PersonOfChange>
-          {(through ? reviewerDone : reviewer || assign) ? (
+          {(through ? reviewerDone : planned || reviewer || assign) ? (
             <PersonOfChange role="reviewer" name={reviewer} now={reviewerId ? [reviewerId] : []} chosen={detail.reviewerChosen} without={detail.agents[0]?.id} assign={through ? null : assign}>
-              <MakerFace name={reviewer || "?"} seed={seedByName.get(reviewer)} small />
-              {reviewer ? <span>{reviewerDone ? "Reviewed" : "Review"} by <b>{reviewer}</b></span> : <span>Assign a reviewer</span>}
+              <MakerFace name={planned || reviewer || "?"} seed={seedByName.get(planned || reviewer)} small />
+              {planned ? <span><b>{planned}</b> will review it</span> : reviewer ? <span>{reviewerDone ? "Reviewed" : "Review"} by <b>{reviewer}</b></span> : <span>Assign a reviewer</span>}
             </PersonOfChange>
           ) : null}
           {writer && writer !== reviewer ? (
@@ -1833,7 +1852,7 @@ function ExplainedPane({
                 );
               })()
             ) : (
-              <p className="chg-sm">No reviewer yet.</p>
+              <p className="chg-sm">{planned ? planned + " will review it." : "No reviewer yet."}</p>
             )
           ) : null}
           <EarlierReviews verdicts={detail.verdicts} seedByName={seedByName} onOpenComments={onOpenComments} />
@@ -2431,6 +2450,8 @@ function ExplainedPane({
 const NOTHING_ABOVE: readonly Readonly<{ label: string; open(): void }>[] = [];
 const TrailStep = () => <span className="chg-trail-sep" aria-hidden="true">/</span>;
 
+const PHONE_EDGE = { phoneEdge: true } as const;
+
 export function ChangeDetailView({
   store,
   projectId,
@@ -2828,22 +2849,32 @@ export function ChangeDetailView({
     agent: detail.agents[0]?.id || detail.agents[0]?.name,
   });
   const showInlineDiff = Boolean(!onOpenDiff && inlineDiffPath && detail);
+  const phone = usePhoneLayout();
+  const sideInRail = useSideInRail();
+  useSurfaceHeader(phone ? PHONE_EDGE : null);
+  // On the phone each of these lies over the page; Back takes it away again.
+  usePhonePreview(phone && (Boolean(childOid) || commentsOpen || showInlineDiff), () => {
+    if (showInlineDiff) handleCloseInlineDiff();
+    else if (commentsOpen) { setCommentsOpen(false); setCommentFocus(null); }
+    else chooseChild(null);
+  });
 
   return (
     <div className="chg-shell" ref={shellRef} tabIndex={-1} onKeyDown={handleShellKeyDown}>
-      {filesRailActive && detail && detail.files.length > 0 ? (
-        <CompanionContent kind="files">
+      {(filesRailActive || sideInRail) && detail && detail.files.length > 0 ? (
+        <WindowList kind="files" label="Files">
           <ChangeFilesTree
             files={detail.files}
             activePath={activeDiffPath}
             viewedPaths={viewedPaths}
             onSelectFile={handleSelectFile}
-            onBack={handleExitFilesRail}
+            onBack={sideInRail ? undefined : handleExitFilesRail}
           />
-        </CompanionContent>
+        </WindowList>
       ) : null}
 
-      <header className="chg-bar">
+      {phone && detail && commentsPort && !commentsOpen && !showInlineDiff ? <button type="button" className="lens-phone-say" onClick={() => setCommentsOpen(true)}>Say what you think<MessageSquare aria-hidden="true" size={18} /></button> : null}
+      {phone ? null : <header className="chg-bar">
         <nav className="chg-trail" aria-label="Where you are">
           {childOid ? (
             <button
@@ -2925,7 +2956,7 @@ export function ChangeDetailView({
             {codeComments.openChangeCount > 0 ? <span>{codeComments.openChangeCount}</span> : null}
           </button>
         ) : null}
-      </header>
+      </header>}
 
       {detail && activeQuery.error ? (
         <div className="chg-refresh-err" role="alert">
@@ -2953,7 +2984,7 @@ export function ChangeDetailView({
         <div
           ref={stageRef}
           data-arrives={waited.current || undefined}
-          className={`chg-stage${showInlineDiff ? (inlineDiffWide ? " is-wd" : " is-rrd") : ""}${!showInlineDiff && commentsOpen ? " is-withp" : ""}`}
+          className={`chg-stage${showInlineDiff ? (inlineDiffWide ? " is-wd" : " is-rrd") : ""}${!showInlineDiff && commentsOpen && !sideInRail ? " is-withp" : ""}`}
         >
           <ExplainedPane
             detail={detail}
@@ -3002,27 +3033,29 @@ export function ChangeDetailView({
               />
             </div>
           ) : commentsOpen ? (
-            <ChangeCommentsPanel
-              projectId={projectId}
-              commentsPort={commentsPort}
-              delivery={commentDelivery}
-              whole={whole}
-              wholeThreads={codeComments.wholeThreads}
-              changeThreads={codeComments.changeThreads}
-              otherThreads={codeComments.otherThreads}
-              focus={commentFocus}
-              error={codeComments.error}
-              onSelectThread={handleSelectThread}
-              onClearFocus={() => setCommentFocus(null)}
-              onClose={() => {
-                focusReturnRef.current = true;
-                setCommentsOpen(false);
-                setCommentFocus(null);
-              }}
-              onThreadStarted={handleThreadStarted}
-            />
+            <WindowSide id="comments" label="Comments" badge={codeComments.openChangeCount || null} className="chg-side" asked={commentFocus}>
+              <ChangeCommentsPanel
+                projectId={projectId}
+                commentsPort={commentsPort}
+                delivery={commentDelivery}
+                whole={whole}
+                wholeThreads={codeComments.wholeThreads}
+                changeThreads={codeComments.changeThreads}
+                otherThreads={codeComments.otherThreads}
+                focus={commentFocus}
+                error={codeComments.error}
+                onSelectThread={handleSelectThread}
+                onClearFocus={() => setCommentFocus(null)}
+                onClose={() => {
+                  focusReturnRef.current = true;
+                  setCommentsOpen(false);
+                  setCommentFocus(null);
+                }}
+                onThreadStarted={handleThreadStarted}
+              />
+            </WindowSide>
           ) : null}
-          <ColumnMotion within={stageRef} column=".chg-rr, .chg-panel" open={Boolean(showInlineDiff || commentsOpen)} />
+          <ColumnMotion within={stageRef} column=".chg-rr, .chg-panel" open={Boolean(showInlineDiff || (commentsOpen && !sideInRail))} />
         </div>
       ) : null}
 

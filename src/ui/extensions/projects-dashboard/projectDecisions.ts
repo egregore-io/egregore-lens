@@ -94,6 +94,7 @@ export type DecisionNoteSender = Readonly<{
         ok: true;
         threadRef: string;
         sentTo?: readonly string[];
+        pending?: readonly string[];
         notSent?: readonly Readonly<{ label: string; error: string }>[];
         unreachable?: readonly Readonly<{ label: string; role?: "owner" | "mention"; reason: string }>[];
       }>

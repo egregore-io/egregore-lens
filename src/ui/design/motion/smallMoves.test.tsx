@@ -3,6 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Choices } from "./Choices";
+import { Light } from "./Light";
 import { Rises } from "./Rises";
 import { Swaps } from "./Swaps";
 import { WorkWord } from "./WorkWord";
@@ -14,7 +15,7 @@ beforeEach(() => {
   moves = [];
   reduced = false;
   Element.prototype.animate = function (this: Element, frames: Keyframe[], timing?: KeyframeAnimationOptions) {
-    const move = { element: this, from: frames[0], waits: timing?.delay ?? 0, cancel: vi.fn() };
+    const move = { element: this, from: frames[0], waits: timing?.delay ?? 0, cancel: vi.fn(), pause: vi.fn(), play: vi.fn() };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;
@@ -40,18 +41,6 @@ it("one word takes the place of another, and only the new one is read", () => {
   reduced = true;
   rerender(<Word word="Copy" />);
   expect(moves).toHaveLength(2);
-});
-
-it("a step gets its tick before the next one comes, but only when it ended well", () => {
-  const Line = ({ step, well }: { step: string; well: boolean }) => <Swaps name={step} way="flies" ticks={(was) => was !== step && well}><i data-runs="" />{step}</Swaps>;
-  const { container, rerender } = render(<Line step="Reading" well />);
-  rerender(<Line step="Testing" well />);
-  const old = () => container.querySelector("[data-leaves]")!;
-  expect(old().textContent).toBe("Reading");
-  expect(old().querySelector("svg")).toBeTruthy();
-  rerender(<Line step="Merging" well={false} />);
-  expect(container.querySelectorAll("[data-leaves]")).toHaveLength(1);
-  expect(old().querySelector("svg")).toBeNull();
 });
 
 it("only the next step rises, not those that were there when the list opened", () => {
@@ -86,11 +75,33 @@ it("a button lights up when its work is done, never when it failed", () => {
   const { container, rerender } = render(<Save busy />);
   expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
   rerender(<Save busy={false} failed="offline" />);
-  expect(moves).toEqual([]);
+  expect(container.querySelector(".lens-ring, svg")).toBeNull();
   rerender(<Save busy />);
+  moves = [];
   rerender(<Save busy={false} />);
+  const said = container.querySelector("[data-shown]")!;
+  expect(said.querySelector("svg")).toBeTruthy();
+  expect(moves.find(({ element }) => element === said)!.from).toEqual({ opacity: 0 });
   expect(container.querySelectorAll(".lens-ring")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
-  act(() => moves.at(-1)!.onfinish!());
+  act(() => moves.findLast(({ element }) => element.matches(".lens-ring"))!.onfinish!());
   expect(container.querySelector(".lens-ring")).toBeNull();
+});
+
+it("the light goes over the words every four seconds, also when they change in between", () => {
+  vi.useFakeTimers();
+  try {
+    const { rerender, unmount } = render(<Light>Reading</Light>);
+    vi.advanceTimersByTime(600);
+    expect(moves).toHaveLength(2);
+    rerender(<Light>Testing</Light>);
+    vi.advanceTimersByTime(3999);
+    expect(moves).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(moves).toHaveLength(4);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

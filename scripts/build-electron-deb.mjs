@@ -1,4 +1,9 @@
 import { verifyNexusPackage } from "./verify-nexus-package.mjs";
+import {
+  assertNoBundledClaudeBinary,
+  assertPackagedCompleteness,
+  readNexusVersionLock,
+} from "./bundle-electron-nexus.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -218,9 +223,15 @@ Description: Egregore Lens
 `;
 }
 
-export function renderPostinstScript() {
+export function renderPostinstScript(binDir = "/usr/bin", installDir = INSTALL_DIR) {
   return `#!/bin/sh
 set -e
+
+# Leave npm and personal commands in place, including dangling links.
+if [ "$1" = configure ] && [ -x "${installDir}/resources/nexus/bin/nexus" ] &&
+   [ ! -e "${binDir}/nexus" ] && [ ! -L "${binDir}/nexus" ] && ! command -v nexus >/dev/null 2>&1; then
+  ln -sT "${installDir}/resources/nexus/bin/nexus" "${binDir}/nexus"
+fi
 
 SANDBOX="${INSTALL_DIR}/chrome-sandbox"
 APPARMOR_SRC="${INSTALL_DIR}/${APPARMOR_STAGE_REL}"
@@ -410,13 +421,16 @@ exit 0
 `;
 }
 
-export function renderPostrmScript() {
+export function renderPostrmScript(binDir = "/usr/bin", installDir = INSTALL_DIR) {
   return `#!/bin/sh
 set -e
 
 APPARMOR_DST="${APPARMOR_DEST_PATH}"
 
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  if [ "$(readlink "${binDir}/nexus" || true)" = "${installDir}/resources/nexus/bin/nexus" ]; then
+    rm -f "${binDir}/nexus"
+  fi
   if [ -f "$APPARMOR_DST" ]; then
     if command -v apparmor_parser >/dev/null 2>&1; then
       apparmor_parser -R "$APPARMOR_DST" >/dev/null 2>&1 || true
@@ -697,6 +711,12 @@ async function main() {
     await fs.chmod(launcherDiskPath, 0o755);
     await linkCommands(optDir, usrBinDir);
     await verifyNexusPackage(optDir);
+    const versionLock = await readNexusVersionLock({ root });
+    await assertPackagedCompleteness(path.join(optDir, "resources", "nexus"), {
+      versionLock,
+      platform: process.platform,
+    });
+    await assertNoBundledClaudeBinary(optDir);
 
     // Write AppArmor userns profile inside resources/ for postinst to install conditionally.
     const apparmorStagePath = path.join(optDir, APPARMOR_STAGE_REL);

@@ -16,6 +16,8 @@ import {
   type OverlayRenderProps,
 } from "@/ui/workbench/overlays/overlayRegistry";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
+import { fileKind } from "@/ui/features/explorer/list/FileKindIcon";
+import { useVideoSource } from "@/ui/features/explorer/useVideoSource";
 import { isPictureData, isRenderableImageUrl } from "./ChatImageThumbnail";
 import "./chatImageGallery.css";
 
@@ -25,7 +27,7 @@ const SWIPE_PX = 48;
 type View = { scale: number; x: number; y: number };
 const FIT: View = { scale: 1, x: 0, y: 0 };
 
-/** a conversation's images in an overlay — fit, step, zoom, pan. */
+/** a conversation's pictures and videos in an overlay — fit, step, zoom, pan. A video plays where a picture stands. */
 export function ChatImageGallery({
   overlayRef,
   close,
@@ -36,8 +38,12 @@ export function ChatImageGallery({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const image = images[index] ?? images[0];
-  const { src, unavailable, markUnavailable } = useGalleryImageSource(image);
+  const film = image?.localPath && fileKind(image.localPath) === "film" ? image.localPath : null;
+  const { src, unavailable, markUnavailable } = useGalleryImageSource(film ? undefined : image);
+  const video = useVideoSource(film);
+  const kind = film ? "Video" : "Image";
   const many = images.length > 1;
 
   useEffect(() => setIndex(overlayRef.index), [overlayRef]);
@@ -90,7 +96,7 @@ export function ChatImageGallery({
 
   // Pointer capture retargets clicks to the stage, so test the point too.
   const isOnImage = (event: ReactMouseEvent<HTMLElement>) => {
-    const img = imageRef.current;
+    const img = imageRef.current ?? videoRef.current;
     if (!img) return false;
     if (event.target === img) return true;
     const rect = img.getBoundingClientRect();
@@ -101,7 +107,7 @@ export function ChatImageGallery({
 
   // Double-click on the image toggles fit and 100% (the image's own pixels).
   const onDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!isOnImage(event)) return;
+    if (film || !isOnImage(event)) return;
     if (view.scale > 1.001) {
       setView(FIT);
       return;
@@ -120,7 +126,7 @@ export function ChatImageGallery({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
-    if ((event.target as Element).closest("button")) return;
+    if ((event.target as Element).closest("button, video")) return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     event.currentTarget.setPointerCapture?.(event.pointerId);
     if (pointers.current.size === 1) {
@@ -172,11 +178,11 @@ export function ChatImageGallery({
     if (!isOnImage(event)) close();
   };
 
-  const openInEditor = image?.localPath
+  const openInFiles = image?.localPath
     ? () => {
         const path = image.localPath!;
         close({ restoreFocus: false });
-        openChatFileInRail(path, { sourceAgent: image.sourceAgent ?? null });
+        openChatFileInRail(path, { sourceAgent: image.sourceAgent ?? null, inFiles: true });
       }
     : null;
 
@@ -188,7 +194,7 @@ export function ChatImageGallery({
       className="lens-chat-gallery"
       role="dialog"
       aria-modal="true"
-      aria-label={`Image ${index + 1} of ${images.length}: ${image.label}`}
+      aria-label={`${kind} ${index + 1} of ${images.length}: ${image.label}`}
       tabIndex={-1}
       data-zoomed={zoomed || undefined}
     >
@@ -202,9 +208,9 @@ export function ChatImageGallery({
           ) : null}
         </span>
         <span className="lens-chat-gallery-actions">
-          {openInEditor ? (
-            <Button size="sm" variant="primary" onClick={openInEditor}>
-              Open in editor
+          {openInFiles ? (
+            <Button size="sm" variant="primary" onClick={openInFiles}>
+              Open in Files
             </Button>
           ) : null}
           <IconButton size="icon-sm" variant="ghost" aria-label="Close" onClick={() => close()}>
@@ -224,7 +230,20 @@ export function ChatImageGallery({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       >
-        {src && !unavailable ? (
+        {film ? video.src && !video.problem ? (
+          <video
+            ref={videoRef}
+            key={image.key}
+            aria-label={image.label}
+            className="lens-chat-gallery-image"
+            controls
+            playsInline
+            onError={video.refuse}
+            src={video.src}
+          />
+        ) : (
+          <span className="lens-chat-gallery-loading" role="status">{video.problem ?? "Loading video…"}</span>
+        ) : src && !unavailable ? (
           <img
             ref={imageRef}
             key={image.key}

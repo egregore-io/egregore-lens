@@ -47,15 +47,27 @@ export interface EarlyPrograms {
   select(kind: LaunchableHarness): void;
 }
 
-function Chooser({ install, early }: { install: InstallController; early?: EarlyPrograms }) {
+function Chooser({ install, early, onCheckAgain }: { install: InstallController; early?: EarlyPrograms; onCheckAgain?: () => void }) {
   const choices = early?.programs ?? install.harnesses.map(h => h.kind);
+  const checkAgain = () => {
+    if (install.recheck) install.recheck();
+    else install.refresh();
+    onCheckAgain?.();
+  };
   if (install.available === undefined && !choices.length && !install.error) return <p role="status">Getting ready...</p>;
-  if (install.error && !choices.length) return <button type="button" onClick={install.refresh}>Try again</button>;
-  if (!choices.length) return install.error ? null : <p role="status">No program is available on this computer.</p>;
-  return <div className="nx-program-choose">
-    <ProgramPicker programs={choices} disabled={install.busy} presence={early?.presence}
-      selected={early?.selected} onChoose={early?.select ?? install.start} />
-  </div>;
+  if (!choices.length) {
+    return <>
+      {!install.error && <p role="status">No program is available on this computer yet. Lens works with Antigravity, Claude Code, Codex, and OpenCode. Install one from its maker’s site, then check again.</p>}
+      <button type="button" onClick={checkAgain}>Try again</button>
+    </>;
+  }
+  return <>
+    <div className="nx-program-choose">
+      <ProgramPicker programs={choices} disabled={install.busy} presence={early?.presence}
+        selected={early?.selected} onChoose={early?.select ?? install.start} />
+    </div>
+    {install.error && <button type="button" onClick={checkAgain}>Try again</button>}
+  </>;
 }
 
 function Download({ job }: { job: InstallJob }) {
@@ -139,7 +151,12 @@ function Actions({ install, job }: { install: InstallController; job: InstallJob
   </>;
 }
 
-export function ProgramInstall({ name, install, early }: { name: ReactNode; install: InstallController; early?: EarlyPrograms }) {
+export function ProgramInstall({ name, install, early, onCheckAgain }: {
+  name: ReactNode;
+  install: InstallController;
+  early?: EarlyPrograms;
+  onCheckAgain?: () => void;
+}) {
   const job = install.job;
   const url = install.pageUrl?.();
   const browser = url && install.watching && !install.remote &&
@@ -165,7 +182,7 @@ export function ProgramInstall({ name, install, early }: { name: ReactNode; inst
     {install.retryAvailability ? <button type="button" className="nx-program-key" onClick={install.retryAvailability}>Try again</button>
       : job && (job.state === "ready" || job.state === "downloading" || job.state === "checking") && <Download job={job} />}
     {install.remote ? <p>Finish this on your computer.</p>
-      : !job || job.state === "cancelled" ? <Chooser install={install} early={early} />
+      : !job || job.state === "cancelled" ? <Chooser install={install} early={early} onCheckAgain={onCheckAgain} />
       : job.state === "signing_in" ? <SignIn key={job.jobId} install={install} />
       : (job.state !== "ready" || job.phase === "finding") && <Actions key={job.kind + job.jobId} job={job} install={install} />}
     {install.error && install.error !== job?.reason && <p role="alert">{install.error}</p>}

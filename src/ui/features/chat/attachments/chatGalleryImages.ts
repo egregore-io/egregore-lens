@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext } from "react";
 import type { ChatStreamRow } from "@/lib/types";
 import type { ChatGalleryImage } from "@/stores/workbench/overlays/overlayRef";
 import { openOverlay } from "@/stores/workbench/overlays/overlayStore";
-import { isImagePath } from "@/ui/features/references/chips/referenceLoaders";
+import { isMediaPath } from "@/ui/features/explorer/list/FileKindIcon";
 import { chatRowSourceAgent } from "@/ui/workbench/routing/openChatFile";
 import { CHAT_ROW_ATTRIBUTE } from "../quotes/messageSelection";
 import { imageMediaRefsFromMetadata, type ChatImageMediaRef } from "./chatImageMedia";
@@ -50,9 +50,9 @@ export function mediaGalleryImage(
   };
 }
 
-/** Nexus attachment cards open the gallery only for image files. */
+/** Nexus attachment cards open the gallery for pictures and videos. */
 export function isGalleryAttachment(attachment: NexusAttachmentRef): boolean {
-  return isImagePath(attachment.path);
+  return isMediaPath(attachment.path);
 }
 
 /** One message's images, in the order its row draws them: attachment cards, then the user media grid. */
@@ -97,6 +97,17 @@ export function openChatImageGallery(
     { kind: "chat-image-gallery", images, index: Math.min(Math.max(index, 0), images.length - 1) },
     { replace: true, ...(returnFocusTo ? { returnFocusTo } : {}) },
   );
+}
+
+/** A picture or video by its path alone, wherever its link stands. False for any other file. */
+export function openMediaInGallery(path: string, sourceAgent: string | null = null): boolean {
+  if (!isMediaPath(path)) return false;
+  openChatImageGallery(
+    [{ key: path, label: path.split(/[\\/]/).pop() || path, source: "attachment", localPath: path, sourceAgent }],
+    0,
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  return true;
 }
 
 /**

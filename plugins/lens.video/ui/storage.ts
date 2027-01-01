@@ -103,12 +103,13 @@ export interface VideoStorage {
   renderCancel?: (jobId: string) => Promise<BackendRenderStatus>;
   load<T>(): Promise<Snapshot<T>>;
   save(state: unknown, expectedRevision: number): Promise<number>;
-  putMedia(blob: Blob, signal?: AbortSignal): Promise<string>;
+  /** `progress` is told how much of it is in, from 0 to 1. */
+  putMedia(blob: Blob, signal?: AbortSignal, progress?: (part: number) => void): Promise<string>;
   getMedia(id: string, signal?: AbortSignal): Promise<Blob>;
 }
 
-const CHUNK = 96 * 1024;
-const LIMIT = 128 * 1024 * 1024;
+/** One piece on its way to the backend. The backend takes no larger one. */
+const CHUNK = 1536 * 1024;
 
 function decode(data: string) {
   const cleaned = data.replace(/\s+/g, "");
@@ -130,12 +131,12 @@ function decode(data: string) {
   return bytes;
 }
 
-function encode(data: ArrayBuffer) {
-  const bytes = new Uint8Array(data);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
-}
+const encode = (piece: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve((reader.result as string).slice((reader.result as string).indexOf(",") + 1));
+  reader.onerror = () => reject(new Error("The file could not be read to its end. Was it moved or changed?"));
+  reader.readAsDataURL(piece);
+});
 
 export function createVideoStorage(host: PluginBackendInvoke, scope = ""): VideoStorage {
   const backend = {
@@ -174,15 +175,16 @@ export function createVideoStorage(host: PluginBackendInvoke, scope = ""): Video
       if (result.conflict) throw new Error("Another edit updated Video storage. Reload the pane before continuing.");
       return result.revision;
     },
-    async putMedia(blob, signal) {
-      if (!blob.size || blob.size > LIMIT) throw new Error("Choose media under 128 MiB.");
+    async putMedia(blob, signal, progress) {
+      if (!blob.size) throw new Error("This file is empty.");
       const mime = (blob.type || "video/webm").split(";")[0];
       const { id } = await backend.invoke<{ id: string }>("media_begin", { size: blob.size, mime });
       try {
         for (let offset = 0; offset < blob.size; offset += CHUNK) {
           signal?.throwIfAborted();
-          const data = encode(await blob.slice(offset, offset + CHUNK).arrayBuffer());
+          const data = await encode(blob.slice(offset, offset + CHUNK));
           await backend.invoke("media_append", { id, offset, data });
+          progress?.(Math.min(1, (offset + CHUNK) / blob.size));
         }
         signal?.throwIfAborted();
         await backend.invoke("media_commit", { id });
@@ -193,7 +195,8 @@ export function createVideoStorage(host: PluginBackendInvoke, scope = ""): Video
       }
     },
     async getMedia(id, signal) {
-      const parts: Uint8Array[] = [];
+      // Each piece goes to the browser at once: it holds the clip once, and on disk what is too much for RAM.
+      const parts: Blob[] = [];
       let offset = 0;
       let size = Infinity;
       let mime = "video/webm";
@@ -204,10 +207,14 @@ export function createVideoStorage(host: PluginBackendInvoke, scope = ""): Video
         mime = page.mime;
         const chunk = decode(page.data);
         if (!chunk.length) throw new Error("Incomplete media");
-        parts.push(chunk);
+        parts.push(new Blob([chunk]));
         offset += chunk.length;
       }
-      return new Blob(parts, { type: mime });
+      const media = new Blob(parts, { type: mime });
+      await media.slice(-1).arrayBuffer().catch(() => {
+        throw new Error(`Not enough RAM to open this clip of ${(size / 1e9).toFixed(1)} GB.`);
+      });
+      return media;
     },
   };
 }

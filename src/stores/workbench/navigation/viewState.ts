@@ -182,6 +182,10 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
     return { ref: { kind: "files" }, surfaceIds: mainSurfaceIds };
   }
 
+  if (surface?.kind === "settings") {
+    return { ref: { kind: "settings" }, surfaceIds: mainSurfaceIds };
+  }
+
   // 5. null-equivalent
   return { ref: null, surfaceIds: [] };
 }

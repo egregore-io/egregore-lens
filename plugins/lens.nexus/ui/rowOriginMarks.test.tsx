@@ -42,7 +42,7 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
       makeRow({
         key: "sched-1",
         clientMessageId: "claude_user:prompt-sched-1:42",
-        body: "Check the build queue and report back",
+        body: "Check the job queue and report back",
         turnOrigin: "by_itself",
         isMeta: true,
         wakeupSource: "scheduled",
@@ -94,7 +94,7 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
       makeRow({
         key: "human-1",
         clientMessageId: "claude_user:prompt-human-1:88",
-        body: "[build-queue] Verify this status before publishing",
+        body: "[check-queue] Verify this status before publishing",
         turnOrigin: "prompt",
       }),
     ]);
@@ -103,6 +103,16 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
     if (row.kind !== "message") throw new Error("expected message row");
     expect(row.role).toBe("user");
     expect(row.renderKind).toBeUndefined();
+  });
+
+  it("knows a program's notice in the middle of a turn the person began, and leaves one the person sent as theirs", () => {
+    const body = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>";
+    const kindOf = (more: Partial<NexusConversationRow>) => {
+      const row = projectSessionRows([makeRow({ key: "notice", body, turnOrigin: "prompt", ...more })])[0]!;
+      return row.kind === "message" ? row.renderKind : row.kind;
+    };
+    expect(kindOf({ clientMessageId: null })).toBe("nexus_harness_notice");
+    expect(kindOf({ clientMessageId: "lens:nexus:operator:input" })).toBeUndefined();
   });
 
   it("preserves turnOrigin, isMeta, and wakeupSource through BridgeChatReader live pieces into chat projection", () => {
@@ -120,7 +130,7 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
       clientMessageId: "claude_user:prompt-sched-1:42",
       occurredAt: 1765200000000,
       payload: {
-        text: "Check the build queue and report back",
+        text: "Check the job queue and report back",
         clientMessageId: "claude_user:prompt-sched-1:42",
         turnOrigin: "by_itself",
         isMeta: true,
@@ -178,7 +188,7 @@ describe("Claude row origin marks (turnOrigin, isMeta, wakeupSource) never rende
                   callId: null,
                   finished: true,
                   truncated: false,
-                  text: "Check the build queue and report back",
+                  text: "Check the job queue and report back",
                   turnOrigin: "by_itself",
                   isMeta: true,
                   wakeupSource: "scheduled",

@@ -127,11 +127,14 @@ describe("G8 phone and mobile UI polish", () => {
     };
 
     render(<MobileHeader />);
-    fireEvent.click(screen.getByRole("button", { name: "Open tabs" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
 
     expect(screen.queryByText("Switch node")).toBeNull();
-    const switchBtn = screen.getByRole("button", { name: "Switch computer" });
-    expect(switchBtn).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Switch computer" }));
+    expect(postMessage).toHaveBeenCalledWith("switch");
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open tabs" }));
 
     expect(screen.getByRole("button", { name: "Action Board" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
@@ -140,9 +143,6 @@ describe("G8 phone and mobile UI polish", () => {
     expect(screen.queryByText("extension")).toBeNull();
     expect(screen.queryByText("mockups")).toBeNull();
     expect(screen.queryByText("token-timeline")).toBeNull();
-
-    fireEvent.click(switchBtn);
-    expect(postMessage).toHaveBeenCalledWith("switch");
 
     expect(surfaceFallbackTitle({ kind: "extension" })).toBe("Workspace");
     expect(surfaceFallbackTitle({ kind: "page", params: { contributionId: "agents" } })).toBe("Agents");

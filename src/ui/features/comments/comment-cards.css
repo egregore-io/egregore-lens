@@ -74,7 +74,7 @@
   order: 2;
   margin-inline-start: auto;
   color: var(--lens-text-faint);
-  font-size: 0.8em;
+  font-size: max(0.8em, var(--lens-text-note));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -175,4 +175,40 @@
 /* A new one comes into view above the box, not under it. */
 .lens-comments-plates [data-thread-id] {
   scroll-margin-block: 1rem 8rem;
+}
+
+/* On the phone a comment stands on the ground of the page, and the box is the one line a message is written on. */
+html[data-lens-phone] {
+  & .lens-comments-plates { padding-inline: var(--phone-side); }
+  & .lens-comments-plate { padding: 0 0 10px; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  & .lens-comments-plate .lens-comments-card-text { color: var(--lens-text-readable); font-size: var(--phone-read); line-height: var(--phone-read-line); }
+  & .lens-comments-plate .lens-comments-avatar { width: 22px; height: 22px; }
+  & .lens-comments-plate .lens-comments-author { font-size: 0.9375rem; }
+  & .lens-comments-plate :is(.lens-comments-time, .lens-comments-delivery, .lens-comments-delivery *) { font-size: var(--phone-smallest); }
+  & .lens-comments-plate :is(.lens-comments-card-text, .lens-comments-delivery) { margin-inline-start: -32px; }
+  & .lens-comments-plate .lens-comments-card-text { padding-block-start: 5px; }
+  & .lens-comments-plate .lens-comments-time { margin-inline-start: 0; }
+  /* The same key stands below the thread. */
+  & .lens-comments-plate .lens-comments-reply-one { display: none; }
+  & .lens-comments-plate-foot { margin-inline: -8px; padding-inline: 0; }
+  & .lens-comments-plate-foot > button { min-width: var(--phone-press); min-height: var(--phone-press); font-size: var(--phone-small); }
+  & .lens-comments-foot { padding: 10px var(--phone-side) var(--phone-lift); }
+  & .lens-comments-foot .lens-comments-reply-row {
+    flex-wrap: wrap;
+    padding: 3px;
+    border-radius: var(--phone-box-round);
+    background: var(--phone-part-light), var(--phone-part);
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+    & > .lens-comments-field > .lens-comments-mention-field { flex: 1 0 100%; }
+    & .lens-comments-reply-input { min-height: 44px; padding: 11px 15px; font-size: max(16px, var(--phone-read)); line-height: 22px; }
+    & > button, & .lens-comments-voice button { min-width: var(--phone-press); height: var(--phone-press); border-radius: var(--lens-radius-full); }
+    & .lens-comments-voice button { background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent); box-shadow: none; color: var(--lens-text-primary); }
+    & > .lens-comments-send { padding-inline: 16px; font-size: 0.9375rem; }
+    /* At rest: one line, and the key to speak. */
+    &:not(:focus-within, [data-filled], [data-opened]) {
+      flex-wrap: nowrap;
+      & > .lens-comments-field > .lens-comments-mention-field { flex: 1 1 0; }
+      & > .lens-comments-voice { display: block; margin: 0; }
+    }
+  }
 }

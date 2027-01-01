@@ -29,7 +29,7 @@ import { ChatFileOpenContext } from "@/ui/workbench/routing/openChatFile";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { BlockReplyEditor } from "./quotes/BlockReplyEditor";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
-import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { useFrameHolds, useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
 import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -149,6 +149,7 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const ticketTarget = useContext(ChatTicketReferenceTarget);
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
+  useFrameHolds("chat");
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const bottomOcclusionElRef = useRef<HTMLDivElement>(null);
   const bottomOcclusionValueRef = useRef(148);

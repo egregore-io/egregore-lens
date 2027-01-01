@@ -11,7 +11,7 @@ def test_normalize_preserves_row_origin_marks_on_user_input():
             "type": "TEXT_MESSAGE_CONTENT",
             "streamEventId": "evt_10",
             "role": "user",
-            "content": "Check the build queue and report back",
+            "content": "Check the job queue and report back",
             "turnOrigin": "by_itself",
             "isMeta": True,
             "wakeupSource": "scheduled",

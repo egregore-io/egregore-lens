@@ -36,6 +36,17 @@ function fixture(shared = false, internal = true) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test("a lost window says what was open in it, by kind only", () => {
+  const a = fixture();
+  a.wc.emit("ipc-message", { senderFrame: a.wc.mainFrame }, "lens:renderer-heartbeat", true,
+    { pane: "chat", open: ["chat", "pdf", "/private/plan.pdf"] });
+  a.tick(2000);
+  return flush().then(() => {
+    assert.deepEqual(a.entries[0].open, ["chat", "pdf", "other"]);
+    assert.equal(a.entries[0].active_pane, "chat");
+  });
+});
+
 test("redacts stack at two seconds, targets only the hung window at eight", async () => {
   const a = fixture(), b = fixture();
   a.tick(2000);

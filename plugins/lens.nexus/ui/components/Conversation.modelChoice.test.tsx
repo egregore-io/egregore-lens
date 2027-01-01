@@ -9,6 +9,7 @@ import { acquireRuntimeWatch, retireIdleRuntimeWatchesForTests } from "../runtim
 import type { RuntimeSnapshotState } from "../runtimeSnapshotState";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
+import { PHONE_GATEWAY_OFF } from "@/runtime/mobile";
 import { LookedAtContext } from "@/stores/workbench/agentReach";
 import { createAgentReach } from "../agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
@@ -414,8 +415,10 @@ describe("Conversation model choice with bridge switches off", () => {
     expect(prompts()).toHaveLength(1);
   });
 
-  it("falls back to fleet telemetry before runtime_watch arrives and lets the operator switch models over Gateway", async () => {
-    const { ui, invoke, configureCalls } = createHarness();
+  it.each([false, true])("switches the model once and preserves a phone Gateway failure (offline %s)", async offline => {
+    const { ui, invoke, configureCalls } = createHarness(offline ? {
+      onConfigureModel: () => { throw new Error(PHONE_GATEWAY_OFF); },
+    } : undefined);
     await ui.store.refresh();
     const Conversation = makeConversation(ui);
 
@@ -457,9 +460,15 @@ describe("Conversation model choice with bridge switches off", () => {
       modelId: "model-beta",
       configId: "model",
     });
-    await waitFor(() => {
-      expect(container.querySelector(".lens-composer-chip-model")?.textContent?.trim()).toBe("Model Beta");
-    });
+    if (offline) {
+      await waitFor(() => expect(ui.sessionModelSnapshot("worker", AUTHORITY).nativeSwitch)
+        .toMatchObject({ status: "unknown", failureReason: "gateway_off" }));
+      expect(configureCalls).toHaveLength(1);
+    } else {
+      await waitFor(() => {
+        expect(container.querySelector(".lens-composer-chip-model")?.textContent?.trim()).toBe("Model Beta");
+      });
+    }
     expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything(), { read: true });
   });
 
@@ -836,7 +845,7 @@ describe("Conversation model choice with bridge switches off", () => {
     const Conversation = makeConversation(ui);
     const { container } = render(
       <Conversation
-        params={{ mode: "session", target: "worker", ...AUTHORITY }}
+        params={{ mode: "session", target: "worker", ...AUTHORITY, gatewayUrl: GATEWAY }}
         active={true}
         updateParams={() => {}}
       />,
@@ -898,6 +907,40 @@ describe("Conversation model choice with bridge switches off", () => {
           (params as Record<string, unknown> | undefined)?.method === "agent.doctor",
       ),
     ).toBe(false);
+
+    // The project link still carries the address from before discovery stopped.
+    const lane = { ...AUTHORITY, gatewayUrl: GATEWAY };
+    vi.spyOn(ui.bridgeCommands, "readSessionAcpState").mockResolvedValue(makeAcpCatalog());
+    const modelCalls = vi.spyOn(ui.bridgeCommands, "setAgentModel").mockImplementation(async ({ callId }) =>
+      ({ callId, status: "done", result: { configId: "model", value: "model-beta" } }));
+    await act(async () => {
+      const catalog = await ui.refreshSessionModelCatalog("worker", lane);
+      const beta = catalog.acpCatalog!.choices.find(choice => choice.id === "model-beta")!;
+      await ui.configureSessionModel("worker", beta, undefined, lane);
+    });
+    expect(modelCalls).toHaveBeenCalledTimes(1);
+    expect(modelCalls).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: AUTHORITY.agentId, expectedSessionId: AUTHORITY.sessionId, model: "model-beta",
+    }));
+    expect(invoke.mock.calls.some(([verb]) => verb === "configure_model")).toBe(false);
+
+    // Reloading the window resets the picker sequence, but Nexus still
+    // holds the first command receipt for this same agent and session.
+    const next = new NexusUi(ctx);
+    disposers.push(() => next.dispose());
+    vi.spyOn(next.store, "getSnapshot").mockReturnValue(ui.store.getSnapshot());
+    vi.spyOn(next.bridgeAgents, "isActive").mockReturnValue(true);
+    vi.spyOn(next.bridgeAgents, "nodeId").mockReturnValue(LOCAL_NODE_ID);
+    vi.spyOn(next.bridgeCommands, "isAvailable").mockReturnValue(true);
+    vi.spyOn(next.bridgeCommands, "isAgentsQueryAvailable").mockReturnValue(true);
+    vi.spyOn(next.bridgeCommands, "readSessionAcpState").mockResolvedValue(makeAcpCatalog("model-beta"));
+    const afterReload = vi.spyOn(next.bridgeCommands, "setAgentModel").mockImplementation(async ({ callId }) =>
+      ({ callId, status: "done", result: { configId: "model", value: "model-alpha" } }));
+    const fresh = await next.refreshSessionModelCatalog("worker", lane);
+    const alpha = fresh.acpCatalog!.choices.find(choice => choice.id === "model-alpha")!;
+    await next.configureSessionModel("worker", alpha, undefined, lane);
+    expect(afterReload).toHaveBeenCalledTimes(1);
+    expect(afterReload.mock.calls[0]![0].callId).not.toBe(modelCalls.mock.calls[0]![0].callId);
 
     // Linked/remote agents and unverified loopback tunnels stay on the Gateway path.
     const linkedRoster = {

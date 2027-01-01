@@ -63,7 +63,8 @@
     box-shadow: none;
   }
 
-  .lens-docked-composer {
+  /* The phone draws its message box itself (composer.css). */
+  :root:not([data-lens-phone]) .lens-docked-composer {
     border-color: transparent !important;
     /* Solid: what is blurred below is worked out anew for every picture that changes anything. */
     background: linear-gradient(var(--lens-surface-inset), var(--lens-surface-inset)), var(--lens-bg-primary) !important;
@@ -74,7 +75,7 @@
     border-color: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
   }
 
-  .lens-docked-composer:focus-within {
+  :root:not([data-lens-phone]) .lens-docked-composer:focus-within {
     border-color: color-mix(in srgb, var(--lens-text-primary) 11%, transparent) !important;
     background: color-mix(in srgb, var(--lens-chrome-bg) 98%, var(--lens-surface-inset)) !important;
   }

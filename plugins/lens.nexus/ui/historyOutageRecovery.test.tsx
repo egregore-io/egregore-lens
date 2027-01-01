@@ -108,7 +108,7 @@ it("clears the not-configured history banner once the lane's history reads again
   for (const name of ["Sender", "Implementer"]) {
     const alert = pane(name).getByRole("alert");
     expect(alert.textContent).toContain(`Could not load history for ${name}`);
-    expect(alert.textContent).toContain("nexus gateway not configured");
+    expect(alert.textContent).toContain("The local Nexus service is not reachable right now");
   }
 
   // Discovery recovers for Developer only (gateway.json reappears) and new rows land.
@@ -122,5 +122,5 @@ it("clears the not-configured history banner once the lane's history reads again
   expect(pane("Sender").getByText("Sender history after recovery")).toBeTruthy();
   expect(pane("Sender").queryByRole("alert")).toBeNull();
   // Reviewer's outage is still real; Developer's recovery must not clear it.
-  expect(pane("Implementer").getByRole("alert").textContent).toContain("nexus gateway not configured");
+  expect(pane("Implementer").getByRole("alert").textContent).toContain("The local Nexus service is not reachable right now");
 });

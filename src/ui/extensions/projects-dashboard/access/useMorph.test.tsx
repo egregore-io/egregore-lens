@@ -46,9 +46,14 @@ it("nothing is scaled while it shuts, and afterwards the plate is as it was", ()
   expect(plate.style.background).toBe("red");
 });
 
-it("overtaken, only the last plate is drawn", () => {
+it("overtaken, only the last plate is drawn, and it goes on from the size that is seen", () => {
   const { container, rerender } = render(<Body face="button" />);
   rerender(<Body face="card" />);
+  const plate = container.querySelector(".plate")!;
+  // Half way from 44 to 300.
+  Object.assign(moves.find(({ element }) => element === plate)!, { effect: { getComputedTiming: () => ({ progress: 0.5 }) } });
+  moves = [];
   rerender(<Body face="talk" />);
-  expect(container.querySelector(".plate")!.children).toHaveLength(4);
+  expect(plate.children).toHaveLength(4);
+  expect(moves.find(({ element }) => element.parentElement === plate)!.frames[0]!.translate).toBe("228px 228px");
 });

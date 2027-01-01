@@ -1,14 +1,5 @@
-//! One-time caller proof verification and command forwarding to the local Nexus
-//! daemon over `daemon-ipc.sock`.
-//!
-//! Security model:
-//! - `daemon-ipc-endpoint.json`'s `token` is a shared local IPC transport token
-//!   (readable by local agents) and is NEVER accepted as operator proof.
-//! - Operator proof MUST be Nexus's per-boot operator secret (`nx_op_...`),
-//!   verified in constant time against Nexus's `local.operator.token` RPC.
-//! - On Linux, `SO_PEERCRED` peer PID is also checked against `/proc/<pid>/cgroup`
-//!   so no managed Nexus agent scope can ever claim operator authority.
-//! - Tokens stay in memory only and are never logged or written to disk.
+//! Verify fresh operator proofs against Nexus and the kernel socket peer.
+//! The local transport credential conveys no operator authority.
 
 use crate::{Error, Result};
 use serde::Deserialize;
@@ -21,7 +12,6 @@ use std::time::Duration;
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const IPC_TIMEOUT: Duration = Duration::from_secs(10);
 const FORWARD_IPC_TIMEOUT: Duration = Duration::from_secs(35);
-const OPERATOR_SECRET_PREFIX: &str = "nx_op_";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerKind {
@@ -36,6 +26,7 @@ pub struct ConnectionIdentity {
     pub kind: CallerKind,
     pub name: String,
     pub daemon_boot_id: String,
+    peer_pid: Option<u32>,
     transport_token: Option<String>,
 }
 
@@ -56,6 +47,7 @@ impl ConnectionIdentity {
             kind: CallerKind::Operator,
             name,
             daemon_boot_id,
+            peer_pid: None,
             transport_token: Some(transport_token),
         }
     }
@@ -65,6 +57,7 @@ impl ConnectionIdentity {
             kind: CallerKind::Agent,
             name,
             daemon_boot_id,
+            peer_pid: None,
             transport_token: None,
         }
     }
@@ -91,21 +84,11 @@ pub fn read_daemon_endpoint(home: &Path) -> Result<DaemonEndpoint> {
     let ep: DaemonEndpoint = serde_json::from_str(&raw)
         .map_err(|_| Error::Unavailable("invalid Nexus daemon endpoint metadata".into()))?;
     if ep.path.is_empty() {
-        return Err(Error::Unavailable("empty Nexus daemon endpoint path".into()));
+        return Err(Error::Unavailable(
+            "empty Nexus daemon endpoint path".into(),
+        ));
     }
     Ok(ep)
-}
-
-/// Constant-time byte slice equality for comparing operator proof secrets.
-pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 /// Returns `true` when `pid` belongs to a managed Nexus agent cgroup scope.
@@ -118,7 +101,9 @@ pub fn peer_is_managed_agent(pid: Option<u32>) -> bool {
         let Ok(cgroup) = fs::read_to_string(format!("/proc/{p}/cgroup")) else {
             return false;
         };
-        cgroup.contains("nexus-mux-") || cgroup.contains("nexus-agent-")
+        cgroup.contains("nexus-mux-")
+            || cgroup.contains("nexus-agent-")
+            || cgroup.contains("nexus-acp-")
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -132,6 +117,9 @@ pub fn peer_is_managed_agent(pid: Option<u32>) -> bool {
 pub trait NexusAuthority: Send + Sync {
     fn verify_hello(&self, auth: &Value, peer_pid: Option<u32>) -> Result<ConnectionIdentity>;
     fn check_boot_id(&self, identity: &ConnectionIdentity) -> Result<()>;
+    fn verify_request(&self, identity: &ConnectionIdentity, _req: &Value) -> Result<()> {
+        self.check_boot_id(identity)
+    }
     fn forward_call(&self, identity: &ConnectionIdentity, call: Value) -> Result<Value>;
 }
 
@@ -145,6 +133,41 @@ impl RealNexusAuthority {
     }
 }
 
+fn verify_peer(ep: &DaemonEndpoint, pid: Option<u32>, proof: &Value, target: Value) -> Result<()> {
+    let pid = pid
+        .filter(|p| *p != 0)
+        .ok_or_else(|| Error::Refused("unauthorized", "socket peer unavailable".into()))?;
+    if !proof.is_object() || ep.daemon_boot_id.is_empty() {
+        return Err(Error::Refused(
+            "unauthorized",
+            "operator proof required".into(),
+        ));
+    }
+    let answer = exchange_daemon_ipc(
+        &ep.path,
+        &ep.token,
+        "operator",
+        json!({
+            "mode":"query", "method":"local.operator.proof.verify",
+            "params":{"action":"bridge.connect", "target":target, "operatorProof":proof}
+        }),
+    )?;
+    let result = &answer["result"];
+    if answer.get("error").is_some()
+        || result["ok"] != true
+        || result["valid"] != true
+        || result["action"] != "bridge.connect"
+        || result["daemonBootId"].as_str() != Some(ep.daemon_boot_id.as_str())
+        || result["pid"].as_u64() != Some(u64::from(pid))
+    {
+        return Err(Error::Refused(
+            "unauthorized",
+            "invalid_signature or peer mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl NexusAuthority for RealNexusAuthority {
     fn verify_hello(&self, auth: &Value, peer_pid: Option<u32>) -> Result<ConnectionIdentity> {
         let ep = read_daemon_endpoint(&self.home)?;
@@ -152,7 +175,11 @@ impl NexusAuthority for RealNexusAuthority {
         let name = auth["name"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or(if kind == "operator" { "operator" } else { "agent" })
+            .unwrap_or(if kind == "operator" {
+                "operator"
+            } else {
+                "agent"
+            })
             .to_string();
 
         if peer_is_managed_agent(peer_pid) {
@@ -172,138 +199,42 @@ impl NexusAuthority for RealNexusAuthority {
             return Ok(ConnectionIdentity::agent(name, ep.daemon_boot_id));
         }
 
-        // Preferred path: signed per-boot operator proof verified directly by Nexus
-        // via `local.operator.proof.verify` (zero shared secret).
-        if let Some(proof) = auth.get("operatorProof").filter(|v| !v.is_null()) {
-            let target = auth
-                .get("target")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({"action": "bridge.connect"}));
-            let answer = exchange_daemon_ipc(
-                &ep.path,
-                &ep.token,
-                "operator",
-                json!({
-                    "mode": "query",
-                    "method": "local.operator.proof.verify",
-                    "params": {
-                        "action": "bridge.connect",
-                        "target": target,
-                        "operatorProof": proof,
-                    }
-                }),
-            )?;
-            if let Some(err) = answer.get("error") {
-                let code = err["data"]["code"]
-                    .as_str()
-                    .or_else(|| err["code"].as_str())
-                    .unwrap_or("forbidden");
-                let msg = err["message"]
-                    .as_str()
-                    .unwrap_or("Nexus refused the operator proof");
-                eprintln!(
-                    "lens-bridge: refused operator proof hello (code={code}, pid={peer_pid:?})"
-                );
-                return Err(Error::Refused("unauthorized", format!("{code}: {msg}")));
-            }
-            let valid = answer["result"]["ok"].as_bool().unwrap_or(false)
-                && answer["result"]["valid"].as_bool().unwrap_or(false);
-            if !valid {
-                eprintln!(
-                    "lens-bridge: refused operator proof hello (not valid, pid={peer_pid:?})"
-                );
-                return Err(Error::Refused(
-                    "unauthorized",
-                    "Nexus did not validate the operator proof".into(),
-                ));
-            }
-            let boot_id = answer["result"]["daemonBootId"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or(ep.daemon_boot_id);
-            return Ok(ConnectionIdentity::operator(name, boot_id, ep.token));
-        }
-
-        let client_secret = auth["token"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                eprintln!("lens-bridge: refused operator hello (missing proof secret)");
-                Error::Refused("unauthorized", "operator proof secret required".into())
-            })?;
-
-        // Never accept the shared daemon-ipc-endpoint.json transport token as operator proof.
-        if !client_secret.starts_with(OPERATOR_SECRET_PREFIX)
-            || (!ep.token.is_empty() && ct_eq(client_secret.as_bytes(), ep.token.as_bytes()))
-        {
-            eprintln!(
-                "lens-bridge: refused operator hello (non-operator token rejected, pid={peer_pid:?})"
-            );
-            return Err(Error::Refused(
-                "unauthorized",
-                "valid per-boot operator secret (nx_op_...) required".into(),
-            ));
-        }
-
-        // Fetch Nexus's real per-boot operator secret via local.operator.token and compare in constant time.
-        let answer = exchange_daemon_ipc(
-            &ep.path,
-            &ep.token,
-            "operator",
-            json!({
-                "mode": "query",
-                "method": "local.operator.token",
-                "params": {}
-            }),
+        verify_peer(
+            &ep,
+            peer_pid,
+            &auth["operatorProof"],
+            json!({"action":"bridge.connect"}),
         )?;
-        let Some(expected_secret) = answer
-            .get("result")
-            .and_then(|r| r.get("token"))
-            .and_then(Value::as_str)
-            .filter(|s| s.starts_with(OPERATOR_SECRET_PREFIX))
-        else {
-            eprintln!("lens-bridge: refused operator hello (Nexus operator secret unavailable)");
-            return Err(Error::Refused(
-                "unauthorized",
-                "Nexus operator secret unavailable".into(),
-            ));
-        };
-
-        if !ct_eq(client_secret.as_bytes(), expected_secret.as_bytes()) {
-            eprintln!(
-                "lens-bridge: refused operator hello (operator proof mismatch, pid={peer_pid:?})"
-            );
-            return Err(Error::Refused(
-                "unauthorized",
-                "Nexus refused the operator proof".into(),
-            ));
-        }
-
-        Ok(ConnectionIdentity::operator(
-            name,
-            ep.daemon_boot_id,
-            ep.token,
-        ))
+        let mut identity = ConnectionIdentity::operator(name, ep.daemon_boot_id, ep.token);
+        identity.peer_pid = peer_pid;
+        Ok(identity)
     }
 
     fn check_boot_id(&self, identity: &ConnectionIdentity) -> Result<()> {
-        if identity.daemon_boot_id.is_empty() {
-            return Ok(());
-        }
-        // If daemon-ipc-endpoint.json is transiently absent during a Nexus restart,
-        // do not block local lens.db reads; once a new boot ID appears, invalidate.
-        let Ok(ep) = read_daemon_endpoint(&self.home) else {
-            return Ok(());
-        };
-        if !ep.daemon_boot_id.is_empty() && ep.daemon_boot_id != identity.daemon_boot_id {
+        let ep = read_daemon_endpoint(&self.home)?;
+        if ep.daemon_boot_id.is_empty() || ep.daemon_boot_id != identity.daemon_boot_id {
             return Err(Error::Refused(
                 "nexus_restarted",
                 "Nexus restarted; reconnect with fresh proof".into(),
             ));
         }
         Ok(())
+    }
+
+    fn verify_request(&self, identity: &ConnectionIdentity, req: &Value) -> Result<()> {
+        let ep = read_daemon_endpoint(&self.home)?;
+        if ep.daemon_boot_id != identity.daemon_boot_id {
+            return Err(Error::Refused(
+                "nexus_restarted",
+                "Nexus restarted; reconnect with fresh proof".into(),
+            ));
+        }
+        verify_peer(
+            &ep,
+            identity.peer_pid,
+            &req["operatorProof"],
+            json!({"method":req["method"], "params":req["params"]}),
+        )
     }
 
     fn forward_call(&self, identity: &ConnectionIdentity, call: Value) -> Result<Value> {

@@ -57,7 +57,7 @@ const PRESENCE: readonly [AgentRailFilter["presence"], string][] = [
   ["all", "Everyone"],
   ["busy", "Working"],
   ["online", "Online"],
-  ["idle", "Idle"],
+  ["idle", "Quiet"],
 ];
 
 export function FilterAgentsView({ ui }: { ui: NexusUi }) {
@@ -279,7 +279,7 @@ export function ChannelActionsSheet({
       <ListRow
         chevron
         leading={<Hash size={17} aria-hidden="true" />}
-        title="Open channel"
+        title="Open"
         onClick={() => {
           onClose();
           ui.openConversation("thread", name);

@@ -205,6 +205,7 @@ function ChannelHeaderContents({ ui, target, framed, extraItem, thread, source }
     identity: { mark: <Hash aria-hidden="true" />, title: target },
     items: [...(item ? [item] : []), ...(extraItem ? [extraItem] : [])],
     link: `#${target}`,
+    phoneEdge: true,
   }), [extraItem, item, target]);
   useSurfaceHeader(framed ? decl : null);
 

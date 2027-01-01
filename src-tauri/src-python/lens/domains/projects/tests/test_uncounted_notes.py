@@ -1,4 +1,4 @@
-"""What the build queue writes on a ticket does not fill it, and a full ticket takes it."""
+"""What the job queue writes on a ticket does not fill it, and a full ticket takes it."""
 from __future__ import annotations
 
 import asyncio

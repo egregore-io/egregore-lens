@@ -2,6 +2,7 @@ import type { AriaAttributes, ComponentType, ReactNode } from "react";
 import { useNamedProject } from "@/stores/projects/namedProject";
 import { Picture } from "@/ui/theme-views/Picture";
 import { namedParts, ThemeView } from "@/ui/theme-views/ThemeView";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { AgentBriefSubview } from "./agentBriefModel";
 
 /** `Now` is what goes on, `Part` the opened section. `Files` and `Helpers` are the latest three. */
@@ -30,7 +31,8 @@ export type BesideView = Readonly<{
   helpers: number;
 }>;
 
-/** What stands beside a chat. */
+/** What stands beside a chat. On the phone it is a page, the same in every theme. */
 export function BesidePlace({ given, parts, children }: { given: BesideView; parts: BesideParts; children: ReactNode }) {
+  if (usePhoneLayout()) return <>{children}</>;
   return <ThemeView place="chat.beside" given={given} components={COMPONENTS} parts={parts}>{children}</ThemeView>;
 }

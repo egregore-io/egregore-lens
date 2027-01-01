@@ -7,10 +7,11 @@ import {
   MoreHorizontal,
   PanelLeft,
   PencilLine,
+  Presentation,
   SlidersHorizontal,
   StickyNote,
 } from "lucide-react";
-import type { SeatedFileEditorProps } from "@lens/plugin";
+import { useWholeScreenActive, WholeScreenLeftTab, WindowSide, type SeatedFileEditorProps } from "@lens/plugin";
 import { SlideEditToolbar } from "./SlideEditToolbar";
 import { SlideFilmstrip } from "./SlideFilmstrip";
 import { SlideStage } from "./SlideStage";
@@ -202,6 +203,7 @@ export function SlidesEditor({
     () => initialCached?.activeSlideIndex ?? 0,
   );
   const [zoom, setZoom] = useState<SlideZoom>(() => initialCached?.zoom ?? "fit");
+  const large = useWholeScreenActive();
   const [filmstripOpen, setFilmstripOpen] = useState<boolean>(
     () => initialCached?.filmstripOpen ?? false,
   );
@@ -1943,6 +1945,70 @@ export function SlidesEditor({
     </button>
   );
 
+  const notesPart = (
+    <div
+      className={notesOpen ? "sl-notes-acc is-open" : "sl-notes-acc"}
+      data-testid="slides-notes-drawer"
+      aria-hidden={!notesOpen}
+    >
+      <div className="sl-notes-acc-inner">
+        <div className="sl-notes-inner">
+          <div className="sl-notes-head">
+            <span>
+              {slideCount > 0
+                ? `Speaker notes · Slide ${safeSlideIndex + 1}`
+                : "Speaker notes"}
+            </span>
+            <span className="sl-notes-hint" data-testid="slides-notes-hint">
+              {isEditMode && slideCount > 0
+                ? `Editable (notesSlide${activeSlideNumber}.xml)`
+                : "Read-only"}
+            </span>
+          </div>
+          {isEditMode && slideCount > 0 ? (
+            <textarea
+              ref={notesInputRef}
+              id="notes-input"
+              className="sl-notes-input"
+              aria-label="Speaker notes"
+              placeholder="Add speaker notes for this slide…"
+              readOnly={effectiveBusy || failedStageUnknown}
+              value={activeNotesValue}
+              onChange={(ev) => handleNotesChange(ev.target.value)}
+              onBlur={handleNotesBlur}
+            />
+          ) : (
+            <p className="sl-notes-read" data-testid="slides-notes-read">
+              {activeSlide?.notes?.trim()
+                ? activeSlide.notes
+                : "No speaker notes for this slide."}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  // The slides of the file: beside the slide, and while it is large a tab of the left rail.
+  const filmstrip = (
+    <SlideFilmstrip
+      slides={slides}
+      activeSlideIndex={safeSlideIndex}
+      open={large || filmstripOpen}
+      loading={loading}
+      unavailable={Boolean(inspectError)}
+      editable={isEditMode}
+      busy={effectiveBusy || failedStageUnknown}
+      liveTitleOverride={liveTitleOverride}
+      onSelectSlide={handleSelectSlide}
+      onAddSlide={() => void handleAddSlide()}
+      onMoveSlideUp={(num) => void handleMoveSlideUp(num)}
+      onMoveSlideDown={(num) => void handleMoveSlideDown(num)}
+      onDuplicateSlide={(num) => void handleDuplicateSlide(num)}
+      onDeleteSlide={(num) => void handleDeleteSlide(num)}
+    />
+  );
+
   return (
     <div
       ref={rootRef}
@@ -2084,22 +2150,7 @@ export function SlidesEditor({
       ) : null}
 
       <div className="sl-workspace">
-        <SlideFilmstrip
-          slides={slides}
-          activeSlideIndex={safeSlideIndex}
-          open={filmstripOpen}
-          loading={loading}
-          unavailable={Boolean(inspectError)}
-          editable={isEditMode}
-          busy={effectiveBusy || failedStageUnknown}
-          liveTitleOverride={liveTitleOverride}
-          onSelectSlide={handleSelectSlide}
-          onAddSlide={() => void handleAddSlide()}
-          onMoveSlideUp={(num) => void handleMoveSlideUp(num)}
-          onMoveSlideDown={(num) => void handleMoveSlideDown(num)}
-          onDuplicateSlide={(num) => void handleDuplicateSlide(num)}
-          onDeleteSlide={(num) => void handleDeleteSlide(num)}
-        />
+        {large ? <WholeScreenLeftTab id="slides" label="Slides" Icon={Presentation}><div className="sl-in-rail">{filmstrip}</div></WholeScreenLeftTab> : filmstrip}
 
         <div className="sl-stage-col">
           <SlideStage
@@ -2130,52 +2181,12 @@ export function SlidesEditor({
           />
 
           {/* Persistent-DOM Collapsible Speaker Notes Drawer */}
-          <div
-            className={notesOpen ? "sl-notes-acc is-open" : "sl-notes-acc"}
-            data-testid="slides-notes-drawer"
-            aria-hidden={!notesOpen}
-          >
-            <div className="sl-notes-acc-inner">
-              <div className="sl-notes-inner">
-                <div className="sl-notes-head">
-                  <span>
-                    {slideCount > 0
-                      ? `Speaker notes · Slide ${safeSlideIndex + 1}`
-                      : "Speaker notes"}
-                  </span>
-                  <span className="sl-notes-hint" data-testid="slides-notes-hint">
-                    {isEditMode && slideCount > 0
-                      ? `Editable (notesSlide${activeSlideNumber}.xml)`
-                      : "Read-only"}
-                  </span>
-                </div>
-                {isEditMode && slideCount > 0 ? (
-                  <textarea
-                    ref={notesInputRef}
-                    id="notes-input"
-                    className="sl-notes-input"
-                    aria-label="Speaker notes"
-                    placeholder="Add speaker notes for this slide…"
-                    readOnly={effectiveBusy || failedStageUnknown}
-                    value={activeNotesValue}
-                    onChange={(ev) => handleNotesChange(ev.target.value)}
-                    onBlur={handleNotesBlur}
-                  />
-                ) : (
-                  <p className="sl-notes-read" data-testid="slides-notes-read">
-                    {activeSlide?.notes?.trim()
-                      ? activeSlide.notes
-                      : "No speaker notes for this slide."}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
+          {large ? (notesOpen ? <WindowSide id="notes" label="Notes" className="sl-in-rail">{notesPart}</WindowSide> : null) : notesPart}
 
           {/* Stage Footer Controls */}
           <div className="sl-stage-bar" data-testid="slides-stage-footer">
             <div className="sl-stage-grp">
-              <button
+              {large ? null : <button
                 type="button"
                 className="sl-tb-btn"
                 aria-pressed={filmstripOpen}
@@ -2188,7 +2199,7 @@ export function SlidesEditor({
               >
                 <PanelLeft size={14} aria-hidden="true" />
                 <span>Slides</span>
-              </button>
+              </button>}
 
               <button
                 type="button"

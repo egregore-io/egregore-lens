@@ -84,10 +84,12 @@
 }
 
 .lens-ask-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--lens-space-1);
 }
+/* Two answers share the row as well as three do. */
+.lens-ask-options > .lens-ask-option { flex: 1 1 min(10rem, 100%); }
 
 .lens-ask-option {
   display: flex;
@@ -155,7 +157,9 @@
   color: var(--lens-warning);
 }
 
+/* Below the answers, over their whole width: it is a line to write on and no answer among them. */
 .lens-ask-other-choice {
+  flex: 1 1 100%;
   display: flex;
   align-items: center;
   gap: var(--lens-space-1);
@@ -303,5 +307,57 @@
     max-width: 50%;
     text-overflow: ellipsis;
     display: block;
+  }
+}
+
+/* On the phone a question is the last part of the text: its answers under one another, one's own words in the message box. */
+html[data-lens-phone] {
+  & .lens-interactive-frame[data-placement="inline"][data-active="true"][data-expanded="true"] {
+    position: relative;
+    margin-block: var(--phone-paragraph) 0;
+    border: 0;
+    background: none;
+    & > .lens-interactive-head { position: absolute; z-index: 1; inset: 0 -12px auto auto; padding: 0;
+      & > :not(.lens-interactive-actions), & .lens-interactive-actions > :not(:last-child) { display: none; }
+      & .lens-interactive-actions > :last-child { width: var(--phone-press); height: 36px; color: var(--lens-text-muted);
+        & > svg { width: 17px; height: 17px; }
+      }
+    }
+    & > .lens-interactive-body { padding: 0; border: 0; }
+  }
+  & .lens-ask[data-phase="pending"] {
+    gap: 6px;
+    & .lens-ask-question { display: grid; grid-template-columns: auto auto 1fr; gap: 0; padding: 0; border: 0; }
+    & .lens-ask-question-head { display: contents; }
+    & :is(.lens-ask-disclosure, .lens-ask-options, .lens-ask-question > .lens-ask-thread) { grid-column: 1 / -1; }
+    & .lens-ask-disclosure { width: auto; padding: 6px 40px 6px 0; pointer-events: none;
+      & > :is(svg, .lens-ask-header-chip) { display: none; }
+    }
+    & .lens-ask-question-text { font-size: 1.1875rem; font-weight: 560; line-height: 1.25; letter-spacing: -.025em; }
+    & .lens-ask-options { flex-direction: column; flex-wrap: nowrap; gap: 2px; order: 1; margin-inline: -12px; }
+    & .lens-ask-options > .lens-ask-option {
+      flex: none; align-items: center; gap: 14px; min-height: var(--phone-sheet-row); padding: 7px 12px; border: 0; border-radius: 16px; background: none; text-align: start;
+      &[data-checked="true"] { background: var(--phone-chosen); }
+    }
+    & .lens-ask-option .lens-ask-indicator { width: 22px; height: 22px; margin: 0; }
+    & .lens-ask-option[data-checked="true"] .lens-ask-indicator { color: var(--lens-text-primary); }
+    & .lens-ask-option-text { gap: 1px; line-height: 1.28; }
+    & .lens-ask-option-label { font-size: var(--phone-name); font-weight: 520; }
+    & .lens-ask-option-description { font-size: var(--phone-small); }
+    & .lens-ask-question-head > .lens-button { order: 2; min-height: var(--phone-press); margin: 0 14px 0 0; padding: 0; border: 0; background: none; color: var(--lens-text-muted); font-size: var(--phone-small);
+      &[aria-pressed="true"], &[aria-expanded="true"] { color: var(--lens-text-primary); }
+    }
+    & .lens-ask-question-head > .lens-button[title]::after { content: attr(title); }
+    & .lens-ask-question > .lens-ask-thread { order: 3; }
+    & .lens-ask-hints { display: none; }
+    & .lens-ask-footer { padding: 0; border: 0; }
+    & .lens-ask-footer-actions { margin: 0; }
+  }
+  /* Once answered it is one line again: who asked, and what was said. */
+  & .lens-interactive-frame[data-placement="inline"]:not([data-active="true"]) > .lens-interactive-head :is([data-testid="interactive-element-pin"], .lens-interactive-actions) { display: none; }
+  /* The message box does the same. */
+  & .lens-ask[data-in-box] {
+    & .lens-ask-other-choice, &:not([data-paged="true"]) .lens-ask-footer:not(:has(.lens-ask-error)) { display: none; }
+    & .lens-ask-footer-actions > .lens-button { display: none; }
   }
 }

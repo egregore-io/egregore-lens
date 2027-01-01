@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Select } from "@/ui/design/primitives";
@@ -75,9 +76,11 @@ function Choice<T extends string>({ label, rowId, value, options, disabled, onCh
     return <OneOf label={words?.label ?? label} value={value} disabled={disabled} onChange={onChange}
       options={options.map(option => ({ value: option.id, label: words?.options?.[option.id] ?? option.label }))} />;
   }
+  const offered = options.some(option => option.id === value);
   return <label className="lens-settings-select-wrapper">
     <Select aria-label={label} className="lens-settings-select" value={value} disabled={disabled}
       onChange={event => onChange(event.target.value as T)}>
+      {!offered && value ? <option value={value} hidden disabled /> : null}
       {options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
     </Select>
     <ChevronDown className="lens-settings-select-caret" aria-hidden="true" />
@@ -121,7 +124,7 @@ function TicketViews() {
 const BOARD_PLUGIN = "lens.action-board";
 const SYNC_MODES: ReadonlyArray<{ id: ProjectSyncConfig["mode"]; label: string }> = [
   { id: "local_only", label: "Local only" },
-  { id: "egregore_sync", label: "Egregore Sync" },
+  ...(egregoreChatEnabled ? [{ id: "egregore_sync" as const, label: "Hosted" }] : []),
   { id: "self_hosted", label: "Self-hosted" },
 ];
 

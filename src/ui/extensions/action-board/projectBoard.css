@@ -162,10 +162,6 @@
     }
     & .lens-board-quick-add-btn { inset: .16em auto auto .35em; }
   }
-  & .ab-mast[data-phone] .ab-strip {
-    background: var(--scene, url("../../design/projectDeco.svg#backlog")) right center / 51% 112% no-repeat, var(--lens-bg-secondary);
-    & > .pc-scene { display: none; }
-  }
   & .lens-board-kanban-col[data-collapsed=false] {
     --lane-art: url("../../design/projectDeco.svg#nerve");
     &[data-stage=backlog] { --lane-art: url("../../design/projectDeco.svg#backlog"); }

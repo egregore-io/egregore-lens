@@ -374,3 +374,26 @@ it("leaves the page to a theme that draws it: the talk stands with the work, and
   await act(async () => { press("Done"); });
   expect(await screen.findByRole("heading", { name: "Mend the whole pier" })).toBeTruthy();
 });
+
+it("lies in Paper beside the others of its stage, with a stub that says how it stands", async () => {
+  await wearShipped("paper");
+  backend.table.set(pier.id, pier);
+  const thread = await openCommentThread({ kind: "task", v: 1, taskId: pier.id });
+  await appendComment(thread.id, { kind: "note", body: "Use oak" });
+  await show({}, { ...pier, acceptance_criteria: "- [x] It holds" });
+  expect(document.querySelector(".ticket-halves-in")).toBeNull();
+  expect(await screen.findByText("Use oak")).toBeTruthy();
+  expect(screen.getByText("It holds")).toBeTruthy();
+  const mates = document.querySelector(".ticket-mates")!;
+  expect(mates.querySelector("[aria-current]")!.textContent).toContain(pier.title);
+  const side = within(screen.getByRole("complementary", { name: "Beside it" }));
+  fireEvent.click(side.getByRole("button", { name: "Details" }));
+  expect(side.getByText("Priority")).toBeTruthy();
+});
+
+it("shows the planned reviewer beside the owner before review", async () => {
+  await show({}, { ...pier, status: "in_progress", plannedReviewerId: "Reviewer", plannedReviewerSource: "ticket" });
+  expect(await screen.findByText(/Reviewer will review it/)).toBeTruthy();
+  await choose(await openMenu("Change who will review it: Reviewer"), "Project default");
+  expect(sent("board.item_update")[0]?.args).toMatchObject({ patch: { reviewerId: "" } });
+});

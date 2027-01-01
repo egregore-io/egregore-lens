@@ -1,4 +1,4 @@
-import { verifyNexusPackage } from "./verify-nexus-package.mjs";
+import { stampReleaseChannel, verifyNexusPackage } from "./verify-nexus-package.mjs";
 import { bundleOfficeCli } from "./bundle-officecli.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
@@ -68,11 +68,24 @@ const electronDist = path.join(root, "node_modules", "electron", "dist");
 const electronBinary = path.join(outDir, isWindows ? "electron.exe" : "electron");
 const appBinary = path.join(outDir, isWindows ? "egregore-lens.exe" : "egregore-lens");
 
+await ensureElectronRuntime(electronDist);
 await assertDirectory(electronDist, "Electron runtime");
 await assertDirectory(path.join(root, "dist"), "frontend dist");
 await assertDirectory(path.join(root, "electron"), "Electron main process files");
 await assertDirectory(path.join(root, "src-tauri", "src-python"), "Python bridge source");
 await assertDirectory(path.join(root, "plugins"), "bundled plugins");
+
+async function ensureElectronRuntime(distDir) {
+  try {
+    const stat = await fs.stat(distDir);
+    if (stat.isDirectory()) return;
+  } catch {
+    // Missing after a clean install because Electron 42 dropped postinstall.
+  }
+  const installScript = path.join(root, "node_modules", "electron", "install.js");
+  await fs.access(installScript);
+  await run(process.execPath, [installScript]);
+}
 
 await fs.rm(outDir, { recursive: true, force: true });
 await fs.mkdir(outRoot, { recursive: true });
@@ -87,7 +100,6 @@ await copyAppEntry("electron");
 await copyAppEntry(path.join("node_modules", "ws"));
 await copyAppEntry(path.join("node_modules", "@egregore", "nexus-sdk"));
 await copyNodePty();
-await verifyNexusPackage(outDir);
 await copyAppEntry(path.join("src-tauri", "src-python"));
 await copyAppEntry("plugins");
 await bundleOfficeCli(appDir);
@@ -106,6 +118,10 @@ await fs.copyFile(
 
 const bundledPython = await bundleElectronPython({ root, outDir, appDir });
 const bundledNexus = await bundleElectronNexus({ root, outDir, packageJson });
+
+// Stamp only after the staged Nexus files have passed their inventory check.
+await stampReleaseChannel(outDir, Boolean(bundledNexus));
+await verifyNexusPackage(outDir);
 
 await fs.writeFile(
   path.join(appDir, "package.json"),
@@ -337,6 +353,16 @@ async function copyNodePty() {
       if (!inner) return true;
       const parts = inner.split(path.sep);
       if (skippedTopDirs.has(parts[0])) return false;
+      if (parts[0] === "prebuilds" && parts.length >= 2 && parts[1] !== `${process.platform}-${process.arch}`) {
+        return false;
+      }
+      if (
+        parts[0] === "build" &&
+        parts.length === 2 &&
+        (parts[1] === "Makefile" || parts[1] === "config.gypi" || parts[1].endsWith(".Makefile") || parts[1].endsWith(".target.mk"))
+      ) {
+        return false;
+      }
       if (src.endsWith(".obj") || src.endsWith(".o") || src.endsWith(".a") || src.endsWith(".pdb")) {
         return false;
       }
@@ -360,6 +386,7 @@ function shouldCopyAppFile(source) {
   const parts = rel.split(path.sep);
   if (parts.includes("__pycache__") || parts.includes(".pytest_cache")) return false;
   if (parts.includes("tests") || parts.includes("__tests__")) return false;
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(path.basename(source))) return false;
   if (source.endsWith(".pyc") || source.endsWith(".pyo")) return false;
   return true;
 }

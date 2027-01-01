@@ -19,7 +19,7 @@ OTHER = PluginToolCaller(agent_id="a_s_other", name="Reviewer")
 NOBODY = PluginToolCaller(agent_id="local-cli", name="local-cli")
 RUN, SHA = "0123456789abcdef0123456789abcdef", "1" * 40
 NUMBER = 42
-QUEUE = "lens.ext.build-queue"
+QUEUE = "lens.ext.check-queue"
 
 
 class Host:
@@ -289,7 +289,7 @@ def test_the_socket_door_proves_who_calls(world: World, monkeypatch: pytest.Monk
     monkeypatch.setattr(ticket_caller, "identify", lambda pid, service: ("a_s_writer", "agent"))
     assert call()["result"]["entry"]["by"] == "a_s_writer"
 
-    # The frame as the build queue sends it, admitted by the socket's own list of commands.
+    # The frame as the job queue sends it, admitted by the socket's own list of commands.
     from lens.domains.comments.reply_ingress import ReplyIngress
 
     door = ReplyIngress.__new__(ReplyIngress)

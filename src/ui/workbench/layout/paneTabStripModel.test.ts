@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeTabOverflow,
+  openAndLastTabs,
   paneDropZoneAt,
 } from "./paneTabStripModel";
 
@@ -23,6 +24,11 @@ describe("computeTabOverflow", () => {
       visible: [0, 4],
       hidden: [1, 2, 3],
     });
+  });
+
+  it("keeps the open tab and the last of the others where only a few have a place", () => {
+    expect(openAndLastTabs(5, 1, 2)).toEqual({ visible: [1, 3, 4], hidden: [0, 2] });
+    expect(openAndLastTabs(1, 0, 2)).toEqual({ visible: [0], hidden: [] });
   });
 
   it("does nothing before the strip is measured", () => {

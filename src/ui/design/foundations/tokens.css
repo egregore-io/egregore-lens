@@ -31,6 +31,7 @@
     --lens-accent: #2563eb; /* The one accent: links, focus, what is switched on. */
     --lens-accent-hover: #3b82f6; /* The accent under the pointer. */
     --lens-accent-faint: rgba(37, 99, 235, 0.13); /* A wash of the accent. */
+    --lens-sheet-ground: var(--lens-surface-raised); /* A sheet that opens at the side of a page. */
     --lens-row-selected: var(--lens-bg-active); /* A chosen row. */
     --lens-control-hover: var(--lens-bg-hover); /* A control under the pointer. */
     --lens-panel-quiet: var(--lens-surface-panel-alt); /* A panel that stands back. */
@@ -38,6 +39,7 @@
     --lens-glass-ink: var(--lens-text-muted); /* Words on the running card. */
     --lens-rail-primary-bg: var(--lens-bg-primary); /* New chat in the rail. */
     --lens-rail-primary-ink: var(--lens-text-primary); /* Its words. */
+    --lens-rail-chosen: initial; /* The open place in the rail. Unset: the rail mixes its own. */
     --lens-rail-dot: var(--lens-border-strong); /* The dot of a chat at rest. */
     --lens-rail-sigil-ink: #ffffff; /* The mark of Lens. Black or white, never a theme's colour. */
     --lens-rail-sigil-mask: url("/white-sigil.svg"); /* The drawing of the mark, so that a person can put in their own. */
@@ -181,6 +183,8 @@
     --lens-cover: initial; /* The head of a page, a card or a peek. Unset: the part keeps its own. */
     --lens-row-face: initial; /* The open row of the rail. Unset: the row keeps its own. */
     --lens-pill: initial; /* A count in a bar. Unset: it keeps its own. */
+    --lens-page-key-ground: var(--lens-accent); /* The one main key of a page. */
+    --lens-page-key-text: var(--lens-text-on-accent); /* Its words. */
     --lens-key-light: initial; /* Other bright keys. Unset: they keep their own. */
     --lens-key-dark: initial; /* Other dark keys. Unset: they keep their own. */
     --lens-rim: initial; /* The edge of a raised part. Unset: the part keeps its own. */
@@ -229,6 +233,9 @@
     --lens-board-stage-face-drop: initial; /* A stage a card is held over. Unset: the board keeps its own. */
     --lens-ribbon-ink-rest: initial; /* The ribbon where nothing is going on yet. Unset: it keeps its own. */
     --lens-dialog-ground: var(--lens-bg-primary); /* The ground of every dialog window. */
+    --lens-dialog-shows-ground: var(--lens-dialog-ground); /* The ground of a window that shows something to read or look at, and asks nothing. */
+    --lens-dialog-shows-box: var(--lens-bg-tertiary); /* A box in it, as the lines of a file. */
+    --lens-dialog-tile: var(--lens-bg-tertiary); /* A tile to choose in a window. */
     --lens-dialog-edge: var(--lens-border-strong); /* The one line around it. */
     --lens-dialog-behind: color-mix(in srgb, var(--lens-surface-inset) 62%, transparent); /* What lies on the page while a dialog is open. The page stays readable. */
     --lens-dialog-key-face: var(--lens-text-primary); /* The one bright key of a dialog. */
@@ -298,8 +305,8 @@
     --lens-agents-raised: var(--lens-surface-raised); /* A button or control surface on the Agents page. */
     --lens-agents-chosen: var(--lens-surface-selected); /* A selected view pill or program filter on the Agents page. */
     --lens-agents-hover: var(--lens-bg-hover); /* An agent row under the pointer. */
-    --lens-agents-key-ground: var(--lens-accent); /* The primary action button on the Agents page. */
-    --lens-agents-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Agents page. */
+    --lens-agents-key-ground: var(--lens-page-key-ground); /* The primary action button on the Agents page. */
+    --lens-agents-key-text: var(--lens-page-key-text); /* Text inside the primary action button on the Agents page. */
     --lens-agents-sheet-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The ground of the Harness and RAM slide-over sheets. */
     --lens-agents-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Tooltips and overflow popovers on the Agents page. */
     --lens-agents-label-ground: color-mix(in srgb, var(--lens-agents-ground) 85%, transparent); /* The pill behind an agent or program name on the Places canvas. */
@@ -329,8 +336,8 @@
     --lens-agent-raised: var(--lens-surface-raised); /* Buttons and section icon badges on the Agent page. */
     --lens-agent-chosen: var(--lens-surface-selected); /* Selected controls and toggles on the Agent page. */
     --lens-agent-hover: var(--lens-bg-hover); /* A section or setting row under the pointer on the Agent page. */
-    --lens-agent-key-ground: var(--lens-accent); /* Primary action button on the Agent page. */
-    --lens-agent-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Agent page. */
+    --lens-agent-key-ground: var(--lens-page-key-ground); /* Primary action button on the Agent page. */
+    --lens-agent-key-text: var(--lens-page-key-text); /* Text inside the primary action button on the Agent page. */
     --lens-agent-pill-ground: var(--lens-surface-selected); /* The gliding highlight pill behind the opened section heading. */
     --lens-agent-detail-ground: color-mix(in srgb, var(--lens-surface-raised) 30%, var(--lens-surface-panel)); /* The right-hand display panel that opens beside section headings. */
     --lens-agent-icon-active: var(--lens-accent); /* The icon tile of the currently open section on the Agent page. */
@@ -352,8 +359,8 @@
     --lens-attach-raised: var(--lens-surface-raised); /* Buttons, icon badges, and role cards on the Attach pages. */
     --lens-attach-chosen: var(--lens-surface-selected); /* Selected group, item, and segmented filter state on the Attach pages. */
     --lens-attach-hover: var(--lens-bg-hover); /* Hover wash over rows and groups on the Attach pages. */
-    --lens-attach-key-ground: var(--lens-accent); /* Primary action and active switch track on the Attach pages. */
-    --lens-attach-key-text: var(--lens-text-on-accent); /* Text and switch thumb inside primary controls on the Attach pages. */
+    --lens-attach-key-ground: var(--lens-page-key-ground); /* Primary action and active switch track on the Attach pages. */
+    --lens-attach-key-text: var(--lens-page-key-text); /* Text and switch thumb inside primary controls on the Attach pages. */
     --lens-attach-tick-off: color-mix(in srgb, var(--lens-text-primary) 18%, transparent); /* Unattached tick bars in the top Attach overview strip. */
     --lens-attach-card-ground: color-mix(in srgb, var(--lens-surface-raised) 70%, var(--lens-surface-panel)); /* Large toggle cards and project role cards on the Attach pages. */
     --lens-attach-notice-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* Warning and next-start callouts on the Attach pages. */
@@ -372,8 +379,8 @@
     --lens-jobs-raised: var(--lens-surface-raised); /* A button, badge or sentence picker on the Jobs page. */
     --lens-jobs-chosen: var(--lens-surface-selected); /* A chosen job row or active view tab on the Jobs page. */
     --lens-jobs-hover: var(--lens-bg-hover); /* A job row or recipient under the pointer. */
-    --lens-jobs-key-ground: var(--lens-accent); /* The primary action button on the Jobs page. */
-    --lens-jobs-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Jobs page. */
+    --lens-jobs-key-ground: var(--lens-page-key-ground); /* The primary action button on the Jobs page. */
+    --lens-jobs-key-text: var(--lens-page-key-text); /* Text inside the primary action button on the Jobs page. */
     --lens-jobs-popover-ground: color-mix(in srgb, var(--lens-surface-selected) 55%, var(--lens-surface-raised)); /* The project menu and confirmation popovers on the Jobs page. */
     --lens-jobs-wire: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-jobs-ground)); /* The clock rings, ticks, wires and flow lanes on the Jobs page. */
     --lens-jobs-gate-stroke: var(--lens-text-primary); /* The diamond condition gate outline on the Jobs page. */
@@ -399,8 +406,8 @@
     --lens-harness-raised: var(--lens-surface-raised); /* Buttons and icon badges on the Harness page. */
     --lens-harness-chosen: var(--lens-surface-selected); /* Selected section row or switcher pill on the Harness page. */
     --lens-harness-hover: var(--lens-bg-hover); /* A Harness row under the pointer. */
-    --lens-harness-key-ground: var(--lens-accent); /* The primary action button on the Harness page. */
-    --lens-harness-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on the Harness page. */
+    --lens-harness-key-ground: var(--lens-page-key-ground); /* The primary action button on the Harness page. */
+    --lens-harness-key-text: var(--lens-page-key-text); /* Text inside the primary action button on the Harness page. */
     --lens-harness-orb-top: color-mix(in srgb, var(--lens-text-primary) 14%, var(--lens-surface-raised)); /* The lit top of the Harness portrait medallion. */
     --lens-harness-orb-bottom: color-mix(in srgb, var(--lens-surface-raised) 58%, var(--lens-surface-panel)); /* The shaded base of the Harness portrait medallion. */
     --lens-harness-ring: color-mix(in srgb, var(--lens-text-primary) 92%, var(--lens-harness-ground)); /* The animated rosette and wave lines on the Harness page. */
@@ -427,8 +434,8 @@
     --lens-providers-raised: var(--lens-surface-raised); /* Buttons and interactive controls on Provider Management. */
     --lens-providers-chosen: var(--lens-surface-selected); /* The chosen view tab or selected account row. */
     --lens-providers-hover: var(--lens-bg-hover); /* An account row or menu option under the pointer. */
-    --lens-providers-key-ground: var(--lens-accent); /* The primary action button on Provider Management. */
-    --lens-providers-key-text: var(--lens-text-on-accent); /* Text inside the primary action button on Provider Management. */
+    --lens-providers-key-ground: var(--lens-page-key-ground); /* The primary action button on Provider Management. */
+    --lens-providers-key-text: var(--lens-page-key-text); /* Text inside the primary action button on Provider Management. */
     --lens-providers-warn: var(--lens-warning); /* Low allowance readings and warnings on Provider Management. */
     --lens-providers-bad: var(--lens-danger); /* Urgent allowance readings, expired sign-ins, and destructive actions. */
     --lens-providers-wave: var(--lens-text-primary); /* The quiet week-ahead allowance wave on Provider Management. */
@@ -451,8 +458,8 @@
     --lens-reach-raised: var(--lens-surface-raised); /* Buttons and icon badges on Machines and Devices. */
     --lens-reach-chosen: var(--lens-surface-selected); /* Selected items and active segmented tabs on Machines and Devices. */
     --lens-reach-hover: var(--lens-bg-hover); /* Row hover wash on Machines and Devices. */
-    --lens-reach-key-ground: var(--lens-accent); /* Primary action buttons on Machines and Devices. */
-    --lens-reach-key-text: var(--lens-text-on-accent); /* Text inside primary action buttons on Machines and Devices. */
+    --lens-reach-key-ground: var(--lens-page-key-ground); /* Primary action buttons on Machines and Devices. */
+    --lens-reach-key-text: var(--lens-page-key-text); /* Text inside primary action buttons on Machines and Devices. */
     --lens-reach-tile-ground: color-mix(in srgb, var(--lens-surface-raised) 58%, var(--lens-surface-panel)); /* Card tiles (Devices, Machines, Way in, You) on Machines and Devices. */
     --lens-reach-hero-top: color-mix(in srgb, var(--lens-text-primary) 16%, var(--lens-surface-raised)); /* Top gradient stop of the Machines and Devices hero card. */
     --lens-reach-hero-bottom: color-mix(in srgb, var(--lens-text-primary) 8%, var(--lens-surface-panel)); /* Bottom gradient stop of the Machines and Devices hero card. */
@@ -479,8 +486,8 @@
     --lens-nexus-settings-raised: var(--lens-surface-raised); /* Buttons, icons, and steppers on the Nexus settings page. */
     --lens-nexus-settings-chosen: var(--lens-surface-selected); /* The chosen tab or segmented option on the Nexus settings page. */
     --lens-nexus-settings-hover: var(--lens-bg-hover); /* An interactive row under the pointer on the Nexus settings page. */
-    --lens-nexus-settings-key-ground: var(--lens-accent); /* The primary Save or action button on the Nexus settings page. */
-    --lens-nexus-settings-key-text: var(--lens-text-on-accent); /* Text inside the primary button on the Nexus settings page. */
+    --lens-nexus-settings-key-ground: var(--lens-page-key-ground); /* The primary Save or action button on the Nexus settings page. */
+    --lens-nexus-settings-key-text: var(--lens-page-key-text); /* Text inside the primary button on the Nexus settings page. */
     --lens-nexus-settings-save-top: color-mix(in srgb, var(--lens-text-primary) 20%, var(--lens-surface-raised)); /* The top highlight of the inline save bar on the Nexus settings page. */
     --lens-nexus-settings-save-bottom: color-mix(in srgb, var(--lens-text-primary) 10%, var(--lens-surface-raised)); /* The base ground of the inline save bar on the Nexus settings page. */
     --lens-nexus-settings-good: var(--lens-good); /* Healthy status dots and positive test feedback. */

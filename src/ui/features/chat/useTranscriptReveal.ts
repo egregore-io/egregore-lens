@@ -8,8 +8,8 @@ type Phase = "covered" | "revealing" | "shown";
 const SOON_MS = 150;
 /** So long the still of a chat may stand in for rows that do not come. */
 const STILL_LASTS_MS = 4000;
-/** A little longer than the glide of the left rail. */
-const LONGEST_GLIDE_MS = 260;
+/** A little longer than the longest one: the corner button that becomes a chat. */
+const LONGEST_GLIDE_MS = 420;
 
 function geometry(view: HTMLElement): string | null {
   if (!view.clientHeight || view.hasAttribute("data-transcript-deferred") ||

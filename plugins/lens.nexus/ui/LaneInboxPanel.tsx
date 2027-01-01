@@ -19,6 +19,7 @@
 // Rendered inside the chat panel's overlay slot; positions itself from the
 // panel's own top occlusion and docked composer, measured, never assumed.
 import { Rings } from "@/ui/design/motion/Rings";
+import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { createPortal } from "react-dom";
 import { registerInboxOpener, useInboxHeaderSlot } from "./inboxHeaderSlot";
 import { useChatSenders } from "@/lib/lensTheme";
@@ -795,12 +796,15 @@ function useMeasuredPlace(rootRef: RefObject<HTMLDivElement | null>, active: boo
   return place;
 }
 
+const linesIn = (list: HTMLElement) => list.querySelectorAll<HTMLElement>(":scope > .nx-inbox-group > *");
+
 export function LaneInbox({
   owner, items, reads, state, setState, onRead, onDismiss, onReply, onOpen, onOpenLane, onOpenJob, onShowInConversation, landings, now: clock,
 }: LaneInboxProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tabRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const frameKey = useSurfaceFrameKey();
@@ -1213,10 +1217,10 @@ export function LaneInbox({
             </div>
           </div>
           {narrow && showingItem && selected ? null : (
-            <div className="nx-inbox-list" role="list" aria-label={CATEGORY_TITLE[tab]}>
+            <div ref={listRef} className="nx-inbox-list" role="list" aria-label={CATEGORY_TITLE[tab]}>
               {list.length ? list.map((group) => {
                 const rows = group.items.map((item) => (
-                  <div role="listitem" key={item.id}>
+                  <div role="listitem" key={item.id} data-item={item.id}>
                     <Row
                       item={item}
                       reads={reads}
@@ -1260,6 +1264,8 @@ export function LaneInbox({
               )}
             </div>
           )}
+          <StackMotion within={listRef} wave="groups" comes="fades" list={tab} pieces={linesIn} nameOf={(line) => line.dataset.item}
+            stamp={list.map((group) => [group.key, ...group.items.map(({ id }) => id)].join(" ")).join("\n")} />
           {selected && (!narrow || showingItem) ? (
             <Detail
               item={selected}

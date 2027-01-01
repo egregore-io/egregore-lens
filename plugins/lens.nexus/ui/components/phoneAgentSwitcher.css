@@ -2,25 +2,24 @@
    sheet; this file only lays out its body and the rail-style agent rows. */
 html[data-lens-phone] {
   & .lens-phone-sheet:has(.lens-agent-switcher) {
-    /* Stops below the chat header, the way the mock-up draws it. */
-    height: max(292px, calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 103px));
+    height: max(292px, calc(var(--mobile-height, 100dvh) * .72));
     max-height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px);
     overflow: hidden;
     padding-inline: 0;
   }
   & .lens-phone-sheet:has(.lens-agent-switcher) > .lens-phone-sheet-head {
-    padding: 0 4px 0 16px;
+    padding: 0 20px;
   }
   & .lens-agent-switcher {
-    --plate-tone: var(--lens-bg-tertiary);
+    --plate-tone: var(--lens-dialog-ground);
     flex: 1; min-height: 0;
     display: flex; flex-direction: column;
   }
   & .lens-agent-switcher-search {
     flex: none; display: flex; align-items: center; gap: 10px;
-    height: 44px; margin: 8px 16px 4px; padding: 0 14px;
-    border-radius: var(--lens-radius-xl);
-    background: var(--lens-bg-hover); color: var(--lens-text-muted);
+    height: var(--phone-press); margin: 4px 12px; padding: 0 16px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-inset); color: var(--lens-text-muted);
     font-size: max(16px, 1rem);
     & svg { width: 18px; height: 18px; flex: none; }
     & input {
@@ -37,11 +36,9 @@ html[data-lens-phone] {
     padding: 0 8px 8px; scrollbar-width: none;
   }
   & .lens-agent-switcher-section {
-    position: sticky; top: 0; z-index: 2;
-    display: flex; justify-content: space-between;
-    padding: 12px 10px 6px;
-    background: var(--lens-bg-tertiary);
-    font-size: 0.8125rem; font-weight: 600; color: var(--lens-text-muted);
+    display: flex; gap: 8px;
+    padding: 14px 12px 6px;
+    font-size: var(--phone-small); font-weight: 400; color: var(--lens-text-muted);
     & span { font-weight: 400; }
   }
   & .lens-agent-switcher-empty {
@@ -49,25 +46,25 @@ html[data-lens-phone] {
   }
   & .lens-agent-switcher-row {
     display: flex; align-items: center;
-    border-radius: var(--lens-radius-xl);
+    border-radius: 16px;
   }
   & .lens-agent-switcher-row[data-current] {
     padding-right: 4px;
-    background: color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    background: var(--phone-chosen);
   }
   & .lens-agent-switcher-row:has(.lens-agent-switcher-pick:active) { background: var(--lens-bg-hover); }
   & .lens-agent-switcher-pick {
-    flex: 1; min-width: 0; min-height: 56px;
-    display: flex; align-items: center; gap: 12px;
-    padding: 6px 4px 6px 10px;
+    flex: 1; min-width: 0; min-height: var(--phone-row);
+    display: flex; align-items: center; gap: var(--phone-lead);
+    padding: 6px 4px 6px 12px;
     cursor: pointer; -webkit-tap-highlight-color: transparent;
     border-radius: var(--lens-radius-xl);
     &:focus-visible { outline: 2px solid var(--lens-border-strong); outline-offset: -2px; }
   }
   & .lens-agent-switcher-row[data-current] .lens-agent-switcher-pick { padding-right: 6px; }
-  & .lens-agent-switcher .nx-agent-ident { width: 28px; height: 28px; margin-top: 0; }
+  & .lens-agent-switcher .nx-agent-ident { width: var(--phone-face); height: var(--phone-face); margin-top: 0; }
   & .lens-agent-switcher .nx-agent-waiting-dot {
-    box-shadow: 0 0 0 2px var(--lens-bg-tertiary);
+    box-shadow: 0 0 0 2px var(--lens-dialog-ground);
   }
   & .lens-agent-switcher .nx-remote-avatar-mark { background: var(--lens-bg-primary); }
   & .lens-agent-switcher-stack {
@@ -75,12 +72,12 @@ html[data-lens-phone] {
   }
   & .lens-agent-switcher-name {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 1rem; font-weight: 540; color: var(--lens-text-primary);
+    font-size: var(--phone-name); font-weight: 520; color: var(--lens-text-primary);
   }
   & .lens-agent-switcher-row[data-dim] .lens-agent-switcher-name { color: var(--lens-text-secondary); }
   & .lens-agent-switcher-line {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 0.8125rem; color: var(--lens-text-muted);
+    font-size: var(--phone-small); color: var(--lens-text-muted);
   }
   & .lens-agent-switcher-trail {
     flex: none; display: flex; align-items: center; gap: 6px; color: var(--lens-text-muted);

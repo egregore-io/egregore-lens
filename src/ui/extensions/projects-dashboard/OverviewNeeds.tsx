@@ -139,15 +139,18 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
     : needs.rows;
   // A single entry says everything at once. Several are lines, and one of them is open.
   const alone = needs.rows.length + needs.requests.length === 1;
+  // The phone opens the first one, as its page for today does.
+  const [first] = [...requests.map(({ key }) => "request/" + key), ...rows.map(({ key }) => key)];
+  const shown = expanded ?? (phone ? first : null);
   const fold = (key: string) => ({
-    open: alone || expanded === key,
-    ...(!alone && { toggle: () => setExpanded(expanded === key ? null : key) }),
+    open: alone || shown === key,
+    ...(!alone && { toggle: () => setExpanded(shown === key ? phone ? "" : null : key) }),
   });
   return (
     <SubjectDiscussionProvider><PanelSurface variant="flush" className="project-need-panel pov-needs" role="region" aria-label="Needs you">
-      <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown}
-        leading={!phone && <MessageSquareWarning aria-hidden="true"/>}
-        action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>
+      {!phone && <ProjectNeedHeading variant="widget" count={needs.count} partial={needs.unknown}
+        leading={<MessageSquareWarning aria-hidden="true"/>}
+        action={onSeeAll && <Button variant="ghost" size="sm" aria-label="See all needs" onClick={onSeeAll}>See all</Button>}/>}
       {rows.length || requests.length ? (
         <NeedDiscussions rows={rows}><NeedCards keys={[...requests, ...rows].map(({ key }) => key)} answered={[...receipts.keys()]} open={alone ? null : expanded}>
           {requests.map(request => <li key={request.key}>
@@ -167,7 +170,7 @@ export function OverviewNeeds({ needs, full = false, phone = false, onSeeAll }: 
               : "Nothing needs you"}
         </ProjectNeedEmpty>
       )}
-      {canExpand && !phone && <Button variant="ghost" size="xs" aria-expanded={showAll}
+      {canExpand && <Button variant="ghost" size="xs" aria-expanded={showAll}
         onClick={() => setShowAll(!showAll)}>
         {showAll ? "Show fewer" : "Show all " + needs.count}
       </Button>}

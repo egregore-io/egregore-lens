@@ -5,25 +5,29 @@
 import { cloneElement, forwardRef, useCallback, useContext, useId, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { addressPathOf, pathOfAddress } from "@/files/paths";
 import { usePhoneOverlay } from "@/lib/phoneHistory";
-import { linkActivation } from "@/ui/design/utils/linkActivation";
+import { alternateLinkTarget, linkActivation } from "@/ui/design/utils/linkActivation";
 import { RESTORE_PHONE_MENU, usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
-import { openAsTabInMain, useLayoutPortOptional } from "@/stores/workbench/layout";
-import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { openAsTabInMain, useLayoutOnPress } from "@/stores/workbench/layout";
+import { useNavigationOnPress } from "@/stores/workbench/navigation/NavigationProvider";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger, OpenMenuItems } from "@/ui/design/primitives";
 import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
-import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
+import { openTaskInRail, openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
 import { ChatFileOpenContext, ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import {
   openProjectPageFromFilePath,
   parseProjectDataFilePath,
 } from "@/ui/features/projects/projectPageLink";
+import { projectDocumentOpenInput } from "@/ui/extensions/project-wiki/projectDocumentTabs";
+import { mockupEntryPath } from "@/ui/features/mockups/mockupPaths";
+import { MOCKUPS_SURFACE_TITLE } from "@/ui/features/mockups/mockupsSurface";
+import { requestMockupOpen } from "@/stores/workbench/mockups";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import {
   openReference,
@@ -79,8 +83,8 @@ import {
 import { dismissAllReferencePeeks, PhonePeekIdentity, PhonePeekTrigger, ReferencePeek, useInsidePeek } from "./ReferencePeek";
 
 function useOpenContext() {
-  const layout = useLayoutPortOptional();
-  const navigation = useNavigationOptional();
+  const layout = useLayoutOnPress();
+  const navigation = useNavigationOnPress();
   const runtime = useLensRuntimeOptional();
   const railAvailable = useContext(ReferenceRailAvailable);
   return {
@@ -99,20 +103,43 @@ function clickOnly(open: (event: MouseEvent) => void) {
   };
 }
 
-/**
- * The right-click menu every reference has (Operator: "rightclicking it then go
- * to source should go to it"): Go to source, Open in overlay where the kind
- * has one, Open in right rail for a ticket, Copy link and Copy id or path.
- * The menu key and Shift+F10 open it from the keyboard (the platform's
- * context-menu event on the focused chip).
- */
-export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rail, link, id, idLabel = "Copy id", children }: {
+/** Deliberate opens name a destination. Plain clicks keep their preview behavior. */
+function referenceOpener(source: SourceTarget | null, { layout }: ReturnType<typeof useOpenContext>) {
+  if (!layout) return null;
+  if (source?.kind === "ticket") {
+    return (rail: boolean) => rail ? openTaskInRail(layout, source.alias) : openTaskTab(layout, source.alias);
+  }
+  if (source?.kind === "scoped" && scopedReferenceStyle(source.reference.kind) !== "link") {
+    return (rail: boolean) => openScopedReference(source.reference, source.entry, source.scope, rail ? "rail" : "main");
+  }
+  if (source?.kind === "file") {
+    const entry = mockupEntryPath(source.path);
+    if (!entry || !layout.openTab) {
+      return (rail: boolean) => openChatFileInRail(source.path, {
+        destination: rail ? "right" : "main", line: source.line, sourceAgent: source.sourceAgent,
+      });
+    }
+    return (rail: boolean) => {
+      const targetSurfaceId = layout.openTab?.(
+        { kind: "mockups", title: MOCKUPS_SURFACE_TITLE },
+        { target: rail ? "rail" : "main" },
+      );
+      if (targetSurfaceId) requestMockupOpen(entry, { targetSurfaceId, sourceAgent: source.sourceAgent ?? undefined });
+    };
+  }
+  if (!layout.openTab) return null;
+  if (source?.kind === "project-page") {
+    return (rail: boolean) => layout.openTab?.(projectDocumentOpenInput(source.target), { target: rail ? "rail" : "main" });
+  }
+  return null;
+}
+
+export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, link, id, idLabel = "Copy id", children }: {
   source: SourceTarget | null;
   /** Optional synchronous guard before opening `source`; return false to defer until revalidated. */
   beforeGoToSource?: () => boolean;
   openChat?: () => void;
   overlay?: OverlayTarget;
-  rail?: string;
   link: string;
   id?: string;
   idLabel?: string;
@@ -138,6 +165,20 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
     ));
   }, menuId);
   if (inside) return children;
+  const open = referenceOpener(source, context);
+  const showSource = source && (!open || source.kind === "ticket" || source.kind === "project-page");
+  const openAt = (rail: boolean) => {
+    if (beforeGoToSource && !beforeGoToSource()) return;
+    dismissAllReferencePeeks();
+    open?.(rail);
+  };
+  const openTab = () => openAsTabInMain(() => openAt(false));
+  const alternateClick = (event: MouseEvent) => {
+    if (!open || !context.layout?.openTab || phone || !alternateLinkTarget(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openTab();
+  };
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).catch((error: unknown) => toast({ kind: "error", message: `Could not copy ${text}. ${String(error)}` }));
   };
@@ -153,6 +194,8 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
     <ContextMenu onOpenChange={menuId ? setMenuOpen : undefined}>
       <ContextMenuTrigger
         asChild
+        onClickCapture={alternateClick}
+        onAuxClickCapture={(event) => { if (event.button === 1) alternateClick(event); }}
         data-phone-reference-menu={menuId ? triggerId : undefined}
         onContextMenu={(event) => {
           originRef.current = event.currentTarget;
@@ -161,11 +204,12 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent data-phone-history-overlay={menuId ? "" : undefined}>
+        {open && <OpenMenuItems onOpen={() => openAt(false)} onOpenInRail={() => openAt(true)} onOpenTab={openTab} />}
         {showPeek && <ContextMenuItem onSelect={() => {
           if (originRef.current instanceof HTMLElement) showPeek(originRef.current);
         }}>Peek</ContextMenuItem>}
         {openChat && <ContextMenuItem onSelect={openChat}>Open chat</ContextMenuItem>}
-        {source ? (
+        {showSource && source ? (
           <ContextMenuItem
             onSelect={() => {
               if (beforeGoToSource && !beforeGoToSource()) return;
@@ -176,10 +220,7 @@ export function ReferenceMenu({ source, beforeGoToSource, openChat, overlay, rai
           </ContextMenuItem>
         ) : null}
         {overlay ? <ContextMenuItem onSelect={openOverlayFromMenu}>Open in overlay</ContextMenuItem> : null}
-        {!phone && rail && context.layout ? <ContextMenuItem onSelect={() => context.layout && openTaskTab(context.layout, rail)}>Open in right rail</ContextMenuItem> : null}
-        {/* (Operator): the same open, tabbed in beside main's one thing. */}
-        {rail && context.layout ? <ContextMenuItem onSelect={() => { const layout = context.layout; if (layout) openAsTabInMain(() => openTaskTab(layout, rail)); }}>Open as tab in main</ContextMenuItem> : null}
-        <ContextMenuSeparator />
+        {(showSource || overlay || showPeek || openChat) && <ContextMenuSeparator />}
         <ContextMenuItem onSelect={() => copy(link)}>Copy link</ContextMenuItem>
         {id ? <ContextMenuItem onSelect={() => copy(id)}>{idLabel}</ContextMenuItem> : null}
       </ContextMenuContent>
@@ -273,12 +314,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   const openRailTicket = (from?: HTMLElement | null) => {
     activation.engage();
     if (openTicketAnywhere(alias, "rail", from ?? null) === "fallback") {
-      if (context.layout) openTaskTab(context.layout, alias);
+      if (context.layout) openTaskInRail(context.layout, alias);
       else openPopup(from ?? null);
     }
   };
   const chip = (
-    <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
+    <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} link={written} id={alias}>
       <TicketChipTrigger
         ref={activation.ref}
         alias={alias}
@@ -403,7 +444,7 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 } & DocumentChipProps) {
   const projectId = useReferenceScope()?.projectId ?? null;
-  const navigation = useNavigationOptional();
+  const navigation = useNavigationOnPress();
   const fromChat = useContext(ChatFileOpenContext);
   const sourceAgent = useContext(ChatFileSourceAgentContext);
   const runtime = useLensRuntimeOptional();
@@ -756,7 +797,10 @@ export function ProjectPersonPeek({ identity, name, openOnClick, chip, children 
   }
   if (open && chip) {
     return (
-      <ReferenceMenu source={null} openChat={open} link={`@${name}`} id={name}>
+      <ReferenceMenu
+        source={known && preview ? { kind: "scoped", reference: known.reference, entry: known.entry, scope: preview.scope } : null}
+        openChat={known ? undefined : open} link={`@${name}`} id={name}
+      >
         <ReferenceChip kind="agent" written={`@${name}`} label={name} mark={<AgentMark name={name} />}
           referenceKind={known?.reference.kind} className="lens-ref-link" title={name} onClick={clickOnly(open)} />
       </ReferenceMenu>
@@ -1051,7 +1095,7 @@ export function SymbolReferenceChip({
   onMouseDown?: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const scope = useReferenceScope();
-  const layout = useLayoutPortOptional();
+  const layout = useLayoutOnPress();
   const runtime = useLensRuntimeOptional();
   const fromChat = useContext(ChatFileOpenContext);
   const sourceAgent = useContext(ChatFileSourceAgentContext);

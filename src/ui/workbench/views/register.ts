@@ -1,5 +1,4 @@
 import {
-  APP_PANE_CONTRIBUTION_IDS,
   extensionPaneContributionId,
   registerWorkbenchView,
 } from "@/ui/workbench/protocol";
@@ -14,90 +13,6 @@ export function registerDefaultWorkbenchViews(): void {
     extensionId: "lens.projects",
     extensionSurfaceId: "project-coding",
   };
-
-  registerWorkbenchView({
-    closeContributionIds: APP_PANE_CONTRIBUTION_IDS,
-    composition: {
-      exit: defaultExit({ claimKind: "takeover-view", viewId: "settings" }),
-      focusSurfaceId: "settings",
-      header: { title: "Settings" },
-      rails: {
-        left: {
-          id: "left",
-          label: "Settings",
-          composition: {
-            kind: "single",
-            pane: {
-              surfaceId: "settings_nav",
-              contributionId: "settings_nav",
-              kind: "settings",
-              title: "Settings",
-            },
-            paneChrome: "none",
-            backdrop: "full-rail",
-          },
-        },
-      },
-      regions: {
-        left: {
-          id: "left",
-          mode: "open",
-          tenancy: {
-            activeSurfaceId: "settings_nav",
-            claimedBy: {
-              regionClaim: "exclusive",
-              surfaceId: "settings_nav",
-              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
-            },
-          },
-        },
-        main: {
-          id: "main",
-          mode: "open",
-          tenancy: {
-            activeSurfaceId: "settings",
-            claimedBy: {
-              regionClaim: "exclusive",
-              surfaceId: "settings",
-              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
-            },
-          },
-        },
-        right: {
-          id: "right",
-          mode: "closed",
-        },
-      },
-      surfaces: [
-        {
-          surfaceId: "settings_nav",
-          contributionId: "settings_nav",
-          kind: "settings",
-          title: "Settings",
-          regionAffinity: "left",
-          closePolicy: "close-leaf",
-          regionClaim: "exclusive",
-          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
-        },
-        {
-          surfaceId: "settings",
-          contributionId: "settings",
-          kind: "settings",
-          title: "Settings",
-          regionAffinity: "main",
-          closePolicy: "close-leaf",
-          regionClaim: "exclusive",
-          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
-        },
-      ],
-    },
-    id: "settings",
-    slots: {
-      left: { mode: "locked-open" },
-      right: { mode: "locked-closed" },
-    },
-    title: "Settings",
-  });
 
   // Coding Mode morphs the left rail into files, then composes editor main,
   // changes/tasks right, and the session's real shell opened into the bottom.

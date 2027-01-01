@@ -64,8 +64,11 @@ it("shows why Lens refused a move", async () => {
   expect(screen.getByRole("alert").textContent).toBeTruthy();
 });
 
-it("stands under its name in a theme that draws it, with every part of Lens", async () => {
-  await wearShipped("obsidian-starlight");
+/** The themes that arrange this page themselves. */
+const DRAWN = ["obsidian-starlight", "paper"];
+
+it.each(DRAWN)("stands under its name in a theme that draws it, with every part of Lens (%s)", async (theme) => {
+  await wearShipped(theme);
   board();
   expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeTruthy();
   expect(screen.getByRole("navigation").textContent).toBe("Bar");

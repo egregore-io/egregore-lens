@@ -12,6 +12,7 @@ import {
   addCoveredInteger,
   hasCoveredInteger,
   helperIdOf,
+  liveCompaction,
   type IntRange,
   type SavedTurnsWatermark,
   type TurnTableHistoryTurn,
@@ -176,6 +177,7 @@ export type NormalizedBridgePiece = {
   explicitTurnId: string | null;
   messageId: string | null;
   clientMessageId: string | null;
+  compaction?: NexusConversationRow["compaction"];
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
@@ -477,6 +479,7 @@ type AccumulatedStep = {
   pieceKind: string;
   messageId: string | null;
   clientMessageId: string | null;
+  compaction?: NexusConversationRow["compaction"];
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
@@ -1249,6 +1252,15 @@ export class BridgeChatReader {
     const stepKey = `${stepBase}:${resolvedPartIndex}`;
     const existing = this.steps.get(stepKey);
     if (existing) {
+      if (isCompaction) {
+        const episode = liveCompaction(piece.payload);
+        if (!episode || existing.compaction?.phase === "ended" ||
+            existing.compaction?.operationId !== episode.operationId || existing.compaction.source !== episode.source) return false;
+        existing.compaction = episode;
+        existing.text = chunkText;
+        this.cachedRows = null;
+        return true;
+      }
       if (chunkText) {
         if (isUserInput) {
           existing.text = chunkText;
@@ -1321,6 +1333,7 @@ export class BridgeChatReader {
       pieceKind: piece.pieceKind,
       messageId: piece.messageId,
       clientMessageId: piece.clientMessageId,
+      ...(isCompaction ? { compaction: liveCompaction(piece.payload) } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
       ...(isMeta ? { isMeta: true } : {}),
       ...(wakeupSource ? { wakeupSource } : {}),
@@ -1406,9 +1419,16 @@ export class BridgeChatReader {
   }
 
   /** Clear open-turn state when saved history reports openTurn.ended=true. */
-  markTurnEnded(): void {
-    this.liveTurnActive = false;
-    this.activeExplicitTurnId = null;
+  markTurnEnded(turnId: string): void {
+    if (this.turnTable.hasTurn(turnId) &&
+        this.turnTable.recordSnapshotTurnTruncation({ turnId, ended: true })) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    if (this.activeExplicitTurnId === turnId) {
+      this.liveTurnActive = false;
+      this.activeExplicitTurnId = null;
+    }
   }
 
   /** Return the explicit Nexus turnId of the active turn, if supplied by Nexus Core. */
@@ -1488,6 +1508,7 @@ export class BridgeChatReader {
         ...(item.turnFailed ? { turnFailed: true } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+        ...(item.compaction ? { compaction: item.compaction } : {}),
         ...(item.turnOrigin ? { turnOrigin: item.turnOrigin } : {}),
         ...(item.isMeta === true ? { isMeta: true } : {}),
         ...(item.wakeupSource ? { wakeupSource: item.wakeupSource } : {}),
@@ -2425,6 +2446,8 @@ function resolveBridgeLiveTransport(): BridgeLiveTransport | null {
   return record as BridgeLiveTransport;
 }
 
+type RecordingWrite = { agentId: string | null; startedAt: number; failed: boolean };
+
 /**
  * Renderer-side hub managing the single Electron IPC subscription to `bridgeLive`
  * and per-session `BridgeChatReader` instances with per-session change notifications.
@@ -2433,6 +2456,60 @@ export class BridgeLiveHub {
   private available = false;
   private reason = "not_started";
   private lastBootId: string | null = null;
+  private recordingLiveBoot: string | null = null;
+  // Keep recovery stamps as well, so replaying a failed append after a
+  // successful one cannot revive the warning. No chat text or error strings.
+  private readonly recordingWrites = new Map<string, Map<string, RecordingWrite>>();
+
+  recordingInterrupted(agentId: string | null, sessionId: string | null): boolean {
+    const writes = sessionId && this.recordingWrites.get(sessionId);
+    if (!writes) return false;
+    for (const state of writes.values()) {
+      if (state.failed && (!state.agentId || state.agentId === agentId)) return true;
+    }
+    return false;
+  }
+
+  private readRecordingWrites(frame: Record<string, unknown>, snapshot: boolean): void {
+    const inner = rec(frame.data) ?? frame;
+    if (this.recordingLiveBoot && frame.bootId && frame.bootId !== this.recordingLiveBoot) return;
+    const heads = snapshot ? inner.channelHeads : [inner];
+    if (!Array.isArray(heads)) return;
+    let changed = false;
+    for (const head of heads) {
+      const notice = rec(head);
+      if (notice?.action !== "recording_fallback_notice") continue;
+      const { sessionId, agentId, startedAt, severity, reason } = notice;
+      if (typeof sessionId !== "string" || !sessionId.trim() ||
+          (agentId != null && (typeof agentId !== "string" || !agentId.trim())) ||
+          typeof startedAt !== "number" || !Number.isSafeInteger(startedAt) || startedAt <= 0) continue;
+      // A successful backup append cannot clear a native recording failure, or vice versa.
+      const failed = severity === "error";
+      if (!failed && severity !== "info") continue;
+      const source = reason === (failed ? "proxy_backup_write_failed" : "proxy_backup_write_resumed")
+        ? "backup" : reason === (failed ? "native_recording_write_failed" : "native_recording_write_resumed")
+          ? "native" : null;
+      if (!source) continue;
+      const writes = this.recordingWrites.get(sessionId) ?? new Map<string, RecordingWrite>();
+      const old = writes.get(source);
+      if (old) {
+        if (startedAt < old.startedAt) continue;
+        // A completed pair stays closed even if its first event is replayed.
+        if (startedAt === old.startedAt && (!old.failed || failed)) continue;
+        if (!failed && old.failed && (old.startedAt !== startedAt ||
+            (old.agentId && agentId && old.agentId !== agentId))) continue;
+      }
+      this.recordingWrites.delete(sessionId);
+      writes.set(source, { agentId: agentId ?? null, startedAt, failed });
+      this.recordingWrites.set(sessionId, writes);
+      if (this.recordingWrites.size > 1024) {
+        this.recordingWrites.delete(this.recordingWrites.keys().next().value!);
+      }
+      changed = true;
+    }
+    if (changed) this.notifyAll();
+  }
+
   private advertisedCapabilities: readonly string[] = [];
   private globalRev = 0;
   private unsubscribe: (() => void) | null = null;
@@ -2477,6 +2554,11 @@ export class BridgeLiveHub {
         ? this.advertisedCapabilities
         : [];
     if (typeof status.daemonBootId === "string" && status.daemonBootId) {
+      if (this.lastBootId && this.lastBootId !== status.daemonBootId) {
+        this.recordingLiveBoot = null;
+        this.recordingWrites.clear();
+        this.notifyAll();
+      }
       this.lastBootId = status.daemonBootId;
     }
     const capsChanged =
@@ -2516,6 +2598,11 @@ export class BridgeLiveHub {
         const bootChanged = Boolean(this.lastBootId && bootId && this.lastBootId !== bootId);
         if (bootId) this.lastBootId = bootId;
         if (bootChanged) this.pactConfirmedSessions.clear();
+        const liveBoot = typeof msg.snapshot?.bootId === "string" && msg.snapshot.bootId
+          ? msg.snapshot.bootId : bootChanged ? null : this.recordingLiveBoot;
+        if (bootChanged || this.recordingLiveBoot !== liveBoot) this.recordingWrites.clear();
+        this.recordingLiveBoot = liveBoot;
+        if (msg.snapshot) this.readRecordingWrites(msg.snapshot, true);
         this.available = true;
         this.reason = "connected";
         // Never replay legacy disk WAL (`msg.replay`). Extract only snapshot `openTurns`
@@ -2584,7 +2671,7 @@ export class BridgeLiveHub {
           }
           this.notifySession(reader.agentId, reader.sessionId);
         }
-        if (availChanged) this.notifyAll();
+        if (availChanged || bootChanged) this.notifyAll();
         this.emitBridgeEvent({
           type: "subscribed",
           ...(bootId ? { daemonBootId: bootId } : {}),
@@ -2606,6 +2693,9 @@ export class BridgeLiveHub {
         const eventName = typeof msg.event === "string" && msg.event
           ? msg.event
           : (typeof msg.data.event === "string" ? msg.data.event : "live.piece");
+        if (eventName === "live.unread" || eventName === "live.snapshot") {
+          this.readRecordingWrites(msg.data, eventName === "live.snapshot");
+        }
         if (eventName === "live.snapshot") {
           const snapState = extractSnapshotOpenTurnsState(msg.data);
           const snapshotOpenTurns = snapState.entries;

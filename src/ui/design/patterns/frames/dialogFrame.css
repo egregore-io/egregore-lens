@@ -50,6 +50,7 @@
     font: 400 0.9375rem/1.5 var(--lens-font-ui);
     animation: lens-dialog-frame-in var(--lens-duration-slow) cubic-bezier(0.2, 0, 0, 1);
   }
+  .lens-dialog-frame[data-kind="shows"] { background: var(--lens-dialog-shows-ground); }
   dialog.lens-dialog-frame::backdrop { background: var(--lens-dialog-behind); }
   .lens-dialog-frame[data-placement="sheet"] { border-end-start-radius: 0; border-end-end-radius: 0; }
 

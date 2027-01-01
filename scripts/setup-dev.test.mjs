@@ -514,8 +514,29 @@ test("nexus-version-lock.json pins complete Windows checksums for lensVersion", 
     "win32X64Release.lensVersion must match lensVersion; update Windows checksums with every release",
   );
   assert.match(release.sourceCommit ?? "", /^[0-9a-f]{40}$/);
-  for (const key of ["checksumsSha256", "acpChecksumsSha256", "acpManifestSha256", "installerSha256", "pactreeContentsSha256"]) {
+  for (const key of ["checksumsSha256", "acpChecksumsSha256", "acpManifestSha256", "pactreeContentsSha256"]) {
     assert.match(release[key] ?? "", /^[0-9a-f]{64}$/, `win32X64Release.${key} must be a 64-char SHA-256`);
+  }
+  const acceptedInstallerHashes = new Set();
+  for (const prior of release.acceptedReleases ?? []) {
+    assert.match(
+      prior.installerSha256 ?? "",
+      /^[0-9a-f]{64}$/,
+      `win32X64Release.acceptedReleases[${prior.lensVersion ?? "?"}].installerSha256 must be a 64-char SHA-256`,
+    );
+    acceptedInstallerHashes.add(prior.installerSha256);
+  }
+  if (release.installerSha256 !== null) {
+    assert.match(
+      release.installerSha256 ?? "",
+      /^[0-9a-f]{64}$/,
+      "win32X64Release.installerSha256 must be null (before installer build) or a 64-char SHA-256",
+    );
+    assert.equal(
+      acceptedInstallerHashes.has(release.installerSha256),
+      false,
+      "win32X64Release.installerSha256 must not reuse an installerSha256 from acceptedReleases",
+    );
   }
   assert.match(release.pactreePythonAbi ?? "", /^\d+\.\d+$/);
   for (const bin of lock.requiredBinaries ?? []) {

@@ -12,7 +12,9 @@
 import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { Picture } from "@/ui/theme-views/Picture";
 import { BarFill } from "@/ui/design/motion/Rolls";
-import { useSideSheet } from "@/ui/design/motion/useSideSheet";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { DetailSheet } from "./DetailSheet";
+import { PhoneSettingsHead } from "./PhoneNexusSettings";
 import { useCallback, useEffect } from "react";
 import {
   ChevronRight,
@@ -24,7 +26,6 @@ import {
   Puzzle,
   UserRound,
   Users,
-  X,
 } from "lucide-react";
 import { useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineFigure";
@@ -40,6 +41,7 @@ import {
 import type { NexusUi } from "./runtime";
 import { useNexusSettings } from "./useNexusSettings";
 import { NexusMark } from "./components/NexusNetwork";
+import { describeLastArchiveRun } from "./recordsLogFormat.mjs";
 import "./nexusSettingsDeco.css";
 
 function HeroWave({ active }: { active: boolean }) {
@@ -153,10 +155,10 @@ export function NexusSettingsDeco({
   onTabChange,
 }: NexusSettingsDecoProps) {
   const look = useSettingsLook();
-  const sideSheet = useSideSheet();
   const snapshot = useNexusSnapshot(ui.store);
   const { state, actions } = useNexusSettings(ui, { tab, onTabChange });
   const { model } = state;
+  const phone = usePhoneLayout();
 
   // Claim the full settings column so SettingsPage does not render a duplicate header/tabs.
   useEffect(() => {
@@ -190,6 +192,10 @@ export function NexusSettingsDeco({
   return (
     <div className="nx-ns-shell" data-testid="nexus-settings-deco">
       <div className="nx-ns-pane">
+        {phone ? <PhoneSettingsHead title="Nexus" line="This computer’s Nexus, and what holds for every agent."
+          sections={{ value: activeTab, onChange: (id) => actions.setTab(id as NexusSettingsTabId), choices: model.visibleTabs.map(({ id, label }) => ({
+            id, label, mark: model.tabAttention[id] && <span className="nx-ns-dot" aria-label="Needs attention" />,
+          })) }} /> : <>
         <nav className="nx-ns-subnav" aria-label="Nexus settings navigation">
           <button type="button" aria-current="page">
             Nexus
@@ -223,7 +229,7 @@ export function NexusSettingsDeco({
               ) : null}
             </button>
           ))}
-        </div>
+        </div></>}
 
         {activeTab === "general" ? (
           <div data-testid="nexus-settings-general">
@@ -927,36 +933,317 @@ export function NexusSettingsDeco({
               >
                 {state.recordsNotice.text}
               </div>
+            ) : state.logSettingsStatus === "error" && state.logSettingsError ? (
+              <div className="nx-ns-notice" data-tone="error" role="alert">
+                {state.logSettingsError}
+              </div>
             ) : null}
 
-            {records.logsSupported ? (
-              <section className="nx-ns-section">
-                <h3>What Nexus wrote down</h3>
-                <button
-                  type="button"
-                  className="nx-ns-row"
-                  onClick={() => void actions.openLog()}
-                >
-                  <span className="nx-ns-grow">
-                    <span className="nx-ns-nm">Log</span>
-                    <span className="nx-ns-sm">{records.logSubtitle}</span>
-                  </span>
-                  <ChevronRight size={15} aria-hidden="true" />
-                </button>
-                {records.retentionLabel !== "Not reported" ? (
-                  <div className="nx-ns-row">
-                    <span className="nx-ns-grow">
-                      <span className="nx-ns-nm">Kept for</span>
-                      <span className="nx-ns-sm">
-                        The full story of every message and step. Older parts
-                        are cleared by themselves.
+            {(() => {
+              const logData =
+                state.logSettingsStatus === "ready" ? state.logSettings : null;
+              const mode = logData?.mode ?? null;
+              const archive = logData?.archive ?? null;
+              const lastRun = archive?.lastRun ?? null;
+              const lastDesc = describeLastArchiveRun(
+                lastRun,
+                archive?.lastOkAtMs ?? null,
+              );
+              const failed = lastDesc.failed;
+              const neverArchived = lastRun === null;
+              const gib = 1024 * 1024 * 1024;
+              const logsDbBytes = archive?.logsDbBytes;
+              const currentBytes = archive?.currentBytes;
+              const hasRoomSizes =
+                typeof logsDbBytes === "number" &&
+                typeof currentBytes === "number";
+              const logBytes = hasRoomSizes ? logsDbBytes : 0;
+              const archiveBytes = hasRoomSizes ? currentBytes : 0;
+              const logGb = logBytes / gib;
+              const archiveGb = archiveBytes / gib;
+              const totalGb = logGb + archiveGb;
+              const roomGb = archive
+                ? Math.max(1, Math.round(archive.maxSizeBytes / gib))
+                : null;
+              const fmtGb = (n: number) =>
+                n < 1
+                  ? `${Math.round(n * 1000)} MB`
+                  : `${Number(n.toFixed(1))} GB`;
+              const barDenom = Math.max(totalGb, 0.001);
+              const levelHint =
+                mode === "errors"
+                  ? "Crashes, lost data, failed deliveries and refused security checks."
+                  : mode === "everything"
+                    ? "Every step of Nexus and Lens. Good for finding a fault, and takes much more room."
+                    : state.logSettingsStatus === "error"
+                      ? "Could not read the log setting from Nexus."
+                      : "Reading from Nexus…";
+              const warningsMatch = records.logSubtitle.match(
+                /(No warnings today\.|\d+ warnings? today\.)/,
+              );
+              const todayLine = warningsMatch ? warningsMatch[1] : "";
+              const lastText = lastDesc.text;
+              const whenText = lastDesc.value;
+              const trendText = neverArchived
+                ? "Tonight everything older than 3 days is compressed."
+                : mode === "errors"
+                  ? "The log stays small with errors only."
+                  : "The log holds the last 3 days, the archive the days before.";
+
+              return (
+                <>
+                  <section className="nx-ns-section">
+                    <h3>What Nexus and Lens write down</h3>
+                    <div className="nx-ns-row">
+                      <span className="nx-ns-grow">
+                        <span className="nx-ns-nm">What is logged</span>
+                        <span className="nx-ns-sm">{levelHint}</span>
                       </span>
-                    </span>
-                    <span className="nx-ns-val">{records.retentionLabel}</span>
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
+                      <span
+                        className="nx-ns-seg"
+                        role="group"
+                        aria-label="What is logged"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={mode === "errors"}
+                          disabled={
+                            state.logSettingsStatus !== "ready" ||
+                            state.savingLogSettings
+                          }
+                          onClick={() => void actions.setLogMode("errors")}
+                        >
+                          Errors only
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={mode === "everything"}
+                          disabled={
+                            state.logSettingsStatus !== "ready" ||
+                            state.savingLogSettings
+                          }
+                          onClick={() => void actions.setLogMode("everything")}
+                        >
+                          Everything
+                        </button>
+                      </span>
+                    </div>
+                    {records.logsSupported ? (
+                      <button
+                        type="button"
+                        className="nx-ns-row"
+                        onClick={() => void actions.openLog()}
+                      >
+                        <span className="nx-ns-grow">
+                          <span className="nx-ns-nm">Open the log</span>
+                          <span className="nx-ns-sm">
+                            What Nexus, its plugins and Lens did, with search.
+                            {todayLine ? ` ${todayLine}` : ""}
+                          </span>
+                        </span>
+                        <ChevronRight size={15} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </section>
+
+                  {archive ? (
+                    <>
+                      <section className="nx-ns-section">
+                        <h3>Archive</h3>
+                        <div className="nx-ns-row">
+                          <span className="nx-ns-grow">
+                            <span className="nx-ns-nm">Archive every night</span>
+                            <span className="nx-ns-sm">
+                              {archive.enabled
+                                ? "Entries older than 3 days go into one compressed file for each day."
+                                : "Entries are deleted after 3 days, warnings and errors after 30."}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            role="switch"
+                            className="nx-ns-btn log-onoff"
+                            aria-label="Archive every night"
+                            aria-checked={archive.enabled}
+                            disabled={state.savingLogSettings}
+                            onClick={() =>
+                              void actions.setArchiveEnabled(!archive.enabled)
+                            }
+                          >
+                            {archive.enabled ? "On" : "Off"}
+                          </button>
+                        </div>
+
+                        {archive.enabled ? (
+                          <>
+                            <div className="nx-ns-row">
+                              <span className="nx-ns-grow">
+                                <span className="nx-ns-nm">Last archived</span>
+                                {lastText ? (
+                                  <span
+                                    className="nx-ns-sm"
+                                    data-tone={failed ? "warn" : undefined}
+                                  >
+                                    {lastText}
+                                  </span>
+                                ) : null}
+                              </span>
+                              {whenText ? (
+                                <span className="nx-ns-val">{whenText}</span>
+                              ) : null}
+                              {failed && logData?.archiveRunSupported ? (
+                                <button
+                                  type="button"
+                                  className="nx-ns-btn"
+                                  disabled={state.savingLogSettings}
+                                  onClick={() => void actions.retryLogArchive()}
+                                >
+                                  Try again
+                                </button>
+                              ) : null}
+                            </div>
+
+                            <div className="nx-ns-row">
+                              <span className="nx-ns-grow">
+                                <span className="nx-ns-nm">
+                                  Keep archives for
+                                </span>
+                                <span className="nx-ns-sm">
+                                  Older ones are deleted.
+                                </span>
+                              </span>
+                              <span className="nx-ns-num">
+                                <button
+                                  type="button"
+                                  className="nx-ns-btn"
+                                  data-icon-only="true"
+                                  aria-label="Keep archives for: less"
+                                  disabled={
+                                    state.savingLogSettings ||
+                                    archive.retentionDays <= 5
+                                  }
+                                  onClick={() =>
+                                    void actions.stepArchiveDays(-5)
+                                  }
+                                >
+                                  <Minus size={14} aria-hidden="true" />
+                                </button>
+                                <b>{archive.retentionDays} days</b>
+                                <button
+                                  type="button"
+                                  className="nx-ns-btn"
+                                  data-icon-only="true"
+                                  aria-label="Keep archives for: more"
+                                  disabled={
+                                    state.savingLogSettings ||
+                                    archive.retentionDays >= 365
+                                  }
+                                  onClick={() =>
+                                    void actions.stepArchiveDays(5)
+                                  }
+                                >
+                                  <Plus size={14} aria-hidden="true" />
+                                </button>
+                              </span>
+                            </div>
+
+                            <div className="nx-ns-row">
+                              <span className="nx-ns-grow">
+                                <span className="nx-ns-nm">
+                                  Most room for archives
+                                </span>
+                                <span className="nx-ns-sm">
+                                  When it is full, the oldest is deleted first.
+                                </span>
+                              </span>
+                              <span className="nx-ns-num">
+                                <button
+                                  type="button"
+                                  className="nx-ns-btn"
+                                  data-icon-only="true"
+                                  aria-label="Most room for archives: less"
+                                  disabled={
+                                    state.savingLogSettings ||
+                                    (roomGb !== null && roomGb <= 1)
+                                  }
+                                  onClick={() =>
+                                    void actions.stepArchiveRoomGb(-1)
+                                  }
+                                >
+                                  <Minus size={14} aria-hidden="true" />
+                                </button>
+                                <b>{roomGb} GB</b>
+                                <button
+                                  type="button"
+                                  className="nx-ns-btn"
+                                  data-icon-only="true"
+                                  aria-label="Most room for archives: more"
+                                  disabled={
+                                    state.savingLogSettings ||
+                                    (roomGb !== null && roomGb >= 50)
+                                  }
+                                  onClick={() =>
+                                    void actions.stepArchiveRoomGb(1)
+                                  }
+                                >
+                                  <Plus size={14} aria-hidden="true" />
+                                </button>
+                              </span>
+                            </div>
+                          </>
+                        ) : null}
+                      </section>
+
+                      {hasRoomSizes ? (
+                        <section className="nx-ns-section">
+                          <h3>Room on this computer</h3>
+                          <div className="nx-ns-row nx-ns-row-stack">
+                            <div className="nx-ns-row-top">
+                              <span className="nx-ns-grow">
+                                <span className="nx-ns-nm">
+                                  {fmtGb(totalGb)}
+                                  {archiveBytes > 0 ? "" : " for the log"}
+                                </span>
+                                <span className="nx-ns-sm">{trendText}</span>
+                              </span>
+                            </div>
+                            {archiveBytes > 0 ? (
+                              <>
+                                <div className="log-room" aria-hidden="true">
+                                  <i
+                                    data-part="log"
+                                    style={{
+                                      width: `${(100 * logGb) / barDenom}%`,
+                                    }}
+                                  />
+                                  <i
+                                    data-part="archive"
+                                    style={{
+                                      width: `${(100 * archiveGb) / barDenom}%`,
+                                    }}
+                                  />
+                                </div>
+                                <p className="log-legend">
+                                  <span data-part="log">
+                                    Log <b>{fmtGb(logGb)}</b>
+                                  </span>
+                                  <span data-part="archive">
+                                    Archive{" "}
+                                    <b>
+                                      {`${fmtGb(archiveGb)} of ${roomGb} GB`}
+                                    </b>
+                                  </span>
+                                </p>
+                              </>
+                            ) : null}
+                          </div>
+                        </section>
+                      ) : null}
+                    </>
+                  ) : null}
+                </>
+              );
+            })()}
 
             {records.recordingsFolderSupported ||
             records.rebuildSearchIndexSupported ? (
@@ -1119,29 +1406,7 @@ export function NexusSettingsDeco({
 
       {/* Plugin detail sheet — only when live inventory is supported */}
       {plugins.liveInventorySupported && state.selectedPlugin ? (
-        <>
-          <div
-            className="nx-ns-sheet-backdrop"
-            onClick={() => actions.openPlugin(null)}
-            aria-hidden="true"
-          />
-          <section
-            ref={sideSheet}
-            className="nx-ns-sheet"
-            role="dialog"
-            aria-label={state.selectedPlugin.name}
-            data-testid="nexus-settings-plugin-sheet"
-          >
-            <button
-              type="button"
-              className="nx-ns-btn nx-ns-sheet-close"
-              data-tone="quiet"
-              data-icon-only="true"
-              aria-label="Close"
-              onClick={() => actions.openPlugin(null)}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+        <DetailSheet of="nx-ns" label={state.selectedPlugin.name} testid="nexus-settings-plugin-sheet" onClose={() => actions.openPlugin(null)}>
             <h2>{state.selectedPlugin.name}</h2>
             <p className="nx-ns-sm">
               {[
@@ -1169,35 +1434,12 @@ export function NexusSettingsDeco({
                 </div>
               ))}
             </section>
-          </section>
-        </>
+        </DetailSheet>
       ) : null}
 
       {/* Undelivered messages side sheet */}
       {general.undeliveredSupported && state.undeliveredOpen ? (
-        <>
-          <div
-            className="nx-ns-sheet-backdrop"
-            onClick={() => actions.setUndeliveredOpen(false)}
-            aria-hidden="true"
-          />
-          <section
-            ref={sideSheet}
-            className="nx-ns-sheet"
-            role="dialog"
-            aria-label="Could not be delivered"
-            data-testid="nexus-settings-undelivered-sheet"
-          >
-            <button
-              type="button"
-              className="nx-ns-btn nx-ns-sheet-close"
-              data-tone="quiet"
-              data-icon-only="true"
-              aria-label="Close"
-              onClick={() => actions.setUndeliveredOpen(false)}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
+        <DetailSheet of="nx-ns" label="Could not be delivered" testid="nexus-settings-undelivered-sheet" onClose={() => actions.setUndeliveredOpen(false)}>
             <h2>Could not be delivered</h2>
             {state.undeliveredNotice ? (
               <div
@@ -1278,8 +1520,7 @@ export function NexusSettingsDeco({
                 ) : null}
               </>
             )}
-          </section>
-        </>
+        </DetailSheet>
       ) : null}
 
       {/* Standalone Sign-in dialog (no redirect to old dashboard) */}

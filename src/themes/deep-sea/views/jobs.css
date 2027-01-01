@@ -1,0 +1,21 @@
+/* The page of the jobs is drawn by Lens. In Deep Sea it stands in the same water: its groups lie at their depths, what needs a look the nearest,
+   and what a job is subscribed to flows to the agent in the light of the theme. The phone keeps its own.
+   Without a layer, as the look of the page itself (jobsPageDeco.css). */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] .nx-jb-page {
+  --lens-jobs-ground: transparent; --lens-jobs-sheen: transparent; --lens-jobs-wire: var(--lens-accent); --lens-jobs-chosen: var(--ds-lit); --lens-jobs-hover: var(--ds-lit); --lens-jobs-well: var(--ds-in); --lens-jobs-edge: var(--ds-line); --lens-jobs-row-corner: 14px; --lens-jobs-detail-ground: var(--ds-near); --lens-jobs-detail-corner: 24px; --lens-jobs-key-ground: var(--lens-key-face); --lens-jobs-key-text: var(--lens-key-ink); --lens-jobs-faint: var(--lens-text-muted);
+  background: none;
+  & .nx-jb-hd h1 { font-size: 2.75rem; font-weight: 540; letter-spacing: -.045em; }
+  & .nx-jb-find { border-radius: 99px; }
+  & .nx-jb-sd { box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+
+  & .nx-jb-tb > section {
+    position: relative; margin-inline: 2.25rem; padding: .875rem 1rem 1.75rem; background: var(--ds-4); box-shadow: inset 0 1px 0 var(--ds-edge);
+    & + section { margin-block-start: -.875rem; border-radius: 22px 22px 0 0; box-shadow: inset 0 1px 0 var(--ds-line), 0 -16px 30px -22px var(--ds-drop); }
+    &:nth-of-type(3) { margin-inline: 1.5rem; background: var(--ds-3); }
+    &:nth-of-type(2) { margin-inline: .75rem; background: var(--ds-2); }
+    &:nth-of-type(1) { margin-inline: 0; padding-block-end: 1.5rem; border-radius: 24px 24px 0 0; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge); }
+    &:last-of-type { border-radius: 0 0 22px 22px; padding-block-end: 1rem; }
+    &:only-of-type { border-radius: 24px; }
+  }
+  & [id="jobs-group-attention"] > h3 { color: var(--lens-warning-ink); }
+}

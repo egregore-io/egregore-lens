@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { useMemo } from "react";
 import { Identicon } from "@lens/plugin";
 import type { ChangeAgent, ChangeBuild, ChangeProof, ChangeSummary } from "./changesStore";
@@ -161,7 +162,7 @@ export function formatChangeTime(ms: number | null | undefined): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    return timeOfDay(date);
   }
   return `${date.getDate()} ${date.toLocaleDateString("en-GB", { month: "short" })}`;
 }
@@ -175,7 +176,7 @@ export function formatChangeWhen(ms: number | null | undefined): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return `at ${date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+    return `at ${timeOfDay(date)}`;
   }
   return `on ${date.getDate()} ${date.toLocaleDateString("en-GB", { month: "short" })}`;
 }

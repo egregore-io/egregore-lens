@@ -89,6 +89,7 @@ export type {
   CommandRun,
 } from "./context";
 
+export type { HandedFile } from "./handedFiles";
 export type { WorkspaceFileReadResult } from "@/lib/types";
 
 export type {
@@ -110,6 +111,14 @@ export type {
   PaletteItemSource,
   PaletteItemTone,
 } from "@/ports/palette";
+
+export type {
+  PanePickerFacts,
+  PanePickerPlace,
+  PanePickerRow,
+  PanePickerSource,
+  PanePickerTarget,
+} from "@/ui/workbench/protocol/panePickerSource";
 
 // C36 surface header descriptor seat (`SurfaceBindOptions.header`).
 export type {
@@ -218,7 +227,11 @@ export {
   MAX_WHOLE_SCREEN_RIGHT_TABS,
   WholeScreenLeftTab,
   WholeScreenRightTab,
+  WindowList,
+  WindowSide,
   canTakeWholeScreen,
+  useListInRail,
+  useSideInRail,
   useWholeScreenActive,
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,

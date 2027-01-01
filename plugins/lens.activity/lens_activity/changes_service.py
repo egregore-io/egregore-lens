@@ -797,6 +797,25 @@ def _resolve_ticket_reviewer(
     return None, None, None
 
 
+def _resolve_ticket_planned_reviewer(
+    tickets: list[dict[str, Any]],
+) -> tuple[str | None, str | None, str | None]:
+    """Return ``(plannedReviewerId, plannedReviewerName, plannedReviewerAvatarSeed)`` from linked tickets."""
+    for ticket in tickets:
+        if ticket.get("status") in ("in_review", "done", "cancelled"):
+            continue
+        rev_id = ticket.get("plannedReviewerId")
+        rev_name = ticket.get("plannedReviewerName")
+        rev_seed = ticket.get("plannedReviewerAvatarSeed")
+        if rev_id or rev_name:
+            return (
+                str(rev_id) if rev_id else None,
+                str(rev_name) if rev_name else None,
+                str(rev_seed) if rev_seed else None,
+            )
+    return None, None, None
+
+
 def _commit_matches(candidate: str, commits: set[str]) -> bool:
     low = candidate.strip().lower()
     if len(low) < 7:
@@ -1638,6 +1657,30 @@ class ChangesService:
                     and (v.get("planRevision") is None or int(v["planRevision"]) != current_plan_rev)
                 ):
                     v["fromBefore"] = True
+        planned_rev_id: str | None = None
+        planned_rev_name: str | None = None
+        planned_rev_seed: str | None = None
+        if not effective_rev_id and not effective_rev_name:
+            planned_rev_id, planned_rev_name, planned_rev_seed = _resolve_ticket_planned_reviewer(attr["tickets"])
+            if planned_rev_id == "operator" and not planned_rev_name:
+                planned_rev_name = "You"
+            if not planned_rev_seed and planned_rev_id and planned_rev_id != "operator" and live_agents:
+                live_entry = live_agents.get(planned_rev_id)
+                if live_entry:
+                    if not planned_rev_name or planned_rev_name == "An agent" or is_opaque_agent_id(planned_rev_name):
+                        planned_rev_name = live_entry[0]
+                    planned_rev_seed = live_entry[1] or live_entry[0]
+            if planned_rev_name or planned_rev_id:
+                planned_rev_name = _safe_user_label(
+                    planned_rev_name, planned_rev_id, live_agents=live_agents
+                )
+            if not planned_rev_seed and planned_rev_name and planned_rev_name not in ("You", "An agent") and live_agents:
+                for name, seed in live_agents.values():
+                    if name == planned_rev_name and seed:
+                        planned_rev_seed = seed
+                        break
+            if planned_rev_seed and is_opaque_agent_id(planned_rev_seed):
+                planned_rev_seed = None
 
         branch_ready_for_review = (
             effective_merged
@@ -1742,6 +1785,9 @@ class ChangesService:
             "reviewerId": effective_rev_id,
             "reviewerName": effective_rev_name,
             "reviewerAvatarSeed": effective_rev_seed,
+            "plannedReviewerId": planned_rev_id,
+            "plannedReviewerName": planned_rev_name,
+            "plannedReviewerAvatarSeed": planned_rev_seed,
             "agents": effective_agents,
             "makers": effective_makers,
             "tickets": attr["tickets"],

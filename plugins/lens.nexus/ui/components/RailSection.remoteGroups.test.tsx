@@ -262,7 +262,7 @@ describe("Nexus rail remote agent groups", () => {
     const { ui } = makeUi();
     renderRail(ui);
     fireEvent.contextMenu(screen.getByRole("button", { name: /^sender/ }), { clientX: 20, clientY: 20 });
-    expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
   });
 
@@ -407,7 +407,7 @@ describe("Nexus rail remote agent groups", () => {
 
     fireEvent.click(header("unknown"));
     fireEvent.contextMenu(screen.getByRole("button", { name: /ghost/ }), { clientX: 20, clientY: 20 });
-    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
     expect(bucket(storage)).toMatchObject({ hiddenNodes: [], hiddenAgents: [] });
   });

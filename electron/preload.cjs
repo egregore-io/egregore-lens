@@ -531,6 +531,14 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:bridge-answers", wrapped);
     return () => ipcRenderer.removeListener("lens:bridge-answers", wrapped);
   },
+  getLogMode() {
+    return ipcRenderer.invoke("lens:log-mode-get");
+  },
+  onLogModeChanged(callback) {
+    const wrapped = (_event, snap) => callback(snap || {});
+    ipcRenderer.on("lens:log-mode-changed", wrapped);
+    return () => ipcRenderer.removeListener("lens:log-mode-changed", wrapped);
+  },
   ...(process.isMainFrame ? {
     attachStreamPort() {
       ipcRenderer.send("lens:stream-port-attach");
@@ -554,7 +562,11 @@ if (process.isMainFrame) {
           document.querySelector(".lens-tile-frame-active[data-surface-kind]");
         const pane = frame?.querySelector(".mockups-stage") ? "mockups" : frame?.dataset.surfaceKind;
         const { usedHeapSize, totalHeapSize, heapSizeLimit } = process.getHeapStatistics?.() ?? {};
-        sample = { pane, usedHeapSize, totalHeapSize, heapSizeLimit };
+        // What stands in the window, so that a freeze can be told from its log. Kinds only, never a name.
+        const open = [...document.querySelectorAll(".lens-tile-frame[data-surface-kind]")]
+          .filter((tile) => tile.checkVisibility())
+          .map((tile) => tile.querySelector(".pdf-editor-root") ? "pdf" : tile.dataset.surfaceKind);
+        sample = { pane, open, usedHeapSize, totalHeapSize, heapSizeLimit };
       } catch {}
     }
     ipcRenderer.send("lens:renderer-heartbeat", document.visibilityState === "visible", sample);

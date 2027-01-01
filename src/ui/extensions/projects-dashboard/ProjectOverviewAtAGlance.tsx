@@ -1,8 +1,10 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { useState, type ReactNode } from "react";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { DecoOverview } from "./DecoOverview";
 import { OverviewDial, type OverviewDialProps } from "./overview-dial/OverviewDial";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneProjectOverview } from "./PhoneProjects";
 import { ControlLayouts } from "./ControlLayouts";
 import type { Appearance, GlanceWidget } from "./projectAppearance";
 import { countedActionItems, knownActionItemKind, useActionColumns, type ProjectActivityEntry } from "@/ui/extensions/host";
@@ -103,6 +105,9 @@ export function ProjectOverviewAtAGlance(props: Props) {
   const phone = usePhoneLayout();
   const tracks = <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable}
     integrations={props.integrations} />;
+  if (phone && !props.editing) return <PhoneProjectOverview projectId={projectId} needs={(needs.count > 0 || needs.receipts.length > 0) && <OverviewNeeds needs={needs} phone />}
+    current={current} closed={closed} tickets={projectActions} unavailable={actionsUnavailable} fleet={fleet}
+    onOpen={props.onOpenTicket} onPage={props.onPage} onTeam={props.showAgents} onChange={openActivity} />;
   if (deco && !phone && props.layout === "horizon" && !props.widgets) {
     return <div className="lens-glance pc-workspace">
       <OverviewDial projectId={projectId} cover={props.cover} tickets={tickets} current={current} closed={closed}
@@ -158,7 +163,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
       {(needs.count > 0 || needs.receipts.length > 0) && content.needs}
       <footer className="pc-project-details">
         <span>{detail?.project.name} · {stamp.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"})}
-          {" · "}{stamp.toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})} {zone}</span>
+          {" · "}{timeOfDay(stamp)} {zone}</span>
         {!actionsUnavailable && !partial && <span>{closed.length} of {included.length} tickets closed overall.</span>}
       </footer>
     </>}

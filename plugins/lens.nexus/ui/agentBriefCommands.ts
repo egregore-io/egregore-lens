@@ -39,7 +39,7 @@ export function openBriefConversation(ui: NexusUi, target: AgentChatTarget): voi
   const name = member?.name ?? target.name;
   if (!name) return;
   const binding = member?.agentId ? memberBinding(member) : authority;
-  ui.openConversation("dm", name, binding);
+  ui.openAgentSession(name, binding);
 }
 
 /** The page of the agent; `tab` opens it where its skills, tools or access stand, `item` on one of them. */

@@ -55,21 +55,21 @@
 .lens-board-steps i { width: 8px; height: 8px; border-radius: 50%; background: var(--lens-border-strong); }
 .lens-board-steps i[data-current] { background: var(--lens-project-blue); }
 /* Keep the live status, copy, drag, owner peek and row-menu controls. */
-:is(.lens-board-kanban-card, [data-phone-list]) .lens-board-progress {
+.lens-board-kanban-card .lens-board-progress {
   gap: var(--lens-space-2);
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
 }
-:is(.lens-board-kanban-card, [data-phone-list]) .lens-board-update {
+.lens-board-kanban-card .lens-board-update {
   font-size: var(--lens-text-sm);
 }
-:is(.lens-board-kanban-card, [data-phone-list]) .lens-board-marks > span {
+.lens-board-kanban-card .lens-board-marks > span {
   padding: 0;
   color: var(--lens-text-muted);
   font-size: var(--lens-text-xs);
   background: transparent;
 }
-:is(.lens-board-kanban-card, [data-phone-list]) :is(.lens-abl-ref, .lens-board-alias:not([data-copied])) {
+.lens-board-kanban-card :is(.lens-abl-ref, .lens-board-alias:not([data-copied])) {
   padding-inline: calc(var(--lens-space-3) / 2);
   border-radius: var(--lens-radius-sm);
   background: var(--lens-accent-faint);
@@ -103,8 +103,8 @@
 }
 .lens-abc .lens-board-steps i { inline-size: var(--lens-radius-md); block-size: var(--lens-radius-md); }
 .lens-board-kanban-card .lens-project-action-age { color: var(--lens-text-muted); }
-:is(.lens-board-kanban-card, [data-phone-list]) .lens-abl-nm { display: inline; min-width: 0; overflow-wrap: anywhere; }
-:is(.lens-board-kanban-card, [data-phone-list]) :is(.lens-abl-own, .lens-project-action-avatar) {
+.lens-board-kanban-card .lens-abl-nm { display: inline; min-width: 0; overflow-wrap: anywhere; }
+.lens-board-kanban-card :is(.lens-abl-own, .lens-project-action-avatar) {
   display: inline-flex;
   align-items: center;
   inline-size: auto;
@@ -127,4 +127,3 @@
 .lens-board-card-project { font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
 .board-filter-chips {display:flex; gap:6px; overflow-x:auto; flex:none; padding:4px 12px;}
 .board-filter-chips button {flex:none; border:1px solid var(--lens-border-strong); border-radius:8px; padding:4px 8px; background:var(--lens-bg-tertiary); color:var(--lens-text-secondary); cursor:pointer;}
-html[data-lens-phone] .board-filter-chips button {min-height:44px;}

@@ -271,6 +271,8 @@ export async function startDesktop({ dist, backend, home }) {
   chmodSync(state, 0o700);
   const socketPath = join(state, "lens.sock");
   const server = await startMobileServer({
+    // This isolated transport harness has its own in-process relay.
+    verifyPeer: async () => () => true,
     env: { LENS_MOBILE_ENABLED: "1", LENS_MOBILE_SOCKET: socketPath, NEXUS_HOME: join(home, "nexus"), HOME: home },
     dist: resolve(dist), tempRoot: join(home, "tmp"), sessionsRoot: home, timeoutMs: 35_000,
     // The shared discussions stay off: the phone keeps the older comment reads.

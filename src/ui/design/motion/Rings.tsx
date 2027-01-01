@@ -1,6 +1,6 @@
 import { Component, createRef, type ReactNode } from "react";
 import { CLEAR } from "./laidOnce";
-import { canMove, LANDS } from "./movement";
+import { canMove, GOES, LANDS } from "./movement";
 import "./rings.css";
 
 const REACH = 13;
@@ -70,14 +70,19 @@ export class Rings extends Component<Props> {
   }
 }
 
-/** A mark that is only there while there is something new. It rings when it comes and when it counts more. */
+/** A mark that is only there while there is something new. It rings when it comes and when it counts more, and the
+ * number in it, in a `bdi` of its own, fades in. */
 export class NewsRings extends Component<{ count: number; children: ReactNode }> {
   private place = createRef<HTMLElement>();
   private born = performance.now();
 
   componentDidUpdate(was: { count: number }) {
     const mark = this.place.current?.nextElementSibling;
-    if (this.props.count > was.count && performance.now() - this.born >= JUST_READ && mark instanceof HTMLElement) ringFrom(mark);
+    if (this.props.count > was.count && performance.now() - this.born >= JUST_READ && mark instanceof HTMLElement) {
+      ringFrom(mark);
+      const number = mark.querySelector(":scope > bdi");
+      if (canMove(number)) number.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: GOES });
+    }
   }
 
   render() {

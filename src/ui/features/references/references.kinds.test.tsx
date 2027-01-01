@@ -27,7 +27,7 @@ vi.mock("@/stores/workbench/browser/browserOpenRequests", async (original) => ({
 }));
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
   ...(await original<object>()),
-  useNavigationOptional: () => ({ to: (ref: unknown) => { opened.to.push(ref); } }),
+  useNavigationOptional: () => ({ to: (ref: unknown) => { opened.to.push(ref); } }), useNavigationOnPress: () => ({ to: (ref: unknown) => { opened.to.push(ref); } }),
 }));
 
 type Scope = { gateway?: string; projectId?: string };

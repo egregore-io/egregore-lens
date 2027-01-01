@@ -1,0 +1,40 @@
+/* What the views of Deep Sea have in common: water that gets darker, plates at different depths, and the line that everything hangs on. */
+/* lens-style-allow: the depths of the water, picked by hand */
+:root {
+  --ds-1: #101f35; --ds-2: #0b1829; --ds-3: #081221; --ds-4: #060d19;
+  --ds-near: #152843; --ds-lay: #0e1e34; --ds-far: #0a1728; --ds-in: #02070f; --ds-lit: #1a3357;
+  --ds-shine: #cfeaff40; --ds-drop: #000000b8; --ds-line: #a9d4ff44; --ds-edge: #a9d4ff1c; --ds-beam: #8fd0ff1c; --ds-wait: #edb45b;
+  --ds-deep: linear-gradient(#0b2a50, #061a35 22%, #030d1d 58%, #01050c);
+}
+/* lens-style-allow: the same water by day */
+:root[data-theme="light"] {
+  --ds-1: #ffffff; --ds-2: #f6fafd; --ds-3: #ecf3f9; --ds-4: #e2ecf5;
+  --ds-near: #ffffff; --ds-lay: #f8fbfe; --ds-far: #eef4fa; --ds-in: #dfe9f2; --ds-lit: #d3e2f0;
+  --ds-shine: #ffffff; --ds-drop: #24486e4d; --ds-line: #0c386444; --ds-edge: #0c38641f; --ds-beam: #ffffffb0; --ds-wait: #775000;
+  --ds-deep: linear-gradient(#ffffff, #eef5fb 24%, #d5e3f0 62%, #bfd3e5);
+}
+/* On matte nothing shines and nothing casts a shadow: the edges alone keep the plates apart. */
+/* lens-style-allow: the same line, drawn stronger */
+:root[data-surface="matte"] { --ds-shine: transparent; --ds-drop: transparent; --ds-edge: #a9d4ff30; }
+/* lens-style-allow: as above */
+:root[data-surface="matte"][data-theme="light"] { --ds-edge: #0c386433; }
+@layer lens-features {
+  .ds-view :is(h1, h2, h3, p, figure, dl, dd) { margin: 0; }
+  .ds-view :is(h1, h2, h3) { color: var(--lens-text-primary); font-weight: 540; letter-spacing: -.03em; line-height: 1.12; text-wrap: balance; }
+  .ds-view h1 { font-size: clamp(2rem, 4.2cqi, 3.625rem); letter-spacing: -.045em; }
+  .ds-view h2 { font-size: 1.3125rem; }
+  .ds-view :is(em, i) { font-style: normal; }
+  .ds-view small { color: var(--lens-text-muted); font-size: var(--lens-text-note); }
+  /* On a plate the faintest ink would be lost. */
+  :is(.ds-view, .ds-peek) { --lens-text-faint: var(--lens-text-muted); }
+
+  /* A plate in the water. The nearer it is, the lighter. */
+  .ds-lay { border-radius: 20px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 22px 40px -26px var(--ds-drop); }
+  .ds-lay[data-near] { background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+  .ds-lay[data-far] { background: var(--ds-far); }
+
+  .ds-view .lens-view-more { padding: .4375rem 0; border-radius: 0; background: none; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--ds-line); text-underline-offset: 4px; &:hover { color: var(--lens-text-primary); } }
+  .ds-view .lens-view-find { inline-size: 100%; margin-block: 0 .5rem; padding-inline: .875rem; border: 0; border-radius: 99px; background: var(--ds-in); box-shadow: inset 0 0 0 1px var(--ds-edge); &:focus-visible { box-shadow: inset 0 0 0 2px var(--lens-accent); } }
+  .ds-key { display: inline-flex; align-items: center; gap: .4375rem; min-block-size: 2.25rem; padding: 0 1rem; border-radius: 99px; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-line); color: var(--lens-text-primary); font-size: var(--lens-text-sm); cursor: pointer; &:hover { background: var(--ds-lit); } &[data-main] { background: var(--lens-key-face); box-shadow: none; color: var(--lens-key-ink); font-weight: 540; } }
+  .ds-chip { display: inline-flex; align-items: center; gap: .375rem; min-inline-size: 0; max-inline-size: 100%; padding: .125rem .625rem .125rem .25rem; border-radius: 99px; background: var(--ds-lit); box-shadow: inset 0 0 0 1px var(--ds-edge); color: var(--lens-text-primary); font-size: var(--lens-text-sm); & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & svg { flex: none; inline-size: 1.125rem; block-size: 1.125rem; border-radius: 5px; } }
+}

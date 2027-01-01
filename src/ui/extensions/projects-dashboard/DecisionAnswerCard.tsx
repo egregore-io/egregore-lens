@@ -210,10 +210,12 @@ export function DecisionAnswerCard({
             ...(sent.unreachable ?? []).map(({ reason }) => reason),
           ];
           setStatus({
-            tone: notSent.length ? "error" : "done",
+            tone: notSent.length ? "error" : sent.pending?.length ? "info" : "done",
             ...(sentTo.length ? { sentTo } : {}),
             ...(notSent.length ? { notSent } : {}),
-            text: sentTo.length
+            text: sent.pending?.length
+              ? `Saved in the thread (${sent.threadRef}). Delivery unconfirmed for ${sent.pending.join(", ")}. The decision stays open.`
+              : sentTo.length
               ? `(${sent.threadRef}). The decision stays open.`
               : `Saved in the thread (${sent.threadRef}), not sent to anyone. The decision stays open.`,
           });

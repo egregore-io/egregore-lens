@@ -46,6 +46,8 @@ import {
   setInteractiveElementPinned,
   useInteractiveElementPinned,
 } from "./interactiveElementPins";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { OwnWordsProvider } from "./ownWords";
 import { useInteractiveSender } from "./useInteractiveSender";
 import { interactiveElementPreferences, updateInteractiveElementPreferences } from "./interactiveElementPreferences";
 import { useBoundedLocalRecord } from "./boundedLocalRecords";
@@ -274,7 +276,7 @@ export function InteractiveElementsProvider({
   );
   return (
     <ChatRowRevealContext.Provider value={rowReveal}>
-      <InteractiveElementsContext.Provider value={value}>{children}</InteractiveElementsContext.Provider>
+      <InteractiveElementsContext.Provider value={value}><OwnWordsProvider>{children}</OwnWordsProvider></InteractiveElementsContext.Provider>
     </ChatRowRevealContext.Provider>
   );
 }
@@ -518,7 +520,9 @@ function useFrameDescription(instance: InteractiveElementInstance, type: Interac
   const preferences = useBoundedLocalRecord(interactiveElementPreferences, interactiveElementKey(instance.ownerKey, instance.id));
   const dismissed = preferences?.dismissed;
   const pinned = useInteractiveElementPinned(instance.ownerKey, instance.id, description.defaultPinned, description.active);
-  return { description, dismissed, pinned: !dismissed && pinned };
+  // On the phone it stands in the text, where it was asked. There is no second place above the message box.
+  const phone = usePhoneLayout();
+  return { description, dismissed, pinned: !phone && !dismissed && pinned };
 }
 
 function TypedInlineFrame({ instance, type }: { instance: InteractiveElementInstance; type: InteractiveElementType }) {

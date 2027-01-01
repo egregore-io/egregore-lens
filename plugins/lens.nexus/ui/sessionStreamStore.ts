@@ -57,6 +57,7 @@ export function nextCompactionEpoch(): number {
 }
 
 export type NexusCompactionEpisode = Readonly<{
+  summary?: string;
   operationId: string;
   phase: "started" | "ended";
   source?: string | null;
@@ -891,6 +892,7 @@ export type NexusDeliveryStatusEvent = {
 
 /** Visible post-acceptance turn failure from a mid-stream or exhausted provider error. */
 export type NexusProviderTurnFailure = Readonly<{
+  bridgePosition?: { bootId: string; liveSeq: number };
   reason: string;
   provider?: string;
   errorKind?: string;
@@ -913,6 +915,7 @@ function isUnkeyedProviderTurnFailure(
 ): boolean {
   return Boolean(
     failure &&
+    !failure.bridgePosition &&
     !failure.clientMessageId &&
     !(failure.clientMessageIds && failure.clientMessageIds.length > 0) &&
     !failure.exchangeId,
@@ -971,6 +974,7 @@ export type NexusSessionStreamMutation = {
   catalog?: unknown;
   frame?: unknown;
   compaction?: NexusCompactionEpisode | (NexusCompactionKey & { phase: "cleared" }) | null;
+  bridgePosition?: { bootId: string; liveSeq: number };
   delivery?: NexusDeliveryStatusEvent;
   /** False when the observer recovered an already-active operation from a snapshot. */
   compactionStartObserved?: boolean;
@@ -1220,6 +1224,16 @@ export function isRowMarkdownSettled(
   if (state.openRowIds.has(rowId)) return false;
   const rev = state.rowRevisions.get(rowId);
   return rev !== undefined && state.settledRowRevisions.get(rowId) === rev;
+}
+
+function turnErrorMessage(reason: string): string {
+  if (/\bproxy_first_request_too_large\b/.test(reason)) {
+    return "The first request is too large for the proxy. The provider did not receive it.";
+  }
+  if (/\bproxy_protocol_invalid\b/.test(reason)) {
+    return "The proxy rejected the request before it reached the provider (proxy_protocol_invalid).";
+  }
+  return withoutKeys(reason);
 }
 
 export class NexusSessionStreamStore {
@@ -2438,7 +2452,7 @@ export class NexusSessionStreamStore {
   noteTurnFailure(session: string, reason: string, at = Date.now()): void {
     const current = this.currentState(session);
     if (current.turnActive || current.turnFailure) return;
-    this.commit(session, { ...current, turnFailure: { reason: withoutKeys(reason), ts: at, goesOn: true } });
+    this.commit(session, { ...current, turnFailure: { reason: turnErrorMessage(reason), ts: at, goesOn: true } });
   }
 
   /** resolve original interrupted prompt IDs once their exact replacement is positively accepted. */
@@ -3940,7 +3954,9 @@ export class NexusSessionStreamStore {
     if (mutation.op === "delivery_status") {
       const told = mutation.delivery;
       if (!told || typeof told !== "object") return;
-      const delivery = typeof told.reason === "string" ? { ...told, reason: withoutKeys(told.reason) } : told;
+      const delivery = told.kind === "proxy_error" && told.status === 413
+        ? { ...told, reason: "The provider rejected this request because it was too large (413). Compact the chat or send fewer pictures." }
+        : typeof told.reason === "string" ? { ...told, reason: turnErrorMessage(told.reason) } : told;
       const stage = deliveryStatusStage(delivery);
       const clientIds = deliveryStatusClientIds(delivery);
       const sid = current.runtimeSessionId ?? mutation.runtimeSessionId;
@@ -4152,6 +4168,7 @@ export class NexusSessionStreamStore {
           ? `${providerLabel} connection error (mid-stream)`
           : `${providerLabel} upstream error`;
         nextProviderTurnFailure = {
+          bridgePosition: mutation.bridgePosition,
           reason: delivery.reason?.trim() || fallbackReason,
           ...(delivery.provider ? { provider: delivery.provider } : {}),
           ...(delivery.errorKind ? { errorKind: delivery.errorKind } : {}),
@@ -4194,7 +4211,17 @@ export class NexusSessionStreamStore {
         const sameExchange = Boolean(
           failure.exchangeId && exchangeId && failure.exchangeId === exchangeId,
         );
-        if (failedIds.length > 0) {
+        // A later answer retires the chat warning without crediting the failed
+        // input. Within one exchange keep the per-input recovery rules below.
+        const laterAnswer = stage === "answered" && delivery.state !== "failed" &&
+          delivery.kind !== "proxy_error" && delivery.kind !== "turn_error" &&
+          !sameExchange && !failedIds.some(id => resolvedClientIds.includes(id)) &&
+          incomingEpoch !== null && incomingEpoch === failure.deliveryEpoch &&
+          incomingSeq !== null && failure.deliveredSeq !== undefined &&
+          incomingSeq > failure.deliveredSeq;
+        if (laterAnswer) {
+          nextProviderTurnFailure = null;
+        } else if (failedIds.length > 0) {
           if (seqAdvances) {
             if (resolvedClientIds.length > 0) {
               const remaining = failedIds.filter((id) => !resolvedClientIds.includes(id));
@@ -4396,7 +4423,7 @@ export class NexusSessionStreamStore {
           : current.providerTurnFailure ?? null;
       // Whoever owns the turn: that decides whether it runs, not whether it failed.
       const nextTurnFailure = mutation.turnFailed && mutation.turnActive === false
-        ? { reason: withoutKeys(mutation.turnError ?? ""), ts: Date.now(), goesOn: true as const }
+        ? { reason: turnErrorMessage(mutation.turnError ?? ""), ts: Date.now(), goesOn: true as const }
         // That a turn is over takes nothing back of why it failed.
         : (turnActive && !current.turnActive) || (mutation.turnActive !== undefined && mutation.turnEndObserved !== false && !turnOver)
           ? null : current.turnFailure ?? null;
@@ -4445,7 +4472,7 @@ export class NexusSessionStreamStore {
       const turnActive = failed ? false : (observed?.state === "nativeOpen" && Boolean(observed.owner)) || current.turnActive;
       const known = current.turnFailure;
       // Another turn has started, and its "open" comes yet: the same failure, no new one.
-      const over = failed && !mutation.turnGoesOn && known?.goesOn && known.reason === withoutKeys(mutation.turnError!);
+      const over = failed && !mutation.turnGoesOn && known?.goesOn && known.reason === turnErrorMessage(mutation.turnError!);
       const seenSourceEvents = commitSeen();
       if (!failed && !current.turnFailure && seenSourceEvents === current.seenSourceEvents) return;
       this.queueOrder(mutation.session).activityRevision += 1;
@@ -4455,7 +4482,7 @@ export class NexusSessionStreamStore {
         seenSourceEvents,
         turnActive,
         turnFailure: !failed ? null : {
-          reason: withoutKeys(mutation.turnError!), ts: over ? known!.ts : Date.now(),
+          reason: turnErrorMessage(mutation.turnError!), ts: over ? known!.ts : Date.now(),
           ...(mutation.turnGoesOn && { goesOn: true as const }),
         },
         activityRevision: current.activityRevision + 1,

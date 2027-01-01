@@ -72,7 +72,6 @@ describe("design token registry", () => {
     expect(DESIGN_TOKEN_AUDIT_ROOTS).toEqual([
       "src",
       "plugins/lens.activity/ui",
-      "plugins/lens.ext.build-queue/ui",
       "plugins/lens.nexus/ui",
       "plugins/lens.slides/ui",
       "plugins/lens.video/ui",

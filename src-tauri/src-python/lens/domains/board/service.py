@@ -97,6 +97,8 @@ def _board_only_to_lens_dict(item: dict[str, Any]) -> dict[str, Any]:
         "boardLinks": item["boardLinks"],
         "linkedDocs": item["linkedDocs"],
         "activeReview": item["activeReview"],
+        "plannedReviewerId": item.get("plannedReviewerId"),
+        "plannedReviewerSource": item.get("plannedReviewerSource"),
         "currentStep": item["currentStep"],
         "sortOrder": item["sortOrder"],
         "steps": item["steps"],
@@ -178,6 +180,8 @@ def _project_lens_items(items_models: list[Any]) -> list[dict[str, Any]]:
                     d["updatedAt"] = b_upd_ms
                 if bitem.get("activeReview") is not None:
                     d["activeReview"] = bitem["activeReview"]
+                d["plannedReviewerId"] = bitem.get("plannedReviewerId")
+                d["plannedReviewerSource"] = bitem.get("plannedReviewerSource")
                 d["boardSeq"] = _max_board_seq(d.get("boardSeq"), bitem.get("lastSeq"))
             else:
                 link_proj = fallback_links.get(iid) or board_store._empty_link_projection()
@@ -283,6 +287,8 @@ def _project_lens_items_subset(conn: Any, items_models: list[Any], item_ids: set
                 d["updatedAt"] = b_upd_ms
             if bitem.get("activeReview") is not None:
                 d["activeReview"] = bitem["activeReview"]
+            d["plannedReviewerId"] = bitem.get("plannedReviewerId")
+            d["plannedReviewerSource"] = bitem.get("plannedReviewerSource")
             d["boardSeq"] = _max_board_seq(d.get("boardSeq"), bitem.get("lastSeq"))
         else:
             try:
@@ -410,12 +416,20 @@ def _hydrate_single_lens_item_sync(item_id: str, ref: str | None = None) -> dict
             summaries = batch_update_summaries(conn, [served.id])
             assigned_map = batch_latest_assigned_at(conn, [served.id])
             active_reviews = board_store.batch_project_active_reviews_conn(conn, [served.id])
+            planned_rev_id, planned_rev_src = board_store.project_planned_reviewer_conn(
+                conn,
+                served.id,
+                project_id=str(served.egregoreProjectId or "").strip() or None,
+                owner_id=str(served.assignee.id or "").strip() or None,
+            )
             latest, count = summaries.get(served.id, (None, 0))
             hydrated = served.model_copy(
                 update={
                     "latestUpdate": latest,
                     "updateCount": count,
                     "activeReview": active_reviews.get(served.id),
+                    "plannedReviewerId": planned_rev_id,
+                    "plannedReviewerSource": planned_rev_src,
                     "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
                     "boardSeq": _max_board_seq(row[2] if has_last_seq else None),
                 }
@@ -494,7 +508,8 @@ def _hydrate_lens_items_batch_sync(
             summaries = batch_update_summaries(conn, ordered_ids)
             assigned_map = batch_latest_assigned_at(conn, ordered_ids)
             active_reviews = board_store.batch_project_active_reviews_conn(conn, ordered_ids)
-            models: list[Any] = []
+            served_rows_batch: list[tuple[Any, Any, Any]] = []
+            planned_meta_batch: dict[str, tuple[str | None, str | None]] = {}
             for row in arows:
                 served = served_item(columns, _action_item_from_row((row[1], row[2])))
                 idx = 3
@@ -503,13 +518,24 @@ def _hydrate_lens_items_batch_sync(
                     idx += 1
                 archived_col = row[idx] if has_archived else None
                 archived_at = served.archivedAt if served.archivedAt is not None else archived_col
+                served_rows_batch.append((served, last_seq_val, archived_at))
+                planned_meta_batch[served.id] = (
+                    str(served.egregoreProjectId or "").strip() or None,
+                    str(served.assignee.id or "").strip() or None,
+                )
+            planned_batch = board_store.batch_project_planned_reviewers_conn(conn, planned_meta_batch)
+            models: list[Any] = []
+            for served, last_seq_val, archived_at in served_rows_batch:
                 latest, count = summaries.get(served.id, (None, 0))
+                planned_pair = planned_batch.get(served.id)
                 models.append(
                     served.model_copy(
                         update={
                             "latestUpdate": latest,
                             "updateCount": count,
                             "activeReview": active_reviews.get(served.id),
+                            "plannedReviewerId": planned_pair[0] if planned_pair else None,
+                            "plannedReviewerSource": planned_pair[1] if planned_pair else None,
                             "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
                             "boardSeq": _max_board_seq(last_seq_val),
                             **({"archivedAt": archived_at} if archived_at is not None else {}),
@@ -730,6 +756,10 @@ def _read_board_list_watermark(conn: Any) -> tuple[int, tuple[Any, ...]]:
             conn,
             "SELECT COUNT(*), COALESCE(MAX(updated_at_ms), 0) FROM jira_connections",
         ),
+        _safe_watermark_tuple(
+            conn,
+            "SELECT COUNT(*), COALESCE(MAX(updated_at), 0), COALESCE(MAX(revision), 0) FROM project_role_policies",
+        ),
     )
     return head_seq, watermark
 
@@ -817,6 +847,7 @@ def _list_lens_items_direct_conn(conn: Any) -> tuple[list[dict[str, Any]], dict[
         d["latestUpdate"] = latest
         d["updateCount"] = count
         d["activeReview"] = active_reviews.get(iid)
+        d["reviewerId"] = None  # Write-only choice, never a standing or active projection.
         d["assignedAt"] = resolve_assigned_at(d, assigned_map.get(iid))
         d["canonicalItemRef"] = None
         d["boardSeq"] = _max_board_seq(a_last_seq)
@@ -900,6 +931,21 @@ def _list_lens_items_direct_conn(conn: Any) -> tuple[list[dict[str, Any]], dict[
             d.setdefault("sortOrder", None)
             d.setdefault("steps", [])
             d["boardSeq"] = _max_board_seq(d.get("boardSeq"))
+
+    planned_meta_all = {
+        str(d.get("id") or ""): (
+            str(d.get("egregoreProjectId") or "").strip() or None,
+            str((d.get("assignee") or {}).get("id") or "").strip() or None if isinstance(d.get("assignee"), dict) else None,
+        )
+        for d in items
+        if d.get("id")
+    }
+    planned_all = board_store.batch_project_planned_reviewers_conn(conn, planned_meta_all)
+    for d in items:
+        iid = str(d.get("id") or "")
+        planned_pair = planned_all.get(iid)
+        d["plannedReviewerId"] = planned_pair[0] if planned_pair else None
+        d["plannedReviewerSource"] = planned_pair[1] if planned_pair else None
 
     if board_only_ids:
         aliases = board_store._batch_primary_aliases_conn(conn, board_only_ids)
@@ -1091,6 +1137,7 @@ def _list_lens_items_cached_sync(
                 and watermark[10] == cached.watermark[10]
                 and watermark[11] == cached.watermark[11]
                 and watermark[12] == cached.watermark[12]
+                and watermark[13] == cached.watermark[13]
             ):
                 try:
                     from lens.bus import queue as bus_queue
@@ -1221,6 +1268,8 @@ def _list_lens_items_cached_sync(
                                 active_models: list[Any] = []
                                 active_id_set: set[str] = set()
                                 archived_set: set[str] = set()
+                                delta_served: list[Any] = []
+                                delta_planned_meta: dict[str, tuple[str | None, str | None]] = {}
                                 for row_id, item_json, ref_num, arch_at, row_upd, row_crt in arows:
                                     rid = str(row_id)
                                     if arch_at is not None:
@@ -1234,19 +1283,30 @@ def _list_lens_items_cached_sync(
                                         next_by_id.pop(rid, None)
                                         next_sort.pop(rid, None)
                                         continue
+                                    delta_served.append(served)
+                                    delta_planned_meta[served.id] = (
+                                        str(served.egregoreProjectId or "").strip() or None,
+                                        str(served.assignee.id or "").strip() or None,
+                                    )
+                                    active_id_set.add(served.id)
+                                    next_sort[served.id] = (0, float(row_upd or 0.0), float(row_crt or 0.0))
+
+                                delta_planned = board_store.batch_project_planned_reviewers_conn(conn, delta_planned_meta)
+                                for served in delta_served:
                                     latest, count = summaries.get(served.id, (None, 0))
+                                    planned_pair = delta_planned.get(served.id)
                                     active_models.append(
                                         served.model_copy(
                                             update={
                                                 "latestUpdate": latest,
                                                 "updateCount": count,
                                                 "activeReview": active_reviews.get(served.id),
+                                                "plannedReviewerId": planned_pair[0] if planned_pair else None,
+                                                "plannedReviewerSource": planned_pair[1] if planned_pair else None,
                                                 "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
                                             }
                                         )
                                     )
-                                    active_id_set.add(served.id)
-                                    next_sort[served.id] = (0, float(row_upd or 0.0), float(row_crt or 0.0))
 
                                 if active_models:
                                     active_models = attach_item_association_summaries(conn, columns, active_models)
@@ -1365,6 +1425,9 @@ class BoardService(CommandService):
                 raw_item.setdefault("egregoreProjectId", requested_project)
             if requested_parent is not None:
                 raw_item.setdefault("parent_id", requested_parent)
+            top_reviewer = d.get("reviewerId") if "reviewerId" in d else d.get("reviewer_id")
+            if top_reviewer is not None and "reviewerId" not in raw_item:
+                raw_item["reviewerId"] = top_reviewer
             raw_dedupe = d.get("dedupeResolution") or d.get("dedupe_resolution")
             dedupe_resolution = (
                 ActionItemDedupeResolution.model_validate(raw_dedupe)
@@ -1521,7 +1584,7 @@ class BoardService(CommandService):
                     )
                 }
             target_id = str(d.get("id") or d.get("itemId") or raw_patch.get("id") or "").strip()
-            clean_patch = {k: v for k, v in raw_patch.items() if k not in ("id", "boardLinks", "linkedDocs", "childIds", "activeReview", "latestUpdate", "updateCount", "assignedAt", "boardSeq")}
+            clean_patch = {k: v for k, v in raw_patch.items() if k not in ("id", "boardLinks", "linkedDocs", "childIds", "activeReview", "plannedReviewerId", "plannedReviewerSource", "latestUpdate", "updateCount", "assignedAt", "boardSeq")}
             # A lean ticket never had its text: what it says about it is not an edit.
             if clean_patch.pop("lean", None):
                 clean_patch.pop("description", None)

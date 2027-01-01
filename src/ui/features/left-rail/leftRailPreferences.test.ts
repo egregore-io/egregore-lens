@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { countPress, getLeftRail, PAGE, resetLeftRailForTests, restPair, setDrawerOpen, setPages, setSection, takeOver, toggleFolded } from "./leftRailPreferences";
+import { countPress, getLeftRail, PAGE, resetLeftRailForTests, restPair, setDrawerOpen, setPageInRail, setPages, setSection, setSignsOnly, takeOver, toggleFolded } from "./leftRailPreferences";
 import { usesOf } from "./railPages";
 
 const again = () => { resetLeftRailForTests(); return getLeftRail(); };
@@ -12,16 +12,26 @@ describe("what is kept", () => {
   });
   it("comes back after a new start, as it was left", () => {
     setDrawerOpen(true);
+    setSignsOnly(true);
     setPages([PAGE.files, PAGE.board]);
     setSection("channels", false);
     toggleFolded("rest");
     countPress(PAGE.board);
     restPair("a", "b");
     const kept = again();
-    expect(kept).toMatchObject({ drawerOpen: true, pages: [PAGE.files, PAGE.board], sections: { channels: false }, folded: ["rest"] });
+    expect(kept).toMatchObject({ drawerOpen: true, signsOnly: true, pages: [PAGE.files, PAGE.board], sections: { channels: false }, folded: ["rest"] });
     expect(usesOf(kept.opened, PAGE.board, Date.now())).toBe(1);
     expect(Object.keys(kept.rests)).toEqual(["a|b"]);
   });
+  it("takes the window of a plugin in from its own page and lets it go again", () => {
+    const before = getLeftRail().pages;
+    setPageInRail("extension:lens.activity:changes", true);
+    resetLeftRailForTests();
+    expect(getLeftRail().pages).toEqual([...before, "extension:lens.activity:changes"]);
+    setPageInRail("extension:lens.activity:changes", false);
+    expect(getLeftRail().pages).toEqual(before);
+  });
+
   it("starts anew from a broken or newer record", () => {
     localStorage.setItem("lens.left-rail.v1", JSON.stringify({ version: 2, pages: ["x"] }));
     expect(again().pages).toContain(PAGE.board);

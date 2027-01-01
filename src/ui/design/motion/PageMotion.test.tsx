@@ -40,10 +40,10 @@ it("a page deeper pushes the old one to the left, and the way back to the right"
   expect(move("Changes")!.from.translate).toBe("-500px 0px");
 });
 
-it("another view of the same page stands there at once", () => {
+it("another view of the same page comes where the old one was, which is gone at once", () => {
   const { rerender } = render(<Pages page="Cards" />);
   rerender(<Pages page="List" />);
-  expect(moves).toEqual([]);
+  expect(moves.map(({ name, from }) => [name, from])).toEqual([["List", { opacity: 0 }]]);
   expect(screen.queryByText("Cards")).toBeNull();
 });
 

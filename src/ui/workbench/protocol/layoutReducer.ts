@@ -2612,6 +2612,8 @@ export function moveSurface(
     surface.regionClaim !== "exclusive";
   if (surface.closePolicy === "locked" && !unlockingBoundChatOutOfMain) return state;
   if (surface.regionClaim === "exclusive") return state;
+  // Settings stands in the centre only.
+  if (surface.kind === "settings" && targetRegion !== "main") return state;
   if (regionHasExclusiveOccupant(state, targetRegion, surfaceId)) return state;
   assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
 

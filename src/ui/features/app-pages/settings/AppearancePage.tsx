@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RowButton, SettingsLookContext } from "@/ui/design/patterns/settingRows";
+import { Eye } from "lucide-react";
+import { PhoneSign } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { usePhonePageName } from "@/ui/workbench/frame/PhonePage";
 import { Picture } from "@/ui/theme-views/Picture";
 import { LookFigure } from "./appearance/LookFigure";
 import { LookLayers } from "./appearance/LookLayers";
@@ -27,7 +32,7 @@ export function AppearancePage({ sectionId, focusSeq, onSectionChange }: NativeS
   useEffect(() => { void reload(); }, [reload]);
   const [panel, setPanel] = useState<PanelName | null>(null);
   const { state: preview, change, leaving, leave } = usePreview();
-  const opener = useRef<HTMLElement | null>(null), page = useRef<HTMLDivElement>(null), dock = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null), page = useRef<HTMLDivElement>(null), dock = useRef<HTMLDivElement>(null), button = useRef<HTMLButtonElement | null>(null);
   // A search, a link or the last visit names a section.
   useEffect(() => setPanel(PANEL_OF[sectionId ?? ""] ?? null), [sectionId, focusSeq]);
 
@@ -45,20 +50,25 @@ export function AppearancePage({ sectionId, focusSeq, onSectionChange }: NativeS
   };
 
   const Panel = panel ? PANELS[panel] : null;
+  const phone = usePhoneLayout();
+  usePhonePageName(phone ? "Appearance" : null);
+  const seePreview = () => (preview === "closed" ? change("open") : leave());
   return (
     <SettingsLookContext.Provider value={ROWS}>
       <div className="lens-look" data-look={look.chosen?.id} data-side={look.side}>
         <div className="lens-look-around" data-preview={preview}>
           <div className="lens-look-main">
-            <div className="lens-look-page" ref={page}>
+            <div className="lens-look-page" ref={page} data-phone-scroll={phone ? "" : undefined}>
               <div className="lens-look-room">
                 <div className="lens-look-ground" aria-hidden="true"><Picture kind="backdrop" name="start"><LookFigure inks={look.inks} className="lens-look-figure" /></Picture></div>
-                <header>
+                {phone ? <PhoneTitle title={look.name} line={look.told}
+                  signs={<PhoneSign bare label="Preview" lit={preview !== "closed"} data-settings-row="live-preview" data-testid="appearance-preview-open" onClick={(event) => { button.current = event.currentTarget; seePreview(); }}><Eye aria-hidden="true" /></PhoneSign>} />
+                : <header>
                   <small>Appearance</small>
                   <h1 data-testid="appearance-name">{look.name}</h1>
                   <p>{look.told}</p>
-                  <RowButton ref={button} kind="key" data-settings-row="live-preview" data-testid="appearance-preview-open" aria-expanded={preview !== "closed"} onClick={() => (preview === "closed" ? change("open") : leave())}>Preview</RowButton>
-                </header>
+                  <RowButton ref={button} kind="key" data-settings-row="live-preview" data-testid="appearance-preview-open" aria-expanded={preview !== "closed"} onClick={seePreview}>Preview</RowButton>
+                </header>}
                 <div className="lens-look-dock" ref={dock}><LookLayers look={look} open={panel} onOpen={openPanel} /></div>
               </div>
             </div>

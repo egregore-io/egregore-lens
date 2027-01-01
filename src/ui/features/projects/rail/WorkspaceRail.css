@@ -173,7 +173,6 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-    scrollbar-width: thin;
     padding: 0 15px;
     overscroll-behavior: contain;
   }
@@ -187,14 +186,14 @@
   }
   .lens-ws-body:has(
     > .lens-rail-domain-panel,
-    > .lens-ws-companion[data-kind="files"]
+    > .lens-ws-left-slot > .lens-ws-companion[data-kind="files"]
   ) {
     display: flex;
     flex-direction: column;
     padding-inline: 6px;
   }
   .lens-ws-companion[data-kind="files"] {
-    height: 100%;
+    flex: 1 1 0%;
     min-height: 0;
   }
   .lens-ws-companion[data-kind="contents"] button {
@@ -747,4 +746,16 @@
 .lens-ws-tab small {
   color: var(--lens-text-muted);
   font-size: var(--lens-text-micro);
+}
+
+/* The Workspace in the left drawer of the phone: all places first, then what is one's own. */
+html[data-lens-phone] .lens-rail-shell[data-phone-more-drawer] {
+  & .lens-files-drawer-head > button:first-child { margin-inline-start: -12px; }
+  & .lens-ws-body { padding-inline: var(--phone-side); }
+  & .lens-ws-footer { display: none; }
+  & .lens-rl-foot { padding: 0; border: 0; }
+}
+.lens-phone-row.phone-workspace-row {
+  min-height: var(--phone-sheet-row);
+  &[aria-current="page"] { margin-inline: -10px; padding-inline: 10px; border-radius: 16px; background: var(--phone-chosen); }
 }

@@ -2,7 +2,7 @@
 // status pill, tabs, search field, key/value row and state panel for every
 // Nexus screen. Built on the Lens design primitives; Nexus only adds layout.
 import { PageComing } from "@/ui/design/patterns/layout";
-import { forwardRef, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
+import { forwardRef, useContext, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -15,7 +15,13 @@ import { Button, Input } from "@/ui/design/primitives/controls";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneArt } from "@/ui/design/DecoDrawing";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { PhoneMainSeat, UnderPhoneHead, usePhonePageName } from "@/ui/workbench/frame/PhonePage";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
 import "./nexusKit.css";
+
+const PHONE_EDGE = { phoneEdge: true } as const;
 
 /** The page frame every Nexus directory, detail and dashboard view uses.
  * `solo` is the narrow centred column of action sheets and single cards. */
@@ -27,14 +33,26 @@ export function DetailPage({
 }: HTMLAttributes<HTMLDivElement> & {
   width?: "wide" | "narrow" | "solo";
 }) {
-  return (
+  // On the phone it scrolls by itself, so that it runs under the head. Inside such a page it is a part of it.
+  const inside = useContext(UnderPhoneHead);
+  const pages = usePhoneLayout() && !inside;
+  const [seat, setSeat] = useState<HTMLElement | null>(null);
+  useSurfaceHeader(pages ? PHONE_EDGE : null);
+  const page = (
     <div
       {...rest}
       className={cn("nx-dash nx-home nx-page", className)}
       data-width={width}
+      data-phone-scroll={pages ? "" : undefined}
     >
       {children}
     </div>
+  );
+  if (!pages) return page;
+  return (
+    <UnderPhoneHead.Provider value><PhoneMainSeat.Provider value={seat}>
+      <div className="lens-phone-view">{page}<span ref={setSeat} /></div>
+    </PhoneMainSeat.Provider></UnderPhoneHead.Provider>
   );
 }
 
@@ -55,6 +73,13 @@ export function PageHeader({
   /** A control shown above the title (for example a back button). */
   before?: ReactNode;
 }) {
+  const phone = usePhoneLayout() && typeof title === "string";
+  usePhonePageName(phone ? (title as string) : null);
+  // The way back is the sign at the top left.
+  if (phone) return <>
+    <PhoneTitle title={title as string} over={eyebrow} line={subtitle} art={<PhoneArt name="nerve" />} />
+    {actions && <div className="nx-page-actions">{actions}</div>}
+  </>;
   return (
     <header className="nx-page-head">
       {before ? <div className="nx-page-before">{before}</div> : null}

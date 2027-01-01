@@ -341,7 +341,8 @@ function createWorkbenchWindows(deps) {
   function attachMain(win) {
     const entry = newEntry(MAIN_WINDOW_ID, "main");
     track(entry, win);
-    win.on?.("close", () => {
+    win.on?.("close", (event) => {
+      if (deps.deferQuit?.(event)) return;
       // Closing the main window ends the app: pop-outs close as they are and come back
       // on the next start (their tabs are not returned to a window that is going away).
       quitting = true;

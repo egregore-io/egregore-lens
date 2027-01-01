@@ -41,7 +41,7 @@ import {
   type SaveFileEdit,
 } from "./useFileEditing";
 import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
-import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { readFilesSurfaceState, visitedAs, visitedWith } from "@/ui/features/files/filesSurfaceState";
 import {
   clearRelocatedSnapshots,
   clearSurfacePreserving,
@@ -387,6 +387,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       binding.instanceState.patch({
         activePath: node.path,
         newTabOpen: false,
+        ...visitedWith(readFilesSurfaceState(binding.instanceState), node.path),
       });
       setFileLoading(true);
       setFileError(null);
@@ -426,7 +427,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       const visit = fileVisitRef.current;
       pathOpenedAtRef.current.set(path, visit);
       hydrationRequestedRef.current = path;
-      binding.instanceState.patch({ activePath: path, newTabOpen: false });
+      binding.instanceState.patch({
+        activePath: path,
+        newTabOpen: false,
+        ...visitedWith(readFilesSurfaceState(binding.instanceState), path),
+      });
       setFileError(null);
       const cached = fileByPath.get(path);
       if (cached) {
@@ -967,7 +972,10 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           ? fileByPath.get(replacementPath) ?? null
           : null;
         nextFileVisit();
-        binding.instanceState.patch({ activePath: replacementPath });
+        binding.instanceState.patch({
+          activePath: replacementPath,
+          ...(replacementPath ? visitedWith(readFilesSurfaceState(binding.instanceState), replacementPath) : {}),
+        });
         setActiveFile(replacement);
         setFileError(null);
         setFileLoading(false);
@@ -1007,6 +1015,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       const shown = activePathRef.current === path;
       binding.instanceState.patch({
         openPaths: [...new Set(stored.openPaths.map((open) => (open === path ? renamedTo : open)))],
+        ...visitedAs(stored, (shownThen) => (shownThen === path ? renamedTo : shownThen)),
       });
       setPreviewCache((current) => {
         const next = { ...current };

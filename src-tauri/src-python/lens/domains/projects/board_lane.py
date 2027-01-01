@@ -318,7 +318,10 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
     board on a single-ticket mutation.
     """
     from lens.bus import queue as bus_queue
-    from lens.domains.board.store import batch_project_active_reviews_conn
+    from lens.domains.board.store import (
+        batch_project_active_reviews_conn,
+        batch_project_planned_reviewers_conn,
+    )
     from lens.domains.projects.action_column_rules import ColumnsCache, read_scope_columns
     from lens.domains.projects.action_columns import _result as column_scope_result
     from lens.domains.projects.action_decisions import _decision_from_row, _read_row as read_decision_row
@@ -469,19 +472,31 @@ def hydrated_changes_since(after_seq: int) -> dict[str, Any]:
             summaries = batch_update_summaries(conn, ordered_ids)
             assigned_map = batch_latest_assigned_at(conn, ordered_ids)
             active_reviews = batch_project_active_reviews_conn(conn, ordered_ids)
-            item_models: list[Any] = []
+            served_rows: list[tuple[Any, Any]] = []
+            planned_meta: dict[str, tuple[str | None, str | None]] = {}
             for row in item_rows:
                 served = served_item(columns, _action_item_from_row((row[0], row[1])))
+                served_rows.append((served, row[2] if has_last_seq else None))
+                planned_meta[served.id] = (
+                    str(served.egregoreProjectId or "").strip() or None,
+                    str(served.assignee.id or "").strip() or None,
+                )
+            planned_reviewers = batch_project_planned_reviewers_conn(conn, planned_meta)
+            item_models: list[Any] = []
+            for served, last_seq_val in served_rows:
                 latest, count = summaries.get(served.id, (None, 0))
                 active_review = active_reviews.get(served.id)
+                planned_pair = planned_reviewers.get(served.id)
                 item_models.append(
                     served.model_copy(
                         update={
                             "latestUpdate": latest,
                             "updateCount": count,
                             "activeReview": active_review,
+                            "plannedReviewerId": planned_pair[0] if planned_pair else None,
+                            "plannedReviewerSource": planned_pair[1] if planned_pair else None,
                             "assignedAt": resolve_assigned_at(served, assigned_map.get(served.id)),
-                            "boardSeq": _max_board_seq(row[2] if has_last_seq else None),
+                            "boardSeq": _max_board_seq(last_seq_val),
                         }
                     )
                 )

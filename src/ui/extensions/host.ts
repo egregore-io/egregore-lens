@@ -21,6 +21,7 @@ export {
   listActionItems,
   listProjectDocs,
   listProjects,
+  currentProjects,
   // Instance-bound projects reader (C37 Projects view); listProjects stays as is.
   useProjectsListReader,
   // Instance-bound open-decisions reader (C35 Needs you panel).
@@ -331,6 +332,7 @@ export {
   selectionPlacement,
   sourceLines,
   threadInBlock,
+  captureIntoEmpty,
   useCommentVoice,
   CommentMic,
   useRuntimeCommentsPort,
@@ -918,6 +920,7 @@ export {
   seedProjectsListCache,
   seedProjectStatusDigestCache,
 } from "@/stores/projects/projectReadCache";
+export { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
 export {
   PhoneNotificationOptIn,
   usePhoneNeedsYouPush,

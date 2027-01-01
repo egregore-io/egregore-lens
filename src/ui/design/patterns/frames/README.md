@@ -13,6 +13,8 @@ when one does. What a window may choose:
 - `footer`: the keys. One may be `primary`, which is bright. What takes something away is
   `destructive`, which is red. `data-side="start"` puts a key on the other side.
 - `placement`: `center`, `top` where the content changes its height, `side` for a panel at the edge
+- `kind="shows"` for a window that shows something to read or look at and asks nothing. A theme can
+  give those another ground, `--lens-dialog-shows-ground`; without it the window asks
 - `size="large"` for something to read, or `--dialog-width` in the CSS of `panelClassName`
 - `layout="own"` when the content brings its head, its margins and its scrolling
 

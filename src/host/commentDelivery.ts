@@ -1,4 +1,4 @@
-import { sameNexus } from "../lib/nexusIdentity";
+import { localAgentAlias, sameNexus } from "../lib/nexusIdentity";
 // The sending of comments, in Lens's main process. Who gets a comment is stored with it before anything leaves Lens, so
 // a send goes on when the window that asked for it is gone, and is finished by the next start of Lens. One comment goes
 // to one agent under one number for good: Nexus is asked by it whenever it is not certain that it has the message.
@@ -17,7 +17,7 @@ const ASK_WAITS_MS = [200, 1000, 3000, 0];
 const UNKNOWN = "Nexus has not said yet whether it has this. Lens asks it and notes the answer here.";
 type Addressed = CommentEntryAddressResult["recipients"][number];
 type Result = CommentSendResult["recipients"][number];
-type Job = { snapshotId: string; number: string; message: string; tried: number; agentId: string; node: string | null; label: string;
+type Job = { expectedBoot?: string; snapshotId: string; number: string; message: string; tried: number; agentId: string; node: string | null; label: string;
   /** Not the first try of this moment: Nexus may have it already. */
   asked: boolean; since: number; voice?: CommentSendInput["voice_context"] };
 
@@ -25,6 +25,7 @@ export type DeliveryParts = {
   messages: Messages;
   /** The Gateway that this Nexus has, as recipients name it. */
   source(): string | null;
+  boot?(): string | undefined;
   localGateway?(): string | null;
   person(): Promise<{ id: string; name: string | null }>;
   address(entryId: string, recipients: CommentAddressRecipient[]): Promise<CommentEntryAddressResult>;
@@ -92,7 +93,7 @@ export function commentDelivery(parts: DeliveryParts) {
         if (found) return found;
       }
       for (const wait of ASK_WAITS_MS) {
-        const taken = await messages.send({ agentId, text, number, tried, from: name, metadata: more });
+        const taken = await messages.send({ agentId, text, number, tried, from: name, metadata: more, expectedBoot: job.expectedBoot });
         if (taken.state === "sent" || taken.state === "not_reached") return taken;
         // Refused or no word: what Nexus holds is what counts.
         const found = await has();
@@ -146,20 +147,42 @@ export function commentDelivery(parts: DeliveryParts) {
     return going;
   }
 
+  let checking: { visit: unknown; roster: ReturnType<NonNullable<Messages["roster"]>> } | undefined;
+  async function belongs(source: string, agent: NonNullable<ReturnType<typeof agentOf>>) {
+    const current = parts.source();
+    if (sameNexus(source, current, parts.localGateway?.())) return true;
+    if (current !== "bridge://local" || parts.localGateway?.() || agent.node !== null || !messages.roster) return false;
+    const visit = parts.live();
+    const boot = parts.boot?.();
+    if (!visit || !boot) return null;
+    if (!checking || checking.visit !== visit) {
+      const roster = messages.roster(boot).finally(() => {
+        if (checking?.roster === roster) checking = undefined;
+      });
+      checking = { visit, roster };
+    }
+    const rows = await checking.roster.catch(() => null);
+    if (!rows || parts.live() !== visit || parts.source() !== current) return null;
+    return localAgentAlias(source, current, agent, rows);
+  }
+
   async function one(row: Addressed, voice: Job["voice"]): Promise<Result> {
     const { recipient, label, delivery_state, message, dispatch_key: number, tried, first_tried: first, snapshot_id } = row;
     const base = { recipient, label };
     if (delivery_state === "accepted_by_bus" || delivery_state === "delivered") return { ...base, state: "sent" };
     const agent = agentOf(recipient);
+    const expectedBoot = parts.boot?.();
+    const match = agent && number && tried !== undefined ? await belongs(recipient.source, agent) : false;
+    if (match === null) return { ...base, state: "unknown", detail: UNKNOWN };
     const refused = !agent || !number || tried === undefined ? "Lens cannot send comments there."
-      : !sameNexus(recipient.source, parts.source(), parts.localGateway?.()) ? "This agent belongs to another Nexus." : null;
+      : !match ? "This agent belongs to another Nexus." : null;
     if (refused) {
       if (number) await parts.record(snapshot_id, { state: "failed", detail: refused, dispatch_key: number }).catch(() => {});
       return { ...base, state: "refused", detail: refused };
     }
     const asked = tried !== first || handed.has(number!) || Date.now() - tried! > 60_000;
     handed.add(number!);
-    return { ...await run({ snapshotId: snapshot_id, number: number!, message, tried: tried!, ...agent!, label, asked, since: (first ?? tried!) - 60_000, voice }), ...base };
+    return { ...await run({ expectedBoot, snapshotId: snapshot_id, number: number!, message, tried: tried!, ...agent!, label, asked, since: (first ?? tried!) - 60_000, voice }), ...base };
   }
   /** Numbers that were handed over in this start of Lens. */
   const handed = new Set<string>();
@@ -255,9 +278,9 @@ export function commentDelivery(parts: DeliveryParts) {
         const member = members.get(claim.batch_id);
         const agent = batch && agentOf({ kind: String(batch.recipient_kind), target_id: String(batch.recipient_target_id) });
         const number = String(claim.dispatch_key);
-        if (!batch || !member || !agent || underWay.has(number) || !sameNexus(String(batch.recipient_source), parts.source(), parts.localGateway?.())) return;
+        if (!batch || !member || !agent || underWay.has(number) || !await belongs(String(batch.recipient_source), agent)) return;
         const snapshotId = String(claim.entry_recipient_id);
-        const job: Job = { snapshotId, number, message: String(batch.message_body), tried: Math.round(Number(claim.updated_at) * 1000), ...agent,
+        const job: Job = { expectedBoot: parts.boot?.(), snapshotId, number, message: String(batch.message_body), tried: Math.round(Number(claim.updated_at) * 1000), ...agent,
           label: String(batch.recipient_label), asked: true, since: Math.round(Number(batch.created_at) * 1000) - 60_000 };
         try {
           const why = await parts.still({ threadId: String(member.thread_id), entryId: String(member.entry_id), snapshotId });

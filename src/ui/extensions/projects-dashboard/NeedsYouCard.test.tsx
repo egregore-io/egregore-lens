@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { NeedsYouItem } from "@/runtime/types/projects";
+import { setRegisteredExtensionDisabled } from "@/stores/extensions/extensionHost";
 import type { DecisionNoteSender } from "./projectDecisions";
 import { asksBack, NeedsYouCard, waitsSince } from "./NeedsYouCard";
 import { buildRequestNeeds, useNeedReceipts, type ProjectsHomeNeed } from "./ProjectsHomeNeedsModel";
@@ -266,7 +267,7 @@ it("sends own words to the agent and takes the request off the list, a question 
   const { row, resolve } = request({ action: command as never });
   render(<Card row={row} />);
   await write("What does it change?");
-  expect(mocks.deliver).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: "What does it change?" }));
+  expect(mocks.deliver).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: 'In reply to "Run the update" (ask)\n\nWhat does it change?' }));
   expect(resolve).not.toHaveBeenCalled();
   await write("Not this week");
   expect(resolve).toHaveBeenCalledWith({ id: "ask", resolution_reason: "answered in own words", dismiss: true });
@@ -314,8 +315,35 @@ it("lets a question that is no decision of the board be answered in words, asked
   // "Done" would leave the one who asked without an answer.
   expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
   await write("The north one");
-  expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ direct: expect.objectContaining({ agentId: "a_sender" }) }), expect.objectContaining({ text: "The north one" }));
+  expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ direct: expect.objectContaining({ agentId: "a_sender" }) }), expect.objectContaining({ text: 'In reply to "Which harbour first?" (ask)\n\nThe north one' }));
   expect(resolve).toHaveBeenCalledWith({ id: "ask", resolution_reason: "answered in own words" });
+  await pass();
+});
+
+it("keeps an uncertain answer without reporting a refusal and closes only on acceptance", async () => {
+  vi.useFakeTimers();
+  mocks.roster = [onThisComputer()];
+  const { row, resolve } = request({ type: "decision", agent_id: "sender", reason: "Which harbour first?" });
+  render(<Card row={row} />);
+  mocks.deliver.mockResolvedValueOnce({ status: "refused", reason: "Offline" });
+  await write("The north one");
+  expect(screen.getByRole("alert").textContent).toContain("Not sent");
+  mocks.deliver.mockResolvedValueOnce({ status: "unknown", reason: "No receipt" });
+  await write("The north one");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(field().value).toBe("The north one");
+  expect(resolve).not.toHaveBeenCalled();
+  let accept!: () => void;
+  mocks.deliver.mockImplementationOnce(() => new Promise(done => {
+    accept = () => done({ status: "accepted", messageId: "m_answer", providerId: "x" });
+  }));
+  await write("The north one");
+  expect(mocks.deliver.mock.calls[2]![1].key).toBe(mocks.deliver.mock.calls[1]![1].key);
+  expect(screen.getByText("Sending…")).toBeTruthy();
+  expect(resolve).not.toHaveBeenCalled();
+  await act(async () => accept());
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status").textContent).toContain("Sent to sender");
   await pass();
 });
 
@@ -329,7 +357,7 @@ it("lets a question on this computer be answered over bridge://local", async () 
   await write("The north one");
   expect(mocks.deliver).toHaveBeenCalledWith(
     expect.objectContaining({ direct: expect.objectContaining({ agentId: "a_sender", gatewayUrl: "bridge://local" }) }),
-    expect.objectContaining({ text: "The north one" }),
+    expect.objectContaining({ text: 'In reply to "Which harbour first?" (ask)\n\nThe north one' }),
   );
   expect(resolve).toHaveBeenCalledWith({ id: "ask", resolution_reason: "answered in own words" });
   await pass();
@@ -382,6 +410,17 @@ it("has nobody to ask when the system asks", () => {
   expect(card.getByText("System")).toBeTruthy();
   expect(card.queryByRole("textbox")).toBeNull();
   expect(card.queryByRole("button", { name: /Ask|Open chat/ })).toBeNull();
+});
+
+it("offers no change to open while Change Management is switched off", () => {
+  const { row } = request({ link: "lens://project/p/change/repo-1/branch/feat/review-routing" });
+  setRegisteredExtensionDisabled("lens.activity", true);
+  try {
+    render(<Card row={row} />);
+    expect(screen.queryByRole("button", { name: /^Open change/ })).toBeNull();
+  } finally {
+    setRegisteredExtensionDisabled("lens.activity", false);
+  }
 });
 
 it("shows the linked change in the about strip and opens it on press", () => {

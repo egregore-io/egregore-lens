@@ -351,7 +351,7 @@ function Activity({ ui, snapshot }: Props) {
                 }
                 trailing={
                   <StatusPill tone={parent.presence === "busy" ? "strong" : "default"}>
-                    {parent.presence === "busy" ? "Busy" : agentStatus(parent.presence).label}
+                    {parent.presence === "busy" ? "Working" : agentStatus(parent.presence).label}
                   </StatusPill>
                 }
               />

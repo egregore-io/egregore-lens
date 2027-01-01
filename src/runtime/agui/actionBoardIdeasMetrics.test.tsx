@@ -23,7 +23,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabReplacing: () => null,
   useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
-  useLayoutPortOptional: () => ({ closeRegion: vi.fn() }),
+  useLayoutPortOptional: () => ({ closeRegion: vi.fn() }), useLayoutOnPress: () => ({ closeRegion: vi.fn() }),
   useOpenExtensionSurface: () => vi.fn(),
   getMessages: async () => [],
 }));

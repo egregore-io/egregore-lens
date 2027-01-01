@@ -295,7 +295,7 @@ function computeStateEventKey(eventName, data) {
   return null;
 }
 
-function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, onDeliveryReady, warn = () => {} }) {
+function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, onDeliveryReady, onDaemonConnected, onLogSettingsChanged, warn = () => {} }) {
   let client = null;
   let lastStatus = { available: false, reason: "not_started" };
   let baseSubscribed = null;
@@ -310,7 +310,106 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
   const completedTurnKeys = new Set();
   const recentRecordedTurns = [];
   const latestStateEvents = new Map();
+  // Keep recording state independently of the busy general unread cache.
+  // Match BridgeLiveHub's incident ordering, including recovery before replay.
+  const recordingHeads = new Map();
+  let recordingDaemonBoot = null;
+  let recordingBoot = null;
+
+  function rememberRecording(head) {
+    if (head?.action !== "recording_fallback_notice") return;
+    const { action, sessionId, agentId, startedAt, reason, severity } = head;
+    if (typeof sessionId !== "string" || !sessionId.trim() ||
+        (agentId != null && (typeof agentId !== "string" || !agentId.trim())) ||
+        !Number.isSafeInteger(startedAt) || startedAt <= 0) return;
+    // A successful backup append cannot clear a native recording failure, or vice versa.
+    const failed = severity === "error";
+    if (!failed && severity !== "info") return;
+    const source = reason === (failed ? "proxy_backup_write_failed" : "proxy_backup_write_resumed")
+      ? "backup" : reason === (failed ? "native_recording_write_failed" : "native_recording_write_resumed")
+        ? "native" : null;
+    if (!source) return;
+    const writes = recordingHeads.get(sessionId) ?? new Map();
+    const old = writes.get(source);
+    if (old) {
+      if (startedAt < old.startedAt) return;
+      if (startedAt === old.startedAt && (old.severity === "info" || failed)) return;
+      if (!failed && old.severity === "error" && (old.startedAt !== startedAt ||
+          (old.agentId && agentId && old.agentId !== agentId))) return;
+    }
+    recordingHeads.delete(sessionId);
+    writes.set(source, { action, sessionId, agentId: agentId ?? null, startedAt, reason, severity });
+    recordingHeads.set(sessionId, writes);
+    if (recordingHeads.size > 1024) recordingHeads.delete(recordingHeads.keys().next().value);
+  }
+
+  function readRecordingSnapshot(frame) {
+    if (frame?.bootId && recordingBoot && frame.bootId !== recordingBoot) return;
+    const heads = (asObj(frame?.data) ?? frame)?.channelHeads;
+    if (Array.isArray(heads)) heads.forEach(rememberRecording);
+  }
+
   const subscribers = new Map();
+  const phones = new Set();
+  const { chatEvent, readQuery, chatCommand, localTarget, modelCatalog } = require("./mobileChat.cjs");
+
+  function subscribePhone(send) {
+    ensureStarted();
+    phones.add(send);
+    send({ type: "status", status: lastStatus });
+    const catchup = buildSubscriberCatchup();
+    if (catchup) {
+      send(chatEvent(catchup.subscribed));
+      for (const event of catchup.stateEvents) {
+        const frame = chatEvent(event);
+        if (frame) send(frame);
+      }
+    }
+    return () => phones.delete(send);
+  }
+
+  async function phoneRequest({ method, params }, peer) {
+    if (method === "live.command" && peer) {
+      const status = lastStatus;
+      const denied = { ok: false, kind: "not_sent", error: "Select a current local agent session." };
+      if (!status.available || !client || !peer.current()) return denied;
+      let command;
+      try { command = await chatCommand(params, peer.roster); } catch { return denied; }
+      if (!command || !peer.current() || status !== lastStatus) return denied;
+      try {
+        const result = await client.request("live.command", command);
+        if (result?.callId === command.callId) return { ok: true, result };
+      } catch (error) {
+        if (error?.kind === "not_sent") return denied;
+      }
+      return { ok: false, kind: "unknown", error: "Nexus could not confirm delivery." };
+    }
+    if (method === "core.query" && params?.method === "agent.acp.state" && peer) {
+      const { agentId, expectedSessionId } = params.params ?? {};
+      const status = lastStatus;
+      try {
+        if (status.available && await localTarget(agentId, expectedSessionId, peer.roster) &&
+            peer.current() && status === lastStatus) {
+          const raw = await client.request("core.query", {
+            method: "agent.acp.state", params: { agentId, expectedSessionId },
+          });
+          const result = modelCatalog(raw, agentId, expectedSessionId);
+          if (result && peer.current() && status === lastStatus) return { ok: true, result };
+        }
+      } catch {}
+      return { ok: false, kind: "unavailable", error: "Could not read models for this session." };
+    }
+    const query = method === "core.query" && readQuery(params?.method, params?.params);
+    if (!query) return { ok: false, kind: "forbidden", error: "Unavailable on this phone." };
+    const status = lastStatus;
+    if (status.available && client) {
+      try {
+        const result = await client.request("core.query", query);
+        if (status === lastStatus) return { ok: true, result };
+      } catch {}
+    }
+    return { ok: false, kind: "unavailable", error: "Could not read this chat from Nexus." };
+  }
   const statusListeners = new Set();
 
   function notifyStatus() {
@@ -605,6 +704,13 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
       walErrors: Array.isArray(event.walErrors) ? [...event.walErrors] : undefined,
     };
     latestCutoffSeq = baseSubscribed.cutoffSeq;
+    // IPC and the live stream have separate boot IDs. A reconnect may omit the snapshot.
+    const sameDaemon = recordingDaemonBoot === baseSubscribed.daemonBootId;
+    const liveBoot = asStr(rawSnapshot?.bootId) || (sameDaemon ? recordingBoot : null);
+    if (!sameDaemon || recordingBoot !== liveBoot) recordingHeads.clear();
+    recordingDaemonBoot = baseSubscribed.daemonBootId;
+    recordingBoot = liveBoot;
+    readRecordingSnapshot(rawSnapshot);
 
     // Seed ONLY from in-memory `snapshot.openTurns` (and `recordedTurns`).
     // Never promote legacy disk WAL (`event.replay`) into in-memory `openTurns`.
@@ -616,6 +722,9 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
     const eventName = typeof event.event === "string" ? event.event : "";
     const data = asObj(event.data);
     if (!eventName || !data) return;
+    // Never attach the current boot's recording heads to an older envelope.
+    if (eventName === "live.snapshot" && data.bootId && recordingBoot &&
+        data.bootId !== recordingBoot) return;
 
     const seq =
       typeof data.bridgeSeq === "number" && Number.isFinite(data.bridgeSeq)
@@ -653,7 +762,16 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
       return;
     }
 
+    if (eventName === "live.unread") {
+      const head = asObj(data.data) ?? data;
+      if (head.action === "recording_fallback_notice") {
+        if (!data.bootId || !recordingBoot || data.bootId === recordingBoot) rememberRecording(head);
+        return;
+      }
+    }
+
     if (eventName === "live.snapshot") {
+      readRecordingSnapshot(data);
       const snapData = asObj(data.data);
       baseSubscribed.snapshot = snapData
         ? { ...data, data: { ...snapData } }
@@ -729,6 +847,18 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
         ...truncFields,
       };
     }
+    // The original snapshot may predate a recovery. Replace only our
+    // channel heads, leaving ordinary threads and their read state intact.
+    if (recordingBoot) snapshot = { ...snapshot, bootId: recordingBoot };
+    if (recordingHeads.size) {
+      snapshot ??= {};
+      const inner = asObj(snapshot.data) ?? snapshot;
+      const heads = Array.isArray(inner.channelHeads) ? inner.channelHeads : [];
+      inner.channelHeads = [
+        ...heads.filter(head => head?.action !== "recording_fallback_notice"),
+        ...Array.from(recordingHeads.values()).flatMap(writes => Array.from(writes.values())),
+      ];
+    }
     return {
       subscribed: {
         type: "subscribed",
@@ -745,6 +875,10 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
   }
 
   function broadcast(payload) {
+    if (phones.size) {
+      const frame = chatEvent(payload);
+      if (frame) for (const send of phones) send(frame);
+    }
     for (const wc of subscribers.keys()) {
       if (wc.isDestroyed()) {
         subscribers.delete(wc);
@@ -778,8 +912,17 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
             notifyStatus();
           } else if (event.type === "subscribed") {
             seedFromSubscribed(event);
+            if (typeof onDaemonConnected === "function") {
+              try { onDaemonConnected(); } catch { warn("log_settings.sync_failed"); }
+            }
           } else if (event.type === "event") {
             recordLiveEvent(event);
+            if (
+              typeof onLogSettingsChanged === "function" &&
+              (event.event === "logs.settings.changed" || event.event === "logs_settings_changed")
+            ) {
+              try { onLogSettingsChanged(event.data); } catch { warn("log_settings.event_failed"); }
+            }
           } else if (event.type === "gap") {
             for (const wc of subscribers.keys()) subscribers.set(wc, Symbol());
             windows?.reset();
@@ -969,6 +1112,10 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
   function stop() {
     windows?.reset();
     subscribers.clear();
+    phones.clear();
+    recordingHeads.clear();
+    recordingDaemonBoot = null;
+    recordingBoot = null;
     resetCatchupState();
     client?.stop?.();
     client = null;
@@ -999,6 +1146,8 @@ function createBridgeLiveHost({ load, nexusHome, windows, previousDismissals, on
     stop,
     onStatusChange,
     commandStatus,
+    subscribePhone,
+    phoneRequest,
     getStatus: () => lastStatus,
   };
 }

@@ -44,7 +44,7 @@ function clientFor(ui: NexusUi) {
   if (!ui.ctx?.backend) {
     throw new Error("Account management backend is unavailable");
   }
-  return createNexusManagerClient(ui.ctx.backend);
+  return createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) });
 }
 
 export async function refreshAccountUsageCommand(

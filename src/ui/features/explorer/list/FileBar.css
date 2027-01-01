@@ -49,6 +49,9 @@
   & small { font-size: 0.78125rem; }
   &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
 }
+.files-bar .files-bar-walk:disabled { opacity: 0.32; }
+/* With little room the name comes first. */
+.files-bar:not([data-wide]) .files-bar-walk { min-width: 1.75rem; padding-inline: 0.375rem; }
 .files-bar-where { display: flex; flex: 1; align-self: stretch; align-items: center; min-width: 0; white-space: nowrap; }
 .files-bar[data-open] .files-bar-where { cursor: text; }
 .files-bar-where > i { flex: none; color: var(--lens-text-faint); font-style: normal; }
@@ -168,7 +171,6 @@ button.files-bar-key {
   max-height: min(27rem, var(--radix-popover-content-available-height));
   padding: 0.375rem;
   overflow: auto;
-  scrollbar-width: thin;
   border-radius: var(--lens-radius-xl);
   color: var(--lens-text-muted);
   font-size: 0.875rem;

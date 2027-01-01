@@ -1,0 +1,190 @@
+/* The floating parts of the phone: round signs, pills, the three signs at the bottom and the round key.
+   They stand on the ground of the pane, one fine line around them, the light of the theme on them. */
+html[data-lens-phone] {
+  --phone-ground: var(--lens-plate-center);
+  --phone-part: color-mix(in srgb, var(--lens-text-primary) 10%, var(--phone-ground));
+  --phone-part-light: linear-gradient(180deg, color-mix(in srgb, var(--lens-text-primary) 6%, transparent), transparent);
+  --phone-part-lift: 0 6px 18px -8px color-mix(in srgb, var(--lens-shade) 80%, transparent);
+  --phone-chosen: color-mix(in srgb, var(--lens-text-primary) 12%, var(--phone-ground));
+  --phone-key-face: var(--lens-text-primary);
+  --phone-key-ink: var(--lens-key-ink);
+}
+html[data-lens-phone][data-theme="light"] {
+  --phone-part: var(--lens-surface-raised);
+  --phone-part-lift: 0 6px 16px -10px color-mix(in srgb, var(--lens-shade) 40%, transparent);
+}
+html[data-lens-phone][data-surface="matte"] { --phone-part-light: none; }
+
+.lens-phone-part {
+  background: var(--phone-part-light), var(--phone-part);
+  box-shadow: inset 0 0 0 1px var(--lens-border-default), var(--phone-part-lift);
+  color: var(--lens-text-primary);
+}
+.lens-phone-sign, .lens-phone-pill {
+  flex: none;
+  box-sizing: border-box;
+  height: var(--phone-press);
+  padding: 0;
+  border: 0;
+  border-radius: calc(var(--phone-press) / 2);
+  color: var(--lens-text-primary);
+  font: inherit;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.lens-phone-sign:not(.lens-phone-part) { background: none; }
+.lens-phone-sign {
+  display: grid;
+  place-items: center;
+  width: var(--phone-press);
+  & > svg { width: var(--phone-sign); height: var(--phone-sign); }
+  &:active:not(:disabled) { color: var(--lens-text-muted); }
+  &:disabled { color: var(--lens-text-faint); }
+  &[data-lit] { color: var(--lens-warning-ink); }
+}
+.lens-phone-count {
+  color: var(--lens-warning-ink);
+  font-size: 1rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lens-phone-signs {
+  display: flex;
+  flex: none;
+  border-radius: calc(var(--phone-press) / 2);
+}
+.lens-phone-pill {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding-inline: 16px;
+  line-height: 1.15;
+  text-align: start;
+  & > .lens-phone-pill-mark { display: grid; flex: none; place-items: center; }
+  &:has(> .lens-phone-pill-mark) { padding-inline: 8px 14px; }
+  & > .lens-phone-pill-words { display: grid; min-width: 0; }
+  & :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & strong { font-size: 1rem; font-weight: 560; }
+  & small { color: var(--lens-text-muted); font-size: var(--phone-smallest); }
+  & > svg { flex: none; width: 12px; height: 12px; color: var(--lens-text-muted); }
+}
+
+.lens-phone-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: var(--phone-bar);
+  & > button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--phone-bar-step);
+    height: var(--phone-press);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--lens-text-muted);
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  & > button > span:first-child {
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 34px;
+    border-radius: var(--lens-radius-full);
+  }
+  & svg { width: var(--phone-bar-sign); height: var(--phone-bar-sign); }
+  & > button:is([aria-current], [aria-expanded="true"]) { color: var(--lens-text-primary); }
+  & > button:is([aria-current], [aria-expanded="true"]) > span:first-child { background: var(--phone-chosen); }
+  & .lens-phone-bar-name {
+    position: absolute;
+    inset-block-end: calc(100% + 4px);
+    padding: 7px 15px;
+    border-radius: var(--lens-radius-full);
+    background: var(--phone-key-face);
+    color: var(--phone-key-ink);
+    font-size: 0.9375rem;
+    font-weight: 560;
+    line-height: 1.3;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+}
+
+/* The one main key stands where Send stands. The ring around it says how full something is. */
+.lens-phone-key {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--phone-press);
+  height: var(--phone-press);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--phone-key-ink);
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  & > .lens-phone-key-face {
+    display: grid;
+    place-items: center;
+    width: var(--phone-key);
+    height: var(--phone-key);
+    border-radius: 50%;
+    background: var(--phone-key-face);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & > .lens-phone-key-face { transition: transform var(--lens-duration-standard) var(--lens-easing-standard); }
+  }
+  /* A finger that rests feels that something is about to happen. */
+  &:active:not(:disabled) > .lens-phone-key-face { transform: scale(1.1); }
+  & > .lens-phone-key-face > svg { width: 18px; height: 18px; }
+  &[data-quiet] { color: var(--lens-text-primary); }
+  &[data-quiet] > .lens-phone-key-face { background: color-mix(in srgb, var(--lens-text-primary) 14%, var(--phone-ground)); }
+  &:disabled { color: var(--lens-text-muted); }
+  &:disabled > .lens-phone-key-face { background: color-mix(in srgb, var(--lens-text-primary) 16%, var(--phone-ground)); }
+  &[data-large] { width: var(--phone-box); height: var(--phone-box); }
+  &[data-large] > .lens-phone-key-face { width: 100%; height: 100%; box-shadow: 0 10px 22px -8px var(--lens-shade); }
+  &[data-large] > .lens-phone-key-face > svg { width: 22px; height: 22px; }
+}
+.lens-phone-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: color-mix(in srgb, var(--lens-text-primary) 15%, transparent);
+  stroke-width: 2;
+  transform: rotate(-90deg);
+  & > circle + circle { stroke: color-mix(in srgb, var(--lens-text-primary) 72%, var(--phone-ground)); stroke-linecap: round; }
+  &[data-tight] > circle + circle { stroke: var(--lens-warning); }
+}
+/* A page with a list and nothing to write: the round key floats over its end, on the line of the message box. */
+.lens-phone-main {
+  position: absolute;
+  z-index: 2;
+  inset: auto var(--phone-side) var(--phone-lift);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  height: var(--phone-box);
+  pointer-events: none;
+  & > * { pointer-events: auto; }
+  & > .lens-phone-pill { height: var(--phone-box); margin-inline-end: auto; border-radius: var(--lens-radius-full); }
+}
+.lens-phone-wave {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  height: 30px;
+  & > i { flex: 1; max-width: 3px; height: 100%; border-radius: 2px; background: currentColor; opacity: .85; transform: scaleY(.1); }
+}

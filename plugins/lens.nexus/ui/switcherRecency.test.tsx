@@ -31,7 +31,7 @@ const ROSTER: NexusMember[] = [
   agent("Auditor"),
   agent("assessor@alpha", { node: "alpha", remote: true, remoteName: "assessor" }),
   // Services: harness `other` (nexus register --agent other) and a script identity.
-  agent("build-queue", { agent: "other" }),
+  agent("check-queue", { agent: "other" }),
   agent("box-outbox", { agent: "other", presence: "busy" }),
   agent("nightly-sync", { agent: "", kind: "app", tier: "system" }),
 ];
@@ -39,7 +39,7 @@ const ROSTER: NexusMember[] = [
 // Talked to on the desktop, newest first: scheduler, builder, assessor@alpha, Reviewer, planner, tester.
 const DM_TIMES: Record<string, number> = {
   scheduler: 6_000, builder: 5_000, "assessor@alpha": 4_000, Reviewer: 3_000, planner: 2_000, tester: 1_000,
-  "build-queue": 9_000,
+  "check-queue": 9_000,
 };
 
 function makeUi(invoke: ((verb: string, args: Record<string, unknown>) => unknown) | null, members = ROSTER) {
@@ -85,13 +85,13 @@ afterEach(() => {
 
 describe("service identities", () => {
   it("hides harness-other services and system-tier script identities", () => {
-    expect(isServiceMember(agent("build-queue", { agent: "other" }))).toBe(true);
+    expect(isServiceMember(agent("check-queue", { agent: "other" }))).toBe(true);
     expect(isServiceMember(agent("x", { agent: "", tier: "system" }))).toBe(true);
     expect(isServiceMember(agent("x", { agent: "", kind: "app" }))).toBe(true);
     expect(isServiceMember(agent("tester"))).toBe(false);
     expect(isServiceMember(agent("hermes", { agent: "hermes" }))).toBe(false);
     const listed = switcherOrder(ROSTER).map(member => member.name);
-    expect(listed).not.toContain("build-queue");
+    expect(listed).not.toContain("check-queue");
     expect(listed).not.toContain("box-outbox");
     expect(listed).not.toContain("nightly-sync");
     expect(listed).toHaveLength(9);
@@ -140,7 +140,7 @@ describe("PhoneAgentSwitcher", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     const args = invoke!.mock.calls[0]![1] as { names: string[]; expectedGatewayUrl: string };
     expect(args.expectedGatewayUrl).toBe(GW);
-    expect(args.names).not.toContain("build-queue");
+    expect(args.names).not.toContain("check-queue");
     expect(args.names).toHaveLength(9);
   });
 
@@ -155,6 +155,31 @@ describe("PhoneAgentSwitcher", () => {
       "Designer", "tester", "Reviewer", "checker",
       "Auditor", "builder", "planner", "scheduler", "assessor@alpha",
     ]);
+  });
+
+  it("does not ask again on each mount or view after the Gateway read fails", async () => {
+    const { ui, invoke } = makeUi(() => Promise.reject(new Error("no healthy nexus gateway — candidates tried: legacy: http://127.0.0.1:4551 (failed health)")));
+    const first = render(<PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
+    await waitFor(() => expect(first.container.querySelector<HTMLElement>(".lens-agent-switcher-list")!.dataset.recency).toBe("failed"));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    first.unmount();
+    const second = render(<PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
+    expect(second.container.querySelector<HTMLElement>(".lens-agent-switcher-list")!.dataset.recency).toBe("failed");
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one DM recency read when two views mount together", async () => {
+    let release!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const { ui, invoke } = makeUi(() => pending);
+    const first = render(<PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
+    const second = render(<PhoneAgentSwitcher ui={ui} current={CURRENT_AGENT} close={vi.fn()} settings={vi.fn()} />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    release({ gatewayUrl: GW, times: DM_TIMES });
+    await waitFor(() => expect(first.container.querySelector<HTMLElement>(".lens-agent-switcher-list")!.dataset.recency).toBe("ready"));
+    await waitFor(() => expect(second.container.querySelector<HTMLElement>(".lens-agent-switcher-list")!.dataset.recency).toBe("ready"));
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the Gateway's last answer when a later read fails", async () => {

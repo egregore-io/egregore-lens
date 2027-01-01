@@ -71,7 +71,7 @@
     .ph-header .ph-new { padding-inline: .6em; font-size: .9em; }
   }
 }
-html[data-lens-phone] .lens-surface-frame:has(> .lens-surface-frame-body .lens-projects-home) > .lens-surface-frame-row { display: none; }
+html[data-lens-phone] .lens-surface-frame[data-holds~="projects"] > .lens-surface-frame-row { display: none; }
 
 @layer lens-features {
   .lens-projects-dashboard-home:has(.ph-cards-section) {

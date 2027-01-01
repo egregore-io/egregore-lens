@@ -116,7 +116,7 @@ function pickAllowancePercentLeft(account: AccountView | null): number | null {
  * `NexusStore` sourceEpoch changes.
  */
 export function createLegacyAgentAccountAdapter(ui: NexusUi): AgentAccountAdapter {
-  const client = ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend) : null;
+  const client = ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }) : null;
   return {
     async readAccounts() {
       if (!client) {

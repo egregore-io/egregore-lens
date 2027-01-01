@@ -213,6 +213,7 @@ function loadMain(extraEnv = {}) {
         getStatus: () => ({ state: "disabled", ownership: "none" }),
       }),
     },
+    "./terminalUpdate.cjs": require("./terminalUpdate.cjs"),
     "./appUpdater.cjs": {
       createAppUpdater: () => ({
         getStatus: () => ({ state: "idle" }),

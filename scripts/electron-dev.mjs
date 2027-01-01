@@ -60,9 +60,33 @@ export function electronSpawnSpec(
   };
 }
 
+export function ensureElectronRuntime(
+  worktreePath,
+  existsSync = fs.existsSync,
+  runSync = spawnSync,
+  execPath = process.execPath,
+) {
+  const pkgDir = path.join(worktreePath, "node_modules", "electron");
+  const distDir = path.join(pkgDir, "dist");
+  const pathTxt = path.join(pkgDir, "path.txt");
+  if (existsSync(distDir) && existsSync(pathTxt)) return;
+  const installScript = path.join(pkgDir, "install.js");
+  if (!existsSync(installScript)) return;
+  const res = runSync(execPath, [installScript], {
+    cwd: worktreePath,
+    stdio: "inherit",
+  });
+  if (res.status !== 0) {
+    throw new Error(
+      `Electron runtime install failed (${installScript} exited ${res.status ?? res.error?.message ?? "unknown"})`,
+    );
+  }
+}
+
 const isDirectRun =
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) ensureElectronRuntime(root);
 const electronSpec = isDirectRun ? electronSpawnSpec(root) : null;
 const viteSpec = viteSpawnSpec(root);
 

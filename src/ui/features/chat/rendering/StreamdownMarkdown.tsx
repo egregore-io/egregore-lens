@@ -32,6 +32,7 @@ import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import { OperatorShellFence, remarkOperatorShellFences, type OperatorChatRunScope } from "./operatorCodeRun";
 import {
   decodeGeneratedTrailingPunct,
+  growingLocalFilePaths,
   linkifyBareLocalFilePaths,
   MarkdownLinkOptionsContext,
   MarkdownPathLink,
@@ -533,12 +534,15 @@ export default function StreamdownMarkdown({
     }),
     [documentPath, webLinkTarget],
   );
+  const [linkGrowingText] = useState(() => growingLocalFilePaths({ provenance: true }));
   const markdownContent = useMemo(
     () =>
       isPlainStaticParagraph || referencesAsText
         ? effectiveContent
-        : linkifyBareLocalFilePaths(effectiveContent, { provenance: true }),
-    [effectiveContent, isPlainStaticParagraph, referencesAsText],
+        : mode === "static"
+          ? linkifyBareLocalFilePaths(effectiveContent, { provenance: true })
+          : linkGrowingText(effectiveContent),
+    [effectiveContent, isPlainStaticParagraph, linkGrowingText, mode, referencesAsText],
   );
   const merged = useMemo(() => {
     const caller = components?.a as ComponentType<AnchorProps> | string | undefined;
@@ -548,15 +552,17 @@ export default function StreamdownMarkdown({
       a: caller && typeof caller !== "string" ? generatedFirst(caller) : ReferenceAwareLink,
     } as AssistantMarkdownComponents;
   }, [components]);
-  // Streamdown's memo does not compare plugins. Reparse when Run becomes
-  // available or unavailable, but keep the parser nonce when a live scope's
-  // data changes (e.g. its project resolves while the text stays the same).
-  // The button still reads the current scope and retires its prior visit.
+  // Streamdown's memo does not compare plugins. Reparse the first time Run is
+  // there, then keep the parser nonce: when a live scope's data changes, and when
+  // the scope goes and comes back (a Nexus that restarts), the text stays the same
+  // and its blocks stay on screen. Without a scope no button is drawn.
   const kindsRevision = useVisibleExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision, { transition: true });
   const runEnabled = operatorCodeRun != null;
-  const runNonce = useMemo(() => runEnabled && typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : null, [runEnabled]);
+  const [heldNonce] = useState<{ value: string | null }>(() => ({ value: null }));
+  if (runEnabled && heldNonce.value === null && typeof globalThis.crypto?.randomUUID === "function") {
+    heldNonce.value = globalThis.crypto.randomUUID();
+  }
+  const runNonce = heldNonce.value;
   const runScope = useMemo(() => runNonce && operatorCodeRun
     ? { nonce: runNonce, transcript: operatorCodeRun }
     : null, [runNonce, operatorCodeRun]);

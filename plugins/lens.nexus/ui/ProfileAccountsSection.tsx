@@ -155,7 +155,7 @@ export function ProfileAccountsSection({ ui }: { ui: NexusUi }) {
 
   const signInHost = useMemo(() => signInHostFromUi(ui), [ui]);
   const managerClient = useMemo(
-    () => (ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend) : null),
+    () => (ui.ctx?.backend ? createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }) : null),
     [ui.ctx?.backend],
   );
 

@@ -8206,6 +8206,78 @@ def test_local_opencode_rejects_stale_source(monkeypatch, tmp_path):
     assert not calls
 
 
+def test_local_bridge_install_uses_local_installer_without_gateway(monkeypatch, tmp_path):
+    monkeypatch.setenv("LENS_BUNDLED_NEXUS_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    backend, calls, _scope = _installation_backend(monkeypatch, status=404)
+    backend._local_bridge_mode = True
+    monkeypatch.setattr(backend, "_is_remote_gateway_override", lambda: False)
+
+    async def fail_captured(*_a, **_kw):
+        raise AssertionError("bridge install must not call _captured_source")
+
+    monkeypatch.setattr(backend, "_captured_source", fail_captured)
+
+    async def fake_whoami():
+        return {"localOperatorName": "owner"}
+
+    monkeypatch.setattr(backend_module._daemon_ipc, "query_whoami", fake_whoami)
+    bridge_status = _run(backend._status_from_local_bridge())
+    assert bridge_status.gateway_url == "bridge://local"
+    assert bridge_status.source_generation == backend._session_source_generation
+
+    bridge_scope = {
+        "expectedGatewayUrl": "bridge://local",
+        "expectedSourceGeneration": bridge_status.source_generation,
+    }
+    args = bridge_models_module.NexusHarnessInstallationsArgs(**bridge_scope)
+
+    async def check():
+        inventory = await backend.harness_installations(args, None)
+        assert [row.kind for row in inventory.harnesses if row.supported] == [
+            "agy", "claude", "codex", "opencode",
+        ]
+        assert not calls
+
+        runner = backend._local_installer
+
+        async def fake_install():
+            runner.update(phase="downloading", percent=50)
+
+        monkeypatch.setattr(runner, "install", fake_install)
+        start_args = bridge_models_module.NexusHarnessInstallActionArgs(
+            **bridge_scope, kind="claude", action="start"
+        )
+        job = await backend.harness_install_action(start_args, None)
+        assert job.kind == "claude"
+        await runner.task
+        done, = (await backend.harness_installations(args, None)).jobs
+        assert done.state == "ready"
+        assert not calls
+
+        # Reject stale generation, login in progress, remote override, and non-bridge mode.
+        backend._session_source_generation = "rotated"
+        with pytest.raises(backend_module.PluginCommandError):
+            await backend.harness_installations(args, None)
+        backend._session_source_generation = bridge_scope["expectedSourceGeneration"]
+
+        backend._login_in_progress = 1
+        with pytest.raises(backend_module.PluginCommandError):
+            await backend.harness_installations(args, None)
+        backend._login_in_progress = 0
+
+        monkeypatch.setattr(backend, "_is_remote_gateway_override", lambda: True)
+        with pytest.raises(AssertionError, match="_captured_source"):
+            await backend.harness_installations(args, None)
+        monkeypatch.setattr(backend, "_is_remote_gateway_override", lambda: False)
+
+        backend._local_bridge_mode = False
+        with pytest.raises(AssertionError, match="_captured_source"):
+            await backend.harness_installations(args, None)
+
+    _run(check())
+
+
 def test_local_opencode_pty_version_and_checksum(tmp_path):
     from lens_nexus_plugin.local_install import _verify, _version
     import base64

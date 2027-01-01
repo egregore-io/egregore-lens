@@ -708,7 +708,7 @@ describe("NexusRailSection launch affordance", () => {
     const agentRow = screen.getByRole("button", { name: /drafter/i });
     expect(agentRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(agentRow.querySelector(".nx-rail-unread-pill")?.textContent).toBe("4");
-    expect(agentRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(agentRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(agentRow.textContent).not.toContain("s_drafter");
 
     // B-039: Unread dot replaces member count in the trailing slot on channel row.
@@ -717,25 +717,24 @@ describe("NexusRailSection launch affordance", () => {
     expect(channelRow.querySelector(".nx-rail-count")).toBeNull();
 
     // B-041..B-043: right-click opens the full keyboard-focused channel
-    // menu, Escape restores focus, and Open in right rail moves an existing
+    // menu, Escape restores focus, and Open in rail moves an existing
     // main channel to the right rail (moveToRegion: true).
     fireEvent.contextMenu(channelRow, { clientX: 20, clientY: 20 });
     const channelMenu = screen.getByRole("menu");
     expect(channelMenu.contains(document.activeElement)).toBe(true);
-    // "Open as tab in main" follows "Open channel".
     fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
-      screen.getByRole("menuitem", { name: "Open as tab in main" }),
+      screen.getByRole("menuitem", { name: "Open in rail" }),
     );
     fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
     expect(document.activeElement).toBe(
-      screen.getByRole("menuitem", { name: "Open in right rail" }),
+      screen.getByRole("menuitem", { name: "Open tab" }),
     );
     fireEvent.keyDown(channelMenu, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
 
     fireEvent.contextMenu(channelRow, { clientX: 20, clientY: 20 });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in rail" }));
     expect(openSideChat).toHaveBeenCalledWith(
       "thread",
       "egregore-lens",
@@ -750,8 +749,8 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.getByRole("dialog", { name: "#egregore-lens · Channel actions" })).toBeTruthy();
     expect(
       within(sheet).getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Open channel", "View members", "Rename channel", "Archive channel"]);
-    fireEvent.click(within(sheet).getByRole("button", { name: "Open channel" }));
+    ).toEqual(["Open", "View members", "Rename channel", "Archive channel"]);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Open" }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
     expect(screen.queryByTestId("nexus-channel-actions")).toBeNull();
   });
@@ -966,9 +965,9 @@ describe("NexusRailSection launch affordance", () => {
       });
     };
 
-    // 1. Live online member stays Idle + on dot even with mounted-observer turnActive=true (Nexus presence is source of truth).
+    // 1. Live online member stays Quiet + on dot even with mounted-observer turnActive=true (Nexus presence is source of truth).
     const drafterRow = screen.getByRole("button", { name: /drafter/i });
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // Busy roster presence -> Working + busy dot.
@@ -1032,7 +1031,7 @@ describe("NexusRailSection launch affordance", () => {
       turnActive: true,
     });
     notifyStream();
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // 3. Nexus presence="busy" drives Working + busy dot even when the conversation lane is NOT observed.
@@ -1041,14 +1040,14 @@ describe("NexusRailSection launch affordance", () => {
     expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
-    // 4. Nexus presence="online" clears Working -> Idle + on dot cleanly.
+    // 4. Nexus presence="online" clears Working -> Quiet + on dot cleanly.
     setMemberPresence("agent-drafter", "online");
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
     setMemberPresence("agent-von", "online");
-    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // The same harness remains identifiable while the agent goes offline and reconnects.
@@ -1059,7 +1058,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(vonRow.querySelector('.nx-rail-harness[data-presence="on"] [data-harness="codex"]')).toBeTruthy();
     expect(vonRow.getAttribute("aria-description")).toBe("Codex · Online");
 
-    // Gateway offline precedence shows readOnly fallback (Idle, no presence dot).
+    // Gateway offline precedence shows readOnly fallback (Quiet, no presence dot).
     act(() => {
       currentSnapshot = {
         ...currentSnapshot,
@@ -1068,7 +1067,7 @@ describe("NexusRailSection launch affordance", () => {
       };
       for (const listener of storeListeners) listener();
     });
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector(".nx-av-mark")).toBeNull();
     expect(drafterRow.querySelector("[data-harness]")).toBeNull();
   });
@@ -1154,20 +1153,20 @@ describe("NexusRailSection launch affordance", () => {
         commands: [],
       });
     });
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
-    // 2. Unmount / retire + evict transcript cache -> still Idle + on.
+    // 2. Unmount / retire + evict transcript cache -> still Quiet + on.
     setObserved(false);
     act(() => {
       stream.evictTranscriptCache(laneKey);
     });
     expect(stream.getSnapshot(laneKey).observation?.state).toBe("nativeOpen");
     expect(stream.getSnapshot(laneKey).turnActive).toBe(true);
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
-    // 3. Remount with retained nativeOpen/turnActive and PACT seed -> still Idle + on.
+    // 3. Remount with retained nativeOpen/turnActive and PACT seed -> still Quiet + on.
     setObserved(true);
     const baselineAtReopen = baselines.get(laneKey)!;
     act(() => {
@@ -1180,7 +1179,7 @@ describe("NexusRailSection launch affordance", () => {
       );
     });
     expect(stream.getSnapshot(laneKey).activityRevision).toBe(baselineAtReopen);
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
@@ -1198,7 +1197,7 @@ describe("NexusRailSection launch affordance", () => {
     expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
-    // 5. Nexus pushes presence="online" -> back to Idle + on.
+    // 5. Nexus pushes presence="online" -> back to Quiet + on.
     act(() => {
       currentSnapshot = {
         ...currentSnapshot,
@@ -1208,7 +1207,7 @@ describe("NexusRailSection launch affordance", () => {
       };
       for (const listener of storeListeners) listener();
     });
-    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(drafterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Quiet");
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
     expect(drafterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
   });

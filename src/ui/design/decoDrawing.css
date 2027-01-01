@@ -1,0 +1,47 @@
+/* Shared muted section token palette for Obsidian Deco vector line drawings (dark and light). */
+@layer lens-features {
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="plans"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="plans"] { --collection: var(--lens-section-plans); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="specs"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="specs"] { --collection: var(--lens-section-specs); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="briefs"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="briefs"] { --collection: var(--lens-section-briefs); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="reports"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="reports"] { --collection: var(--lens-section-reports); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="documents"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="documents"] { --collection: var(--lens-section-documents); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="rcas"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="rcas"] { --collection: var(--lens-section-rcas); }
+  :is(.nerve-deco-home, .nerve-directory.is-deco, [data-deco-art])[data-section="decisions"],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section="decisions"] { --collection: var(--lens-section-decisions); }
+
+  [data-deco-art][data-section],
+  :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section] {
+    --deco-line-hi: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 34%, var(--lens-text-primary));
+    --deco-line-mid: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 88%, var(--lens-text-muted));
+    --deco-line-lo: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 54%, var(--lens-bg-hover));
+    --deco-body-hi: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 19%, var(--lens-bg-hover));
+    --deco-body-mid: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 10%, var(--lens-bg-primary));
+    --deco-body-lo: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 15%, var(--lens-bg-secondary));
+  }
+
+  :root[data-theme="light"] [data-deco-art][data-section],
+  :root[data-theme="light"] :is(.nerve-deco-home, .nerve-directory.is-deco) [data-section] {
+    --deco-line-hi: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 78%, var(--lens-text-secondary));
+    --deco-line-mid: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 62%, var(--lens-text-muted));
+    --deco-line-lo: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 30%, var(--lens-border-strong));
+    --deco-body-hi: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 6%, var(--lens-bg-primary));
+    --deco-body-mid: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 10%, var(--lens-surface-raised));
+    --deco-body-lo: color-mix(in srgb, var(--collection, var(--lens-section-plans)) 7%, var(--lens-bg-secondary));
+  }
+
+  /* One that stands for no section has no colour of its own. */
+  [data-deco-art]:not([data-section]) {
+    --deco-line-hi: var(--lens-text-primary);
+    --deco-line-mid: var(--lens-text-muted);
+    --deco-line-lo: var(--lens-border-strong);
+    --deco-body-hi: var(--lens-bg-hover);
+    --deco-body-mid: transparent;
+    --deco-body-lo: transparent;
+  }
+}

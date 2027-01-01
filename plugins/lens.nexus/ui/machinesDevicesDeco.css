@@ -432,7 +432,7 @@
 }
 
 .nx-md-door-sub {
-  font-size: 0.75rem;
+  font-size: var(--lens-text-note);
   color: var(--lens-reach-muted);
   white-space: nowrap;
 }

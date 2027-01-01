@@ -240,7 +240,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(pill().textContent).toBe("Idle");
+      expect(pill().textContent).toBe("Quiet");
       expect(pill().dataset.state).toBe("idle");
 
       tab("Session");
@@ -352,7 +352,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(pill().textContent).toBe("Idle");
+      expect(pill().textContent).toBe("Quiet");
       // 80% remaining → 20% used, 40k of 200k tokens.
       expect(within(screen.getByTestId("nexus-agent-brief-context")).getByText("20%")).toBeTruthy();
       expect(screen.getByText("40k of 200k tokens")).toBeTruthy();
@@ -473,8 +473,8 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       await act(async () => {});
       expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
       const peek = screen.getByTestId("nexus-agent-details-peek");
-      // a live, not-busy agent reads Idle.
-      expect(peek.textContent).toContain("Idle");
+      // a live, not-busy agent reads Quiet.
+      expect(peek.textContent).toContain("Quiet");
       expect(peek.textContent).not.toContain("Offline");
     } finally {
       rendered.unmount();
@@ -529,7 +529,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(pill().textContent).not.toBe("Idle");
+      expect(pill().textContent).not.toBe("Quiet");
       expect(pill().dataset.state).toBe("offline");
 
       tab("Session");
@@ -561,7 +561,7 @@ describe("remote brief & details peek fleetRuntime fallback", () => {
     );
     try {
       await act(async () => {});
-      expect(pill().textContent).not.toBe("Idle");
+      expect(pill().textContent).not.toBe("Quiet");
       tab("Session");
       expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toBe("Not available yet");
       expect(kvValue("Capabilities", "nexus-agent-brief-runtime")).toBeNull();

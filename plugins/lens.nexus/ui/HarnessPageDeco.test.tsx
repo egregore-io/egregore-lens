@@ -25,6 +25,7 @@ function makeUi(options: {
   onSaveRam?: (payload: unknown) => Promise<void>;
 } = {}) {
   const openSurface = vi.fn();
+  const openConversation = vi.fn();
   const snapshot: NexusSnapshot = {
     status: { connected: true, gatewayUrl: "http://127.0.0.1:4100", me: "operator" },
     members: [
@@ -64,6 +65,7 @@ function makeUi(options: {
   });
 
   const ui = {
+    openConversation,
     ctx: {
       backend: { invoke },
       nav: { openSurface },
@@ -208,7 +210,7 @@ function makeUi(options: {
   );
 
   cleanupUis.add(ui);
-  return { ui, invoke, openSurface };
+  return { ui, invoke, openSurface, openConversation };
 }
 
 beforeEach(() => {
@@ -230,7 +232,7 @@ afterEach(() => {
 describe("HarnessPageDeco", () => {
   it("renders portrait, bottom harness switcher, 42h activity, sections, and saves own RAM limits", async () => {
     const saved: unknown[] = [];
-    const { ui, openSurface } = makeUi({
+    const { ui, openConversation } = makeUi({
       onSaveRam: async (payload) => {
         saved.push(payload);
       },
@@ -262,7 +264,7 @@ describe("HarnessPageDeco", () => {
     const agentsDetail = await screen.findByTestId("harness-detail-agents");
     const harborBtn = await within(agentsDetail).findByRole("button", { name: /Harbor/i });
     fireEvent.click(harborBtn);
-    expect(openSurface).toHaveBeenCalled();
+    expect(openConversation).toHaveBeenCalledWith("session", "Harbor", expect.objectContaining({ agentId: "a_harbor" }));
 
     // Escape closes open detail pane unless already prevented
     const prevented = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });

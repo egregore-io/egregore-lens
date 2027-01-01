@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { useWholeScreenLeftHosted, useWholeScreenLeftReveal, useWholeScreenLeftTabActive, type WholeScreenLeftTabSpec } from "@/ui/workbench/wholeScreen";
 import { ROOM_FOR_BOTH_PX, usePaneAtLeast } from "./usePaneAtLeast";
 
 /**
@@ -39,6 +40,10 @@ export type ListPaneState = Readonly<{
   /** Room for the list beside the content. */
   wide: boolean;
   place: ListPlace;
+  /** The list as a tab of the left rail, while this window has the whole screen. */
+  tab: WholeScreenLeftTabSpec;
+  /** The list is a tab of the left rail now. Its place, its width and its button are the rail's. */
+  hosted: boolean;
   shown: boolean;
   /** The list was in sight once and stays as it was left. */
   visited: boolean;
@@ -52,9 +57,11 @@ export type ListPaneState = Readonly<{
   toggle(): void;
 }>;
 
-export function useListPane({ name, root, list, enabled = true, active = true, nothingOpen }: {
+export function useListPane({ name, tab, root, list, enabled = true, active = true, nothingOpen }: {
   /** Whose widths these are; they are kept for the next start. */
   name: string;
+  /** The list's tab in the left rail. */
+  tab: WholeScreenLeftTabSpec;
   root: RefObject<HTMLElement | null>;
   list: RefObject<PaneListHandle | null>;
   enabled?: boolean;
@@ -70,7 +77,10 @@ export function useListPane({ name, root, list, enabled = true, active = true, n
   const place: ListPlace = !enabled ? "shut"
     : wide ? kept.folded ? "shut" : "beside"
       : nothingOpen ? "page" : drawerOpen ? "drawer" : "shut";
-  const shown = place !== "shut";
+  const hosted = useWholeScreenLeftHosted(tab.id);
+  const inFront = useWholeScreenLeftTabActive(tab.id);
+  const reveal = useWholeScreenLeftReveal();
+  const shown = hosted ? inFront : place !== "shut";
 
   const keep = useCallback((change: Partial<Kept>) => setKept((before) => {
     const next = { ...before, ...change };
@@ -108,26 +118,28 @@ export function useListPane({ name, root, list, enabled = true, active = true, n
 
   return useMemo(() => {
     const show = (focus: "list" | "find" = "list") => {
-      if (wide) {
+      if (hosted) reveal(tab.id);
+      else if (wide) {
         if (kept.folded) keep({ folded: false });
       } else if (!nothingOpen) setDrawerOpen(true);
       setAsked({ focus });
     };
     const leave = () => {
-      if (place !== "drawer") return;
+      if (hosted || place !== "drawer") return;
       setDrawerOpen(false);
       focusButton();
     };
     const hide = () => {
+      if (hosted) return;
       if (place === "beside") {
         keep({ folded: true });
         focusButton();
       } else leave();
     };
     return {
-      wide, place, shown, visited, widths: kept, show, hide, leave,
+      tab, wide, place, hosted, shown, visited, widths: kept, show, hide, leave,
       setWidth: (which, px) => keep({ [which]: Math.round(px) }),
       toggle: () => shown ? hide() : show(),
     };
-  }, [focusButton, keep, kept, nothingOpen, place, shown, visited, wide]);
+  }, [focusButton, hosted, keep, kept, nothingOpen, place, reveal, shown, tab, visited, wide]);
 }

@@ -94,8 +94,12 @@ export function Inspector({stems,width=480,height=270, quick,start, tab, effects
       {onDetectBeats && <div className="lv-actions">
         <button onClick={async () => {
           setBeatStatus("Analyzing audio…");
-          const count = await onDetectBeats();
-          setBeatStatus(count ? `Placed ${count} beat markers` : "No strong beats found in range");
+          try {
+            const count = await onDetectBeats();
+            setBeatStatus(count ? `Placed ${count} beat markers` : "No strong beats found in range");
+          } catch (reason) {
+            setBeatStatus(reason instanceof Error ? reason.message : "The sound could not be read.");
+          }
         }}>Detect beats</button>
         {beatStatus && <small role="status">{beatStatus}</small>}
       </div>}

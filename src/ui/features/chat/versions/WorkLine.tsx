@@ -71,9 +71,9 @@ export const WorkLine = memo(function WorkLine({ turn, open, onOpenChange, onIns
     <div className="lens-chat-work" data-open={open || undefined}
       data-chat-row-ids={items.flatMap((item) => (item.kind === "message" ? [item.item.id] : [])).join(" ") || undefined}>
       <button type="button" className="lens-chat-work-line" data-chat-fold="" aria-expanded={open} onClick={() => onOpenChange(id, !open)}>
-        <Swaps name={live ? step?.id ?? "thinks" : "ended"} way="flies" className="lens-chat-work-now">
+        <Swaps name={live ? "works" : "ended"} way="fades" className="lens-chat-work-now">
           {live ? <i className="lens-chat-pulse" aria-hidden /> : <ChevronRight aria-hidden className="lens-chat-chevron" />}
-          {live ? <Light key={now} className="lens-chat-work-words" data-live="">{now}</Light>
+          {live ? <Light className="lens-chat-work-words" data-live="">{now}</Light>
             : <span className="lens-chat-work-words">{did ? did.charAt(0).toUpperCase() + did.slice(1) : "Thought"}</span>}
         </Swaps>
         {bad ? <em data-failed="">{bad}</em> : stopped ? <em>{stopped}</em> : unknown ? <em>{unknown}</em> : null}
@@ -108,9 +108,10 @@ function WorkItem({ item, onInspect, drawCall }: { item: CodexTurnItem; onInspec
   return null;
 }
 
-/** Steps that followed each other, in Detailed. */
-export const ToolLine = memo(function ToolLine({ group, items, onInspect, elapsed, failed, open, openCalls, rawCalls, allOpen, onOpenChange, onToggleAll, onCallOpenChange, onCallRawChange }: {
+/** Steps that followed each other. */
+export const ToolLine = memo(function ToolLine({ group, tagged, items, onInspect, elapsed, failed, open, openCalls, rawCalls, allOpen, onOpenChange, onToggleAll, onCallOpenChange, onCallRawChange }: {
   group: ToolGroupItem;
+  tagged: boolean;
   items?: readonly CodexTurnItem[];
   onInspect(session: string): void;
   elapsed?: number;
@@ -138,7 +139,7 @@ export const ToolLine = memo(function ToolLine({ group, items, onInspect, elapse
   const Icon = bad ? CircleAlert : unknown ? CircleHelp : CircleCheck;
   const opened = new Set(openCalls.split("\n"));
   const raw = new Set(rawCalls.split("\n"));
-  const drawCall = (call: ToolCallChip) => <OpenStep key={call.id} chip={call} open={opened.has(call.id)} raw={raw.has(call.id)} onOpenChange={onCallOpenChange} onRawChange={onCallRawChange} />;
+  const drawCall = (call: ToolCallChip) => <OpenStep key={call.id} chip={call} tagged={tagged} open={opened.has(call.id)} raw={raw.has(call.id)} onOpenChange={onCallOpenChange} onRawChange={onCallRawChange} />;
   return (
     <div className="lens-chat-tools" data-chat-row-ids={items?.flatMap(item => item.kind === "message" ? [item.item.id] : []).join(" ") || undefined} data-failed={bad ? "" : undefined}>
       <button type="button" className="lens-chat-work-line" data-chat-fold="" aria-expanded={open} onClick={() => onOpenChange(group.id, !open)}>

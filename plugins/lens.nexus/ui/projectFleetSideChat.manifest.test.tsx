@@ -545,7 +545,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     fireEvent.contextMenu(chip);
     expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy id" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open chat" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in rail" }));
     await waitFor(() => expect(rightSideChats(current)).toHaveLength(1));
   });
 

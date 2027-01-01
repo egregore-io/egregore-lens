@@ -1,0 +1,73 @@
+@layer lens-features {
+  .pp-view.pp-projects {
+    block-size: 100%; container: pp-projects / size; background: var(--pp-page); color: var(--lens-text-secondary);
+    & > .lens-soft-scroll { block-size: 100%; }
+    & .pp-spread { min-block-size: 100cqb; }
+    & h2 { margin-block-end: .375rem; }
+    & .projects-title { color: inherit; }
+    & .projects-facts { font-size: var(--lens-text-note); }
+
+    /* The leaf of the calendar hangs on its rings. */
+    & .pp-day { display: flex; align-items: center; gap: 1.5rem; & p { margin-block-start: .375rem; } }
+    & .pp-leaf {
+      position: relative; flex: none; display: flex; align-items: center; gap: .875rem; padding: 1.25rem 1.5rem .875rem 1.25rem; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 4px 0 -1px var(--pp-under), 0 4px 0 0 var(--pp-edge), 0 12px 14px -6px var(--pp-near); font-size: var(--lens-text-sm); line-height: 1.3;
+      &::before { content: ""; position: absolute; inset: -6px 18px auto; block-size: 14px; background: repeating-linear-gradient(90deg, var(--pp-hang) 0 5px, transparent 5px 24px); }
+      & > b { color: var(--lens-text-primary); font-size: 3.25rem; font-weight: 540; letter-spacing: -.05em; line-height: 1; }
+    }
+
+    /* What needs the person is pinned to the page. The first two are whole, the others wait below them in the same place. */
+    & .pp-needs {
+      & .needs-you-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.375rem; max-block-size: max(26rem, 72cqb); margin: 0 -.75rem; padding: .75rem .75rem 1rem; overflow: hidden auto; overscroll-behavior: contain; }
+      & .needs-you-cards > :not(.lens-button) {
+        position: relative; overflow: visible; border-radius: 2px 2px 14px 2px; background: var(--pp-noted); box-shadow: inset 0 1px 0 var(--pp-cut), 0 10px 16px -9px var(--pp-near), 0 1px 3px var(--pp-far);
+        &::before { content: ""; position: absolute; inset: -8px auto auto 50%; z-index: 2; inline-size: 17px; block-size: 17px; border-radius: 50%; background: var(--pp-pin); box-shadow: 2px 6px 5px -1px var(--pp-near); }
+      }
+      & .needs-you-cards > :nth-child(2):not(.lens-button) { margin-inline-start: 9%; }
+    }
+
+    /* The first photograph is large, the next two lie a little lower beside each other. */
+    & .pp-album {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 1.25rem 1.125rem; padding: 2px 1px 1rem;
+      & > button {
+        position: relative; display: grid; min-inline-size: 0; padding: 10px 10px 13px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 10px 16px -8px var(--pp-near); text-align: start; cursor: pointer; transition: transform .25s ease;
+        & > .lens-picture { display: block; inline-size: 100%; block-size: auto; aspect-ratio: 2.4; margin-block-end: 9px; }
+        & > :is(b, small) { min-inline-size: 0; padding-inline: 5px; overflow: hidden; text-overflow: ellipsis; }
+        & > b { display: -webkit-box; color: var(--lens-text-primary); font-size: var(--lens-text-lead); font-weight: 540; line-height: 1.25; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+        & > small { color: var(--lens-text-muted); font-size: var(--lens-text-note); white-space: nowrap; & em { color: var(--lens-warning-ink); } }
+        & > span[role] { position: absolute; inset: auto 14px 14px auto; display: flex; gap: 4px; & svg { inline-size: 1.25rem; block-size: 1.25rem; border-radius: 5px; } }
+        &:has(> span[role]) > small { padding-inline-end: 5rem; }
+        &:hover { transform: translateY(-4px); }
+        &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 2px; }
+      }
+      & > :first-child { grid-column: 1 / -1; margin-inline-end: 7%; & > .lens-picture { aspect-ratio: 2.6; } & > b { font-size: 1.5rem; letter-spacing: -.03em; } }
+      & > :nth-child(3) { margin-block-start: .875rem; }
+    }
+    & .lens-view-few[data-all] > .pp-album { --lens-view-list: 70cqb; & > :nth-child(n + 3) { margin-block-start: 0; } }
+
+    & .pp-strip { margin-block-start: auto; padding: .6875rem 1rem; border-block: 1px dashed var(--pp-line); background: var(--pp-under); & h3 { font-size: var(--lens-text-base); letter-spacing: -.015em; & small { margin-inline-start: .375rem; color: var(--lens-text-muted); font-weight: 400; } } & .pp-rows > button { padding-inline: 0; } }
+
+    /* One project. */
+    & .pp-cover { padding: 10px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 10px 16px -8px var(--pp-near); & > .lens-picture { display: block; inline-size: 100%; block-size: auto; aspect-ratio: 2; } }
+    & .projects-now { margin-block-start: 0 !important; } /* lens-style-allow: over the same in projectsRoom.css */
+    & .projects-now button { background: var(--pp-sheet); }
+    & .pp-project-holds > section:not(.pp-needs) {
+      padding: 1.125rem 1.25rem; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 5px 9px -4px var(--pp-far);
+      & h2 { font-size: var(--lens-text-lead); letter-spacing: -.02em; }
+      & p { margin-block-start: .375rem; }
+    }
+  }
+  @container pp-projects (max-width: 760px) {
+    .pp-view.pp-projects .pp-spread { grid-template-columns: minmax(0, 1fr); min-block-size: 0; }
+    .pp-view.pp-projects .pp-page { padding: 1.375rem 1.125rem 1.625rem; }
+    .pp-view.pp-projects .pp-page[data-left] { background: none; }
+    .pp-view.pp-projects .pp-page[data-right] { background: linear-gradient(var(--pp-fold), transparent 60px); box-shadow: 0 -1px 0 var(--pp-line); }
+  }
+  @container pp-projects (max-width: 480px) {
+    .pp-view.pp-projects {
+      & .pp-day { flex-direction: column; align-items: flex-start; gap: 1rem; }
+      & .pp-album { grid-template-columns: minmax(0, 1fr); & > button { margin: 0; } }
+      & .needs-you-cards > :nth-child(2):not(.lens-button) { margin-inline-start: 0; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) { .pp-view * { transition: none !important; } }
+}

@@ -5,6 +5,7 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
+import { MOCKUPS_SURFACE_ID, MOCKUPS_SURFACE_TITLE } from "@/ui/features/mockups/mockupsSurface";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 
@@ -18,25 +19,12 @@ export function registerNativePanePickerContributions(): void {
     description: "Browse and open files in this rail",
     icon: "FileDiff",
     category: "core",
+    order: 30,
+    drawing: "sheets",
     open: {
       surfaceId: FILES_SURFACE_ID,
       contextScopeBinding: { source: "active" },
       defaultRegion: "right",
-      defaultPlacement: "tab",
-    },
-  });
-
-  registerPanePickerContribution({
-    id: "core.editor-center",
-    owner: "core",
-    title: "Files in center",
-    description: "Browse and open files in the main area",
-    icon: "FileDiff",
-    category: "core",
-    open: {
-      surfaceId: FILES_SURFACE_ID,
-      contextScopeBinding: { source: "active" },
-      defaultRegion: "main",
       defaultPlacement: "tab",
     },
   });
@@ -48,6 +36,8 @@ export function registerNativePanePickerContributions(): void {
     description: "Open websites and live previews",
     icon: "Globe",
     category: "core",
+    order: 40,
+    drawing: "globe",
     open: {
       surfaceId: BROWSER_SURFACE_ID,
       contextScopeBinding: { source: "active" },
@@ -63,6 +53,8 @@ export function registerNativePanePickerContributions(): void {
     description: "Start an interactive shell",
     icon: "SquareTerminal",
     category: "core",
+    order: 50,
+    drawing: "steps",
     open: {
       surfaceId: "terminal",
       defaultRegion: "right",
@@ -87,31 +79,22 @@ export function registerNativePanePickerContributions(): void {
       description: "Start a side conversation",
       icon: "MessageSquarePlus",
       category: "core",
+      order: 100,
       open: { surfaceId: "chat" },
     });
   }
 
   registerPanePickerContribution({
-    id: "core.notes",
+    id: "core.mockups",
     owner: "core",
-    title: "Notes",
-    description: "Open the session notes",
-    icon: "NotebookPen",
+    title: MOCKUPS_SURFACE_TITLE,
+    description: "Look at the mock-ups of the project",
+    icon: "LayoutTemplate",
     category: "core",
-    open: {
-      surfaceId: "events",
-      contextScopeBinding: { source: "active" },
-    },
-  });
-
-  registerPanePickerContribution({
-    id: "core.logs",
-    owner: "core",
-    title: "Logs",
-    description: "Inspect Lens logs",
-    icon: "ScrollText",
-    category: "core",
-    open: { surfaceId: "logs" },
+    order: 120,
+    atFirst: false,
+    drawing: "frames",
+    open: { surfaceId: MOCKUPS_SURFACE_ID, defaultRegion: "right", defaultPlacement: "tab" },
   });
 }
 

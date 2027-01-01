@@ -487,26 +487,49 @@ const bootstrapReads = new Set([
 ]);
 const loading = new Map<string, Promise<LensInvokeEnvelope>>();
 
+const isConnected = () => peer?.readyState === WebSocket.OPEN;
+
+async function untilConnected(deadline: number, orRefused = false) {
+  await new Promise<void>((resolve, reject) => {
+    const stop = subscribeMobileConnection(() => {
+      const gaveUp = orRefused && refused;
+      if (status !== "connected" && !gaveUp) return;
+      clearTimeout(timer);
+      stop();
+      if (gaveUp) reject(new MobileDisconnect());
+      else resolve();
+    });
+    const timer = setTimeout(() => {
+      stop();
+      reject(new MobileDisconnect());
+    }, deadline - Date.now());
+  });
+}
+
+/** Choosing a file sends Lens to the background, and coming back replaces the
+ * socket, just when the chosen file arrives. Saving an attachment only leaves
+ * one more file, so it waits for the connection and starts over if it drops. */
+async function savedOnceConnected<T>(save: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + REQUEST_TIMEOUT;
+  for (;;) {
+    if (refused) throw new MobileDisconnect();
+    if (!isConnected()) await untilConnected(deadline, true);
+    try {
+      return await save();
+    } catch (error) {
+      if (!(error instanceof MobileDisconnect) || Date.now() >= deadline) throw error;
+    }
+  }
+}
+
 // A bounded, shared retry only for these argument-free bootstrap snapshots.
 // Operator actions and other calls still fail immediately and are never replayed
-// (the one exception: an in-flight session prompt, resent once; see resendHeld).
+// (the exceptions: an in-flight session prompt, resent once, see resendHeld;
+// and saving an attachment, see savedOnceConnected).
 async function bootstrap(command: string) {
   const deadline = Date.now() + REQUEST_TIMEOUT;
   for (;;) {
-    if (!peer || peer.readyState !== WebSocket.OPEN) {
-      await new Promise<void>((resolve, reject) => {
-        const stop = subscribeMobileConnection(() => {
-          if (status !== "connected") return;
-          clearTimeout(timer);
-          stop();
-          resolve();
-        });
-        const timer = setTimeout(() => {
-          stop();
-          reject(new MobileDisconnect());
-        }, deadline - Date.now());
-      });
-    }
+    if (!isConnected()) await untilConnected(deadline);
     try {
       return await request("invoke", command, {});
     } catch (error) {
@@ -520,6 +543,13 @@ function forget(event: string) {
   channels.delete(event);
 }
 
+export const PHONE_GATEWAY_OFF = "The Nexus Gateway is off on your computer.";
+
+function gatewayOff(message: unknown): boolean {
+  return typeof message === "string" &&
+    /no healthy nexus gateway|nexus gateway (?:is )?not configured|local gateway is unavailable/i.test(message);
+}
+
 async function backend<T>(command: string, args: Record<string, unknown>) {
   assertWireCommandId(command);
   if (bootstrapReads.has(command) && Object.keys(args).length === 0) {
@@ -528,6 +558,20 @@ async function backend<T>(command: string, args: Record<string, unknown>) {
   }
   if (command !== "bus.subscribe" && command !== "lanes.subscribe" &&
       command !== "bus.unsubscribe" && command !== "lanes.unsubscribe") {
+    if (command === "nexus.interrupt" || command === "nexus.prompt" || command === "nexus.configure_model") {
+      try {
+        const reply = await request<T>("invoke", command, args);
+        // A prompt can carry a typed pre-admission refusal in a successful RPC.
+        if (reply.__lensInvokeResult && reply.value && typeof reply.value === "object" &&
+            "error" in reply.value && gatewayOff(reply.value.error)) {
+          return { ...reply, value: { ...reply.value, error: PHONE_GATEWAY_OFF } };
+        }
+        return reply;
+      } catch (error) {
+        if (error instanceof Error && gatewayOff(error.message)) throw new Error(PHONE_GATEWAY_OFF);
+        throw error;
+      }
+    }
     return request<T>("invoke", command, args);
   }
   const event = command.split(".", 1)[0] + ":" + args.channel_id;
@@ -815,6 +859,7 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
   keepalive = undefined;
   socket = undefined;
   peer = undefined;
+  emit("phoneChat", { type: "status", status: { available: false, reason: "disconnected" } });
   for (const channel of channels.values()) channel.interrupted = true;
   ticketSlots.clear();
   clearTimeout(ownMessagesFirst);
@@ -993,8 +1038,15 @@ export function installMobileTransport(options: { discussions?: boolean } = {}):
   negotiateDiscussions = !!options.discussions;
   window.lensElectron = {
     ...mobileDesktop(async <T>(command: DesktopCommand, args: Record<string, unknown>) =>
-      value(await request<T>("desktop", command, args))),
+      value(await request<T>("desktop", command, args)), savedOnceConnected),
     on: listen,
+    bridgeLive: {
+      status: async () => value(await request<import("@/host/bridgeLive").BridgeLiveStatus>(
+        "invoke", "phoneChat.status", {})),
+      request: async (method, params = {}) => value(await request<import("@/host/bridgeLive").BridgeLiveRequestEnvelope>(
+        "invoke", "phoneChat.request", { method, params })),
+      onEvent: listener => listen("phoneChat", listener),
+    },
     async invokeEnvelope<T>(command: string, args = {}) {
       return backend<T>(command, args);
     },

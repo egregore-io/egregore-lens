@@ -1,4 +1,7 @@
 import { useWorkspaceSectionCount } from "@/ui/extensions/host";
+import { PhoneCut, PhoneRow } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { StatusRingGlyph } from "@/ui/design/primitives";
 import { countedActionItems, isDone } from "./actionBoardColumns";
 import { statusLabel } from "./actionBoardModel";
 import type { ActionItem } from "./actionBoardModel";
@@ -27,6 +30,15 @@ function AssignedTickets({ items, pending }: { items: ActionItem[]; pending: boo
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
   useWorkspaceSectionCount(pending && !items.length ? null : assigned.length);
+  const phone = usePhoneLayout();
+  if (phone && assigned.length)
+    return (
+      <PhoneCut items={assigned}>{(item) => (
+        <PhoneRow key={item.id} className="phone-workspace-row" lead={<StatusRingGlyph stage={item.blocked ? "blocked" : item.status} />} title={item.title}
+          onPress={(event) => open(item.id, "rail", event.currentTarget)} />
+      )}</PhoneCut>
+    );
+  if (phone) return <p className="lens-phone-none">{pending ? "They are being read." : "None given to you."}</p>;
   const mine = assigned.slice(0, 3);
   return mine.length ? (
     mine.map((item) => {

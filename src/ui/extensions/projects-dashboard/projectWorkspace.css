@@ -128,10 +128,10 @@
     background: color-mix(in srgb, var(--lens-project-blue) 12%, transparent);
   }
   .pc-thread-grid aside button > svg:last-child { width: .95em; color: var(--lens-text-muted); }
-  .pc-thread-grid aside button small { display: block; color: var(--lens-text-secondary); margin-top: .35em; font-size: .9em; font-weight: 400; }
+  .pc-thread-grid aside button small { display: block; color: var(--lens-text-secondary); margin-top: .35em; font-size: max(.9em, var(--lens-text-note)); font-weight: 400; }
   .pc-thread-people { display: flex; flex-wrap: wrap; gap: .55em; }
   .pc-thread-people .person {
-    display: inline-flex; align-items: center; gap: .36em; max-width: 100%; font-size: .92em;
+    display: inline-flex; align-items: center; gap: .36em; max-width: 100%; font-size: max(.92em, var(--lens-text-note));
     color: color-mix(in srgb, var(--tone) 46%,var(--lens-text-primary));
     background: color-mix(in srgb, var(--tone) 18%,transparent);
     border-radius: var(--lens-radius-md); padding: .21em .52em;
@@ -147,7 +147,7 @@
   .pc-thread-detail .lens-comments-entry-who { flex: 0 1 auto; background: var(--pc-tile); border-radius: var(--lens-radius-md); padding: .18em .4em; }
   .pc-thread-detail .lens-comments-entry-meta { margin-inline-start: 0; flex: 0 1 auto; }
   .pc-thread-detail .lens-comments-entry-head { justify-content: start; }
-  .pc-thread-detail .lens-comments-entry-head :is(.lens-comments-author,.lens-comments-time) { font-size: .9em; }
+  .pc-thread-detail .lens-comments-entry-head :is(.lens-comments-author,.lens-comments-time) { font-size: max(.9em, var(--lens-text-note)); }
   .pc-thread-detail .lens-comments-body { font: inherit; line-height: 1.55; color: var(--lens-text-primary); }
   .pc-thread-detail .lens-comments-composer {
     display: grid; grid-template-columns: minmax(0,1fr); background: var(--pc-tile); border-radius: var(--lens-radius-xl);

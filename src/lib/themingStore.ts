@@ -5,6 +5,7 @@
 import {
   normalizeAppearanceSettings,
   type AppearanceSettings,
+  type ThemeMode,
 } from "./appearance";
 
 export type ThemingSelection = {
@@ -16,11 +17,15 @@ export type ThemingSelection = {
 
 export type ThemingRecord = ThemingSelection & {
   appearance: AppearanceSettings;
+  /** Dark, light or as the computer, as each theme with a side of its own was last worn. "" stands for all others. */
+  sides: Readonly<Record<string, ThemeMode>>;
 };
 
 const STORAGE_KEY = "lens.theming.v1";
 /** The theme Lens wears until somebody chooses another one. A stored null is a choice too: Obsidian Void. */
 export const DEFAULT_THEME_ID = "obsidian-deco";
+
+const MODES: ReadonlySet<unknown> = new Set<ThemeMode>(["dark", "light", "system"]);
 
 function readRaw(): Record<string, unknown> {
   if (typeof window === "undefined") return {};
@@ -45,6 +50,7 @@ export function readThemingRecord(): ThemingRecord {
       ? raw.snippets.filter((item): item is string => typeof item === "string")
       : [],
     appearance: normalizeAppearanceSettings(raw.appearance),
+    sides: Object.fromEntries(Object.entries(raw.sides ?? {}).filter(([, side]) => MODES.has(side))),
   };
 }
 
@@ -59,6 +65,11 @@ function writeRecord(record: ThemingRecord): void {
 
 export function writeThemingSelection(selection: ThemingSelection): void {
   writeRecord({ ...readThemingRecord(), ...selection });
+}
+
+export function writeThemeSide(theme: string, side: ThemeMode): void {
+  const record = readThemingRecord();
+  writeRecord({ ...record, sides: { ...record.sides, [theme]: side } });
 }
 
 export function writeThemingAppearance(appearance: AppearanceSettings): void {

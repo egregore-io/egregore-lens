@@ -118,6 +118,19 @@ it("a sheet slides in, and leaves as a picture of itself", async () => {
   parent.mockRestore();
 });
 
+it("a sheet that is opened again on its way out turns round where it is, and is there once", async () => {
+  stand();
+  const parent = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) { return this.parentElement; });
+  const { rerender } = render(<Sheets open />);
+  await act(async () => rerender(<Sheets open={false} />));
+  document.querySelector<HTMLElement>("[inert] .sheet, [aria-hidden] .sheet")!.dataset.left = "750";
+  moves = [];
+  await act(async () => rerender(<Sheets open />));
+  expect(screen.getAllByText("Details")).toHaveLength(1);
+  expect(move("sheet")).toMatchObject({ from: "150px 0", to: "0 0" });
+  parent.mockRestore();
+});
+
 it("it also leaves when its veil goes with it", async () => {
   stand();
   const parent = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockImplementation(function (this: HTMLElement) { return this.parentElement; });

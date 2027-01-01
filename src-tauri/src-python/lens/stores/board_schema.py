@@ -150,7 +150,7 @@ DEFAULT_LINK_KINDS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("implemented_in", "association", "implements", "lens.git", '["worktree","branch","pin","merge_commit","push","pr"]'),
     ("documented_by", "association", "documents", "lens.docs", '["document","url","file"]'),
     ("approved_mockup", "association", "mockup_for", "lens.docs", '["mockup","document","file","url"]'),
-    ("built_by", "association", "builds", "lens.build-queue", '["build_run"]'),
+    ("built_by", "association", "builds", "lens.activity", '["build_run"]'),
     ("tested_by", "association", "tests", "lens.testing", '["test_case","stale_test_report"]'),
     ("evidenced_by", "association", "evidences", "lens.evidence", '["evidence","document","url"]'),
     ("discussed_in", "association", "discusses", "lens.comments", '["comment_thread"]'),

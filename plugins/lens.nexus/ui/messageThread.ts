@@ -1,3 +1,4 @@
+import { programWords } from "./programWords";
 import { withoutLookedAt } from "@/lib/lookedAt";
 import { COMMENT_MESSAGE_PATTERN, COMMENT_MESSAGE_START, readBegunWith, readCommentMessage } from "@/threads/commentMessage";
 import { defineLensCommand, readLensCommandOfType } from "./lensCommands";
@@ -415,10 +416,11 @@ export function discussionPlaceName(message: DiscussionMessage): string {
  * Any message in one line of a list, a search result or a notice: a comment or an answer by its
  * words and its place, everything else as it is.
  */
-export function readableMessage(body: string): string {
+export function readableMessage(body: string, personal = false): string {
+  if (personal && body.includes("<")) return body;
   const message = parseTaskDiscussion(body);
   // Cut off before it said anything.
-  if (!message) return STARTS_AS_COMMENT.test(body) && objectEnd(body, body.indexOf("{")) < 0 ? "A comment" : withoutLookedAt(body);
+  if (!message) return STARTS_AS_COMMENT.test(body) && objectEnd(body, body.indexOf("{")) < 0 ? "A comment" : programWords(withoutLookedAt(body), "preview");
   if (message.quiet) return message.content;
   const place = `on ${discussionPlaceName(message)}`;
   const words = message.content.trim();
@@ -444,7 +446,7 @@ export function readableTurn(text: string): string {
     out += rest.slice(0, found.index) + (from ? `${from}: ` : "") + readableMessage(rest.slice(start, end).replace(/<\/?n?e?x?u?s?$/, "").trim());
     rest = close < 0 ? "" : rest.slice(close + "</nexus>".length);
   }
-  return out ? (out + rest).replace(/<\/?nexus-batch[^>]*>/g, "").trim() : text;
+  return programWords(out ? (out + rest).trim() : text, "preview");
 }
 
 export function isDecisionDiscussion(message: DiscussionMessage): message is DecisionDiscussionMessage {

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { performance as timeline } from "node:perf_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as logPersistence from "@/runtime/logPersistence";
 import {
@@ -12,6 +13,7 @@ import {
 
 afterEach(() => {
   resetLensPerfMarksForTest();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -64,6 +66,24 @@ describe("Lens perf marks (cold_open, chat_switch, refresh)", () => {
     expect(markSpy).toHaveBeenCalledWith("lens:refresh", expect.any(Object));
     expect(getLensPerfMarks()).toHaveLength(3);
     expect(window.__lensPerfMarks).toHaveLength(3);
+  });
+
+  it("bounds repeated browser timings without losing other spans or recent samples", () => {
+    vi.stubGlobal("performance", timeline);
+    recordLensPerfMark("lifecycle_ready", 42);
+    for (let duration = 1; duration <= 401; duration++) {
+      recordLensPerfMark("ui_stall", duration);
+    }
+
+    const marks = timeline.getEntriesByName("lens:ui_stall", "mark");
+    const measures = timeline.getEntriesByName("lens:ui_stall", "measure");
+    expect(marks.length).toBeLessThanOrEqual(200);
+    expect(marks.at(-1)).toMatchObject({ detail: { durationMs: 401 } });
+    expect(measures).toHaveLength(marks.length);
+    expect(measures.at(-1)?.duration).toBeCloseTo(401);
+    expect(timeline.getEntriesByName("lens:lifecycle_ready")).toHaveLength(2);
+    expect(getLensPerfMarks()).toHaveLength(200);
+    expect(getLensPerfMarks().at(-1)?.duration_ms).toBe(401);
   });
 
   it("supports single-fire startLensPerfMark handles, cancellation, and backend persistence", async () => {

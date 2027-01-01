@@ -294,6 +294,22 @@ describe("under the box and its menus", () => {
     expect(document.querySelector(".lens-composer-frame-above")?.textContent).toContain("Plan mode");
   });
 
+  it("is one row in a small chat: what happens stands in the line until one writes, and the rest is in the plus menu", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 440, height: 40, top: 0, left: 0, right: 440, bottom: 40, x: 0, y: 0, toJSON() {} });
+    const composer = { workingDirectory: { status: "reported" as const, path: "/work/lens", project: "Lens" } };
+    render(view(chat({ ...composer, inFlight: true, steer() {} }, model("edits"))));
+    const line = () => document.querySelector<HTMLElement>(".lens-composer-line-says")!;
+    expect([bar().textContent, line().textContent, line().hidden]).toEqual(["", expect.stringMatching(/^Working/), false]);
+    fireEvent.change(box(), { target: { value: "Please" } });
+    expect(line().hidden).toBe(true);
+    const menu = await openMenu("Add content");
+    expect(within(menu).getByRole("menuitem", { name: /Permissions/ }).textContent).toBe("PermissionsEdit files");
+    expect(within(menu).getByText("Lens")).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /^Model/ }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Plan mode" })).toBeTruthy();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
+  });
+
   it("says how much room is left only when it is little, and opens the limits from the plus menu", async () => {
     const compact = vi.fn();
     const left = (remainingPercent: number): Partial<Input> => ({ addOns: { telemetry: {

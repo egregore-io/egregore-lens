@@ -43,7 +43,7 @@ const closeRegion = vi.fn();
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
-  useLayoutPortOptional: () => ({ closeRegion }),
+  useLayoutPortOptional: () => ({ closeRegion }), useLayoutOnPress: () => ({ closeRegion }),
   useOpenExtensionSurface: () => openSurface,
   getMessages: async () => [],
 }));

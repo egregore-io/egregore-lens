@@ -21,8 +21,9 @@ export function editorFixture() {
 }
 
 export async function openEditorFixture(page, nav) {
-  await nav.getByRole("button", { name: "More", exact: true }).tap();
+  await nav.getByRole("button", { name: "Chats", exact: true }).tap();
   const more = page.locator("[data-phone-more-drawer]");
+  await more.getByRole("button", { name: "Workspace", exact: true }).tap();
   await more.getByRole("button", { name: "Files", exact: true }).tap();
   await more.waitFor({ state: "hidden" });
   const file = page.getByText(name, { exact: true }).first();

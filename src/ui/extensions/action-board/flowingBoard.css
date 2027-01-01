@@ -131,6 +131,6 @@
     }
     & .board-answer + .board-card-grow { margin-inline-start: 0; }
   }
-  .board-deco-page:has(> .board-flow) { overflow-x: auto; }
+  .board-deco-page[data-flows] { overflow-x: auto; }
   @container board-page (max-width: 56rem) { .board-flow { padding-inline: 0.625rem; } }
 }

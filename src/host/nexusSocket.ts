@@ -9,7 +9,7 @@ import { LensStoreError, type LensRow } from "@/threads/storage/transport";
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const WAIT_MS = 10_000;
-export type Endpoint = { path: string; token: string; daemonBootId: string };
+export type Endpoint = { path: string; token: string; daemonBootId: string; nodeId?: string | null };
 export type NexusCall =
   | { mode: "query"; method: string; params: unknown }
   /** Nexus does one number once, and gives the answer of the first time again. */
@@ -63,6 +63,11 @@ function encodeRequest({ token }: Endpoint, call: NexusCall, name = "operator", 
 
 export const desktopSigner = createOperatorSigner();
 
+class MissingDesktopRegistration extends LensStoreError {
+  readonly missingDesktopRegistration = true;
+  constructor() { super("not_sent", "This Nexus lacks desktop registration"); }
+}
+
 export async function enrollDesktop(endpoint: Endpoint) {
   if (!endpoint.daemonBootId) throw unreached();
   return desktopSigner.enroll(JSON.stringify([endpoint.path, endpoint.daemonBootId]), async pubkey => {
@@ -70,11 +75,19 @@ export async function enrollDesktop(endpoint: Endpoint) {
       mode: "query", method: "local.operator.proof.register", params: { pubkey },
     });
     const answer = await exchange(endpoint.path, frame);
+    // Only the exact registration reply can prove a missing capability.
+    if (object(answer) && answer.version === 1 && answer.requestId === requestId &&
+        object(answer.error) && answer.error.code === -32601 && !("result" in answer)) {
+      throw new MissingDesktopRegistration();
+    }
     if (!object(answer) || answer.version !== 1 || answer.requestId !== requestId || answer.error ||
         !object(answer.result) || answer.result.daemonBootId !== endpoint.daemonBootId ||
         !object(answer.result.attestation)) return null;
     return { daemonBootId: endpoint.daemonBootId, attestation: answer.result.attestation as OperatorKeyAttestation };
-  }).catch(() => { throw unreached(); });
+  }).catch(error => {
+    if (error instanceof MissingDesktopRegistration) throw error;
+    throw unreached();
+  });
 }
 
 export async function registerDesktop(home: string): Promise<void> {

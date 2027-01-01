@@ -184,4 +184,28 @@ describe("ChatMarkdownTable (copyable transcript tables)", () => {
       );
     });
   });
+
+  it("keeps the width a person gave a column when the message is drawn again", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 200 } as DOMRect);
+    const table = (
+      <ChatMarkdownTable>
+        <thead><tr><th>Task</th><th>State</th></tr></thead>
+        <tbody><tr><td>paint</td><td>open</td></tr></tbody>
+      </ChatMarkdownTable>
+    );
+    const widths = () => [...document.querySelectorAll("col")].map((col) => col.style.width);
+    const first = render(table);
+    fireEvent.focus(screen.getByRole("button", { name: /copy/i }));
+    fireEvent.keyDown(screen.getByRole("separator", { name: "Width of Task" }), { key: "ArrowRight" });
+    expect(widths()).toEqual(["55%", "45%"]);
+    first.unmount();
+
+    render(table);
+    expect(widths()).toEqual(["55%", "45%"]);
+    fireEvent.focus(screen.getByRole("button", { name: /copy/i }));
+    fireEvent.doubleClick(screen.getByRole("separator", { name: "Width of Task" }));
+    expect(widths()).toEqual([]);
+    vi.restoreAllMocks();
+  });
 });

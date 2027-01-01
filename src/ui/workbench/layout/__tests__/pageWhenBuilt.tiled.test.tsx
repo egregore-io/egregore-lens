@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { createIdFactory, type SurfaceInstance, type SurfaceOpenInput, type WorkbenchLayoutState } from "@/ui/workbench/protocol";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
+import { usePageTurn } from "../pageTurn";
 import { TiledRegion } from "../TiledRegion";
 
 const chatInput = (title: string): SurfaceOpenInput => ({
@@ -161,4 +162,43 @@ it("drops a closed or moved surface immediately instead of falling back to it", 
   expect(view.container.querySelector(`[data-surface-panel-id='${idB}']`)).toBeNull();
   expect((view.container.querySelector("[data-surface-frame]") as HTMLElement).dataset.surfaceId).not.toBe(idB);
   expect(idC).not.toBe(idB);
+});
+
+it("lets a page begin to go with the press on another tab, and brings it back when that tab is not chosen after all", async () => {
+  const moves: { page?: string; to: number; reverse: ReturnType<typeof vi.fn> }[] = [];
+  Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[]) {
+    const reverse = vi.fn();
+    moves.push({ page: this.dataset.surfacePanelId, to: Number(frames[1]!.opacity), reverse });
+    return { reverse, cancel: vi.fn(), finished: Promise.resolve() };
+  } });
+  function Pane({ wanted, shown }: { wanted: string; shown: string }) {
+    const pane = useRef<HTMLDivElement>(null);
+    const pressed = usePageTurn(pane, { wanted, shown, tabs: ["a", "b"], on: true });
+    return (
+      <div ref={pane} onPointerDownCapture={pressed}>
+        <div data-pane-tabs=""><button data-surface-tab="a">A</button><button data-surface-tab="b">B</button></div>
+        <div data-surface-panel-id={shown} />
+      </div>
+    );
+  }
+  try {
+    const { rerender } = render(<Pane wanted="a" shown="a" />);
+    const b = screen.getByText("B"), last = () => moves.at(-1)!;
+    fireEvent.pointerDown(b, { button: 0 });
+    expect(last()).toMatchObject({ page: "a" });
+    expect(last().to).toBeLessThan(1);
+    fireEvent.pointerUp(b);
+    await vi.waitFor(() => expect(last().reverse).toHaveBeenCalledTimes(1));
+
+    // B is chosen and still being built when the person goes back to A.
+    flushSync(() => rerender(<Pane wanted="b" shown="a" />));
+    expect(last().reverse).not.toHaveBeenCalled();
+    flushSync(() => rerender(<Pane wanted="a" shown="a" />));
+    await vi.waitFor(() => expect(last().reverse).toHaveBeenCalledTimes(1));
+
+    flushSync(() => rerender(<Pane wanted="b" shown="b" />));
+    await vi.waitFor(() => expect(last()).toMatchObject({ page: "b", to: 1 }));
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, "animate");
+  }
 });

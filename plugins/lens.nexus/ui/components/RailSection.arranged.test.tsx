@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { NexusSessionStreamStore } from "../sessionStreamStore";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceArrangementContext, type WorkspaceArrangement, type WorkspaceGroupProps } from "@/plugin/workspaceArrangement";
 import type { NexusUi } from "../runtime";
@@ -19,10 +20,11 @@ const Group = ({ id, title, total = 0, shown = 0, actions, children }: Workspace
 );
 const arrangement = (more: Partial<WorkspaceArrangement> = {}): WorkspaceArrangement => ({ query: "", folded: false, shows: () => true, room: (_id, total, first) => (total <= first + 1 ? total : first), Group, ...more });
 
-function draw(section: "agents" | "channels", more?: Partial<WorkspaceArrangement>, state = snapshot) {
+function draw(section: "agents" | "channels", more?: Partial<WorkspaceArrangement>, state = snapshot, sessionStream?: NexusSessionStreamStore) {
   const set = vi.fn();
   const marks = new Map([["a_cleo", 2], ["quiet room", 5]]);
   const ui = {
+    sessionStream, sessionLaneKey: (name: string) => "lane:s_" + name,
     store: { getSnapshot: () => state, subscribe: () => () => {}, refresh: vi.fn() },
     ctx: { storage: { get: (key: string, fallback: unknown) => (key === "rail-pinned-agents" ? ["a_dora", "a_ada"] : fallback), set }, fail: vi.fn(), nav: { openSurface: vi.fn() } },
     unread: { subscribe: () => () => {}, getVersion: () => 0, track: vi.fn(() => () => {}), mark: (_gateway: string, of: { agentId?: string; name?: string }) => { const count = marks.get(of.agentId ?? of.name ?? ""); return count ? { kind: "count", count } : null; } },
@@ -46,7 +48,7 @@ it("puts the pinned ones first in their order, then the others by what they have
 it("says the state in words below the name, with the program at the face", () => {
   draw("agents");
   const row = (name: string) => [...document.querySelectorAll(".nx-sess-row")].find((one) => one.textContent?.includes(name))!;
-  expect(["bruno", "ada", "dora"].map((name) => row(name).querySelector(".nx-sess-sub")?.textContent)).toEqual(["Working", "Idle", "Offline"]);
+  expect(["bruno", "ada", "dora"].map((name) => row(name).querySelector(".nx-sess-sub")?.textContent)).toEqual(["Working", "Quiet", "Offline"]);
   expect(row("ada").querySelector(".nx-rail-harness")).toBeTruthy();
 });
 
@@ -90,4 +92,22 @@ it("offers a retry when the folded workspace cannot read agents", () => {
   const { ui } = draw("agents", { folded: true }, { ...snapshot, members: [], errors: { members: "failed" } });
   fireEvent.click(screen.getByRole("button", { name: /could not read agents/i }));
   expect(ui.store.refresh).toHaveBeenCalledOnce();
+});
+
+it("replaces Online only for the failed agent until recovery", () => {
+  const stream = new NexusSessionStreamStore();
+  draw("agents", {}, snapshot, stream);
+  act(() => stream.apply({
+    session: "lane:s_ada", runtimeSessionId: "s_ada", op: "delivery_status",
+    delivery: {
+      kind: "proxy_error", stage: "failed", tier: "proxy", state: "failed",
+      status: 413, errorKind: "request_too_large", retriesExhausted: true,
+      sessionId: "s_ada", ts: 2000,
+    },
+  }));
+  expect(screen.getByText("Request too large").classList.contains("nx-sess-sub")).toBe(true);
+  expect(screen.getByText("Request too large").closest(".nx-sess-row")?.textContent).toContain("ada");
+  act(() => stream.dismissProviderTurnFailure("lane:s_ada"));
+  expect(screen.queryByText("Request too large")).toBeNull();
+  stream.dispose();
 });

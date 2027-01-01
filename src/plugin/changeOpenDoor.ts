@@ -1,6 +1,6 @@
 /**
- * Zero-cycle door to open a Git Manager change tab from anywhere in Lens
- * (references, Needs you, markdown links). Git Manager registers its opener
+ * Zero-cycle door to open a Change Management change tab from anywhere in Lens
+ * (references, Needs you, markdown links). Change Management registers its opener
  * when active; when the plugin is off, callers see false and stay safe.
  */
 import type { ChangeLinkTarget } from "@/ui/features/projects/changeUri";

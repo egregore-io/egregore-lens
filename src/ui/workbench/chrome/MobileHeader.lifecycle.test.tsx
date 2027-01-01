@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, fireEvent, screen, cleanup } from "@testing-library/react";
+import { render, fireEvent, screen, cleanup, within } from "@testing-library/react";
 import { MobileHeader } from "./MobileHeader";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
 import type { SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 
 let mockItems: SurfaceHeaderItem[] = [];
@@ -36,6 +37,7 @@ vi.mock("@/ui/workbench/frame/surfaceHeader", () => ({
     identity: { title: "triage", phoneAgent: mockAgent },
     items: mockItems,
   }),
+  useSurfaceFrameKey: () => "surf_triage",
 }));
 
 vi.mock("@/ui/workbench/frame/phoneTitleSlot", () => ({
@@ -121,7 +123,7 @@ describe("MobileHeader Stop confirmation", () => {
     ];
 
     render(<MobileHeader />);
-    fireEvent.click(screen.getByRole("button", { name: "Open tabs" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByText("Stop agent"));
 
     expect(onStop).not.toHaveBeenCalled();
@@ -143,10 +145,35 @@ describe("MobileHeader Stop confirmation", () => {
     ];
 
     render(<MobileHeader />);
-    fireEvent.click(screen.getByRole("button", { name: "Open tabs" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByText("Resume agent"));
 
     expect(onResume).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/Stop triage/)).toBeNull();
+  });
+
+  it("keeps what floats over a page to its name and signs: the large title rests the name, its signs take the place of More", () => {
+    mockItems = [];
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    document.documentElement.setAttribute("data-lens-phone", "");
+    const media = window.matchMedia;
+    window.matchMedia = (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    try {
+      const { rerender } = render(<MobileHeader />);
+      const name = () => document.querySelector(".lens-phone-name")!;
+      expect(name().hasAttribute("data-rests")).toBe(false);
+      expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+      rerender(<><MobileHeader /><PhoneTitle title="Tasks" signs={<button>Search</button>} /></>);
+      expect(name().hasAttribute("data-rests")).toBe(true);
+      const head = document.querySelector<HTMLElement>(".lens-phone-head")!;
+      expect(within(head).getByText("Search")).toBeTruthy();
+      expect(within(head).queryByRole("button", { name: "More" })).toBeNull();
+      rerender(<MobileHeader />);
+      expect(name().hasAttribute("data-rests")).toBe(false);
+    } finally {
+      window.matchMedia = media;
+      document.documentElement.removeAttribute("data-lens-mobile");
+      document.documentElement.removeAttribute("data-lens-phone");
+    }
   });
 });

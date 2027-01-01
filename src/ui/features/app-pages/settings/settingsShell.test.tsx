@@ -26,12 +26,7 @@ import { useCommandPaletteHotkey } from "@/ui/workbench/chrome/useCommandPalette
 import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { SettingsContentPane, SettingsPage, SettingsRailPane } from "../SettingsPage";
 import { registerOperatorProfileProvider } from "@/stores/extensions/operatorProfile";
-import {
-  CompanionTarget,
-  MainRailOwner,
-  RailCompanions,
-  useRailCompanion,
-} from "@/ui/workbench/RailCompanion";
+import { WholeScreenLeftTarget, WholeScreenOwnerContext, WholeScreenSlotsProvider, useSurfaceLeftTabs } from "@/ui/workbench/wholeScreen";
 import { registerNativeSettingsContributions } from "./nativeSettingsContributions";
 import { BrowserPage } from "./BrowserPage";
 import { ContextExplorerSettingsPage, ExperimentalPage } from "./SettingsPanels";
@@ -511,7 +506,7 @@ describe("deep links", () => {
       opened = openSettingsLink("lens://settings/beta/motion/beta-motion");
     });
     expect(opened).toBe(true);
-    expect(fake.navTo).toHaveBeenCalledWith({ kind: "takeover", viewDefId: "settings", params: {} });
+    expect(fake.navTo).toHaveBeenCalledWith({ kind: "settings" });
     expect(fake.get()).toBe("beta");
     expect(screen.getByTestId("page-beta").getAttribute("data-section")).toBe("motion");
     await waitFor(() =>
@@ -775,10 +770,10 @@ describe("the quiet look", () => {
     );
 
     function WideRail() {
-      const brought = useRailCompanion("settings");
+      const brought = useSurfaceLeftTabs("settings")[0];
       return (
         <aside data-testid="wide-rail">
-          {brought ? <CompanionTarget owner="settings" kind={brought.kind} /> : null}
+          {brought ? <WholeScreenLeftTarget owner="settings" tabId={brought.id} /> : null}
         </aside>
       );
     }
@@ -817,12 +812,12 @@ describe("the quiet look", () => {
 
     try {
       render(
-        <RailCompanions>
+        <WholeScreenSlotsProvider>
           <WideRail />
-          <MainRailOwner.Provider value="settings">
+          <WholeScreenOwnerContext.Provider value={{ surfaceId: "settings", wholeScreen: false, ownsLeftRail: true, ownsRightDrawer: false }}>
             <SettingsPage />
-          </MainRailOwner.Provider>
-        </RailCompanions>,
+          </WholeScreenOwnerContext.Provider>
+        </WholeScreenSlotsProvider>,
       );
 
       const rail = screen.getByTestId("wide-rail");

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import { parseBridgeHistoryBlock } from "./bridgeHistory";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract, type NexusConversationRow } from "./chatContract";
 import {
@@ -44,6 +45,20 @@ function projectRows(
 describe("headless Codex compaction divider", () => {
   afterEach(() => {
     cleanup();
+  });
+
+  it("opens a saved native summary only on demand and never marks a clear as success", () => {
+    const block = { blockId: "compact", type: "compaction", source: "agy-native", operationId: "op",
+      finished: true, phase: "ended", summary: "Continue with the held task" };
+    const compaction = parseBridgeHistoryBlock(block)?.compaction;
+    const [row] = projectRows([codexRow({ channel: "compaction", compaction })]);
+    if (row?.kind !== "message") throw new Error("missing marker");
+    render(<CompactionTranscriptMarker role={row.role} content={row.content} metadata={row.metadata} />);
+    const details = screen.getByText(block.summary).closest("details")!;
+    expect(details.open).toBe(false);
+    details.querySelector("summary")!.click();
+    expect(details.open).toBe(true);
+    expect(parseBridgeHistoryBlock({ ...block, phase: "cleared" })?.compaction).toBeFalsy();
   });
 
   it("renders structured codex-acp auto and manual compaction rows as divider chips", () => {

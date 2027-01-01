@@ -1,0 +1,190 @@
+/* Without a layer, as the plates themselves (plates.css, sharedBar.css): what lies in a layer could not reach over them.
+   The phone has a window of its own. */
+.pp-window { position: absolute; inset: 0; z-index: -1; background: var(--pp-desk); pointer-events: none; }
+:root[data-surface="glass"] .pp-window { background: radial-gradient(ellipse 60% 70% at 30% 0, var(--pp-warm), transparent), var(--pp-desk); }
+.pp-window-fold { display: none; }
+
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] {
+  --pp-top: 50px; --pp-index: 112px; --pp-left: 16px; --pp-ends: calc(9.75rem - var(--pp-index));
+  --lens-plate-center: var(--pp-page); --lens-plate-side: var(--pp-page); --lens-plate-rail: var(--pp-page); --lens-plate-top-light: none; --lens-key-light: var(--lens-key-face);
+  position: relative; isolation: isolate; background: none;
+  &[data-window-signs] { --pp-index: 48px; }
+
+  /* The keys of the window stand on the table, the tabs between them. */
+  & > .lens-shell-titlebar {
+    position: absolute; inset: 0 0 auto; z-index: 51; block-size: var(--pp-top); padding-inline: .5rem; border: 0; background: none; pointer-events: none;
+    & > * { pointer-events: auto; }
+    & > .u-flex-1 { pointer-events: none; }
+    & > .lens-shell-titlebar-crumbs { display: none; }
+  }
+
+  & .lens-tiled-root {
+    --lens-plate-gap: 8px; --lens-header-height: 42px; --lens-plate-radius: 10px;
+    padding: 8px 0 14px var(--pp-left); background: none; box-shadow: none;
+    & > .lens-tiled-content { order: 1; overflow: visible; }
+    & > .lens-tile-split-handle-row { order: 2; inline-size: 6px; z-index: 5; }
+    & > .lens-tiled-rail { order: 3; }
+    /* Opened, the rail reaches further in than the keys of the window. */
+    & > .lens-tiled-rail[data-rail-mode="expanded"]:not([data-narrow-overlay]) ~ .lens-tiled-content { --pp-ends: 0px; }
+  }
+  &[data-lens-window="popout"] .lens-tiled-root { padding-inline-end: 14px; }
+
+  /* More sheets lie under the open one. */
+  & .lens-tiled-content-row::before {
+    content: ""; position: absolute; inset: calc(var(--lens-header-height) + 5px) -7px -6px 5px; border-radius: 4px 10px 10px 8px;
+    background: var(--pp-under); box-shadow: 0 0 0 1px var(--pp-edge), 5px 5px 0 -1px var(--pp-under), 5px 5px 0 0 var(--pp-edge), 0 18px 30px -8px var(--pp-near);
+  }
+  & .lens-shared-bar-ground { fill: transparent; }
+  & .lens-shared-bar-edge { stroke: transparent; }
+  & .lens-shared-bar-out { stop-color: transparent; }
+  & .lens-shared-bar-pane { fill: var(--pp-page); stroke: var(--pp-edge); }
+  /* The panes cast it, not their outline: a filter on that is painted anew for the whole pane at every step of an edge. */
+  & .lens-tiled-root[data-shared-bar] .lens-tiled-content-row > :is(.lens-tiled-main, .lens-tiled-side:not([data-narrow-overlay])) { box-shadow: 0 12px 14px -8px var(--pp-far); }
+  & .lens-shared-bar-sheen { stop-color: transparent; }
+
+  /* Two panes are the two pages of the book, with the fold between them. */
+  & .lens-tiled-content-row > .lens-tile-split-handle-row { inline-size: 1px; margin-inline-end: -1px; z-index: 7; }
+  & .lens-tiled-content-row[data-beside] {
+    & > .lens-tiled-main::after, & > .lens-tiled-side::before { content: ""; position: absolute; inset: var(--lens-header-height) 0 0 auto; z-index: 6; inline-size: 9%; border-radius: 0; box-shadow: none; background: linear-gradient(90deg, transparent, var(--pp-fold)); pointer-events: none; }
+    & > .lens-tiled-side::before { inset: var(--lens-header-height) auto 0 0; inline-size: 7%; background: linear-gradient(90deg, var(--pp-fold), var(--pp-fold-far) 30%, transparent); }
+  }
+
+  /* The tabs of the sheets. The first ones begin behind the keys of the window. */
+  & .lens-tiled-main .lens-surface-frame-row:not([data-corner]) { padding-inline-start: calc(7.75rem - var(--pp-left)); }
+  & .lens-tiled-main .lens-surface-frame-row:not([data-corner]) { padding-inline-end: max(6px, var(--pp-ends)); }
+  & .lens-tiled-content-row[data-beside] .lens-tiled-main .lens-surface-frame-row:not([data-corner]) { padding-inline-end: 6px; }
+  & :is(.lens-pane-tabs, .lens-header-side-tabs, .lens-pane-tabs-scroll) { align-items: flex-end; }
+  & .lens-pane-tabs-scroll { padding-inline-end: 6px; }
+  &.lens-app-shell :is(.lens-pane-tabs .lens-pane-tab, .lens-header-side-tabs .lens-button[role="tab"]):not([data-active="true"], [aria-selected="true"]) {
+    block-size: 34px; margin-inline-end: -5px; padding-inline: 9px 14px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); color: var(--lens-text-secondary);
+    &:hover { background: var(--pp-under); color: var(--lens-text-primary); }
+    &:focus-visible { outline-offset: -3px; }
+  }
+  &.lens-app-shell :is(.lens-pane-tabs .lens-pane-tab[data-active="true"], .lens-header-side-tabs .lens-button[role="tab"][aria-selected="true"]) { padding-inline: 12px; color: var(--lens-text-primary); font-weight: 540; }
+  /* As wide as behind the others, which reach 5px under the next. */
+  &.lens-app-shell .lens-pane-tabs .lens-pane-tab[data-active="true"] { padding-inline: 9px; font-weight: 500; }
+  & .lens-pane-tabs .lens-pane-tabs-more { block-size: 30px; margin-inline-start: 4px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); & svg { display: none; } }
+
+  /* What stands in the header over the right page, and over the dividers. */
+  & .lens-app-header {
+    --lens-header-height: 42px; inset-block-start: 8px;
+    & > .lens-header-edge-slot { order: 3; padding: 0; }
+    & > .lens-header-main-strip { order: 1; }
+    & > .lens-header-side-slot { order: 2; }
+    & .lens-header-side-tab-area { padding-inline-end: max(6px, 9.75rem - max(var(--pp-index), var(--rail-panel-width-px, 0px))); }
+  }
+}
+
+/* The key that takes the names from the dividers, or gives them back. */
+:root:not([data-lens-phone]) .lens-app-shell > .pp-window-fold {
+  position: absolute; inset: auto 12px 122px auto; z-index: 52; display: flex; align-items: center; justify-content: center; gap: 8px; inline-size: 88px; block-size: 30px; border-radius: 6px; color: var(--lens-text-muted); font-size: var(--lens-text-note); cursor: pointer;
+  & > svg { inline-size: 14px; block-size: 14px; }
+  &:hover { color: var(--lens-text-primary); }
+  &:focus-visible { outline: 2px solid var(--lens-accent); }
+  .pp-window[data-signs] + & { inset-inline-end: 4px; inline-size: 40px; & > span { display: none; } }
+}
+
+/* A sign tells what a sheet is, in the colour of its divider. The list of further tabs has the same. */
+:root[data-window-by-theme="paper"] {
+  & [data-tab-of] { --pp-c: var(--pp-3); }
+  & [data-tab-of^="lens.action-board"] { --pp-c: var(--pp-2); }
+  & [data-tab-of^="lens.projects"] { --pp-c: var(--pp-1); }
+  & [data-tab-of*="wiki"] { --pp-c: var(--pp-3); }
+  & [data-tab-of="lens.nexus/nexus-agents"] { --pp-c: var(--pp-0); }
+  & [data-tab-of="lens.nexus/nexus-jobs"] { --pp-c: var(--pp-1); }
+  & [data-tab-of="files"] { --pp-c: var(--pp-2); }
+  & [data-tab-of="settings"] { --pp-c: var(--pp-4); }
+  & [data-tab-of="lens.action-board/action-board-task"]:has(.lens-tab-sign > svg) { --pp-c: var(--pp-sheet); }
+
+  & :is(.lens-header-pane-tab-label > .lens-tab-glyph, .lens-header-pane-tab-label > .lens-tab-sign, .lens-tab-sign-of > svg:not(.lens-pane-tab-avatar), .lens-tab-sign-of > .lens-tab-sign) {
+    box-sizing: border-box; inline-size: 23px; block-size: 23px; padding: 4.5px; border-radius: 7px 9px 6px 8px; background: var(--pp-c); box-shadow: 0 1px 2px var(--pp-far), inset 0 1px 0 var(--pp-cut); color: var(--lens-text-primary);
+  }
+  & .lens-tab-sign:has(> svg) { display: block; & > svg { display: block; inline-size: 100%; block-size: 100%; } & ~ :is(svg, .lens-tab-glyph):not(.lens-pane-tab-avatar) { display: none; } }
+  & :is(.lens-header-pane-tab-label, .lens-tab-sign-of) > .lens-pane-tab-avatar { inline-size: 21px; block-size: 21px; border-radius: 6px; }
+}
+
+/* In little width there is only room for the signs, and what is drawn out lies over the page. */
+@media (max-width: 999px) {
+  :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] {
+    --pp-index: 48px; --pp-left: 6px;
+    & > .pp-window-fold { display: none; }
+    & .lens-tiled-root > .lens-tiled-rail-spacer { order: 3; inline-size: var(--pp-index); margin: 0; }
+    & .lens-tiled-root > .lens-tiled-rail[data-narrow-overlay="true"] { inset: 8px 0 0 auto; inline-size: min(22rem, 100% - 3rem); margin: 42px 0 0; }
+  }
+}
+
+/* The dividers. The rail is one column beside the book; opened, its lists lie between the two. */
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] .lens-tiled-root > .lens-tiled-rail {
+  margin: calc(var(--pp-top) - 8px) 0 0; border-radius: 0; background: none; box-shadow: none; overflow: visible;
+  &::after { content: none; }
+  &[data-rail-mode="expanded"] { min-inline-size: calc(var(--pp-index) + 13.5rem); }
+  &:not([data-narrow-overlay])[data-rail-mode="spine"] { inline-size: var(--pp-index); }
+  & :is(.lens-rail-frame, .lens-rail-pane) { overflow: visible; background: none; }
+
+  & .lens-lr {
+    --pp-row: 42px; --pp-n: 1;
+    display: grid; grid-template: auto auto auto minmax(0, 1fr) auto auto / minmax(0, 1fr) var(--pp-index); inline-size: 100%; block-size: 100%; position: relative;
+    &:has(.lens-lr-icon:nth-child(2)) { --pp-n: 2; } &:has(.lens-lr-icon:nth-child(3)) { --pp-n: 3; } &:has(.lens-lr-icon:nth-child(4)) { --pp-n: 4; } &:has(.lens-lr-icon:nth-child(5)) { --pp-n: 5; }
+    &:has(.lens-lr-icon:nth-child(6)) { --pp-n: 6; } &:has(.lens-lr-icon:nth-child(7)) { --pp-n: 7; } &:has(.lens-lr-icon:nth-child(8)) { --pp-n: 8; } &:has(.lens-lr-icon:nth-child(9)) { --pp-n: 9; }
+    & .lens-lr-drawer, & .lens-lr-base, & .lens-lr-foot { display: contents; }
+    & > :not(.lens-lr-drawer, .lens-lr-foot, .lens-lr-top) { grid-column: 1; }
+    & > .lens-lr-new { grid-row: 1; margin-block-start: 1rem; margin-inline: .75rem 3.5rem; }
+    & .lens-lr-search { grid-area: 1 / 1; align-self: end; justify-self: end; margin-inline-end: 1.25rem; }
+    & > :is(.lens-lr-two, .lens-lr-where, .lens-lr-stack) { grid-row: 2; margin-inline: .875rem 1.125rem; }
+    & > .lens-lr-deck { grid-row: 4; margin-inline: 6px .625rem; }
+    & .lens-lr-lift { grid-area: 5 / 1; margin-inline: 6px .625rem; & > .lens-lr-panel { background: none; } }
+    & .lens-lr-foot > :not(.lens-lr-settings) { grid-area: 6 / 1; margin: 0 1.125rem 1.25rem .875rem; }
+    &::before { content: ""; position: absolute; inset: 8px calc(var(--pp-index) + 8px) 14px 6px; z-index: -1; border-radius: 4px 4px 12px 4px; background: var(--pp-under); box-shadow: 0 0 0 1px var(--pp-edge), 0 10px 16px -9px var(--pp-near); }
+    & .lens-lr-pull, & .lens-lr-lift[data-drawn="names"] { display: none; }
+  }
+
+  /* One divider: its sign, its name, and a corner that says that something waits. */
+  & .lens-lr-icons, & .lens-lr-drawer[data-up] .lens-lr-icons {
+    grid-area: 1 / 2 / -1 / 3; align-self: start; display: grid; grid-auto-flow: row; grid-auto-rows: auto; gap: 4px; block-size: auto; margin: 18px 0 0 -10px; opacity: 1; visibility: visible; transform: none;
+  }
+  & :is(.lens-lr-icon, .lens-lr-settings):is(button) {
+    position: relative; z-index: 1; display: flex; align-items: center; justify-content: flex-start; gap: 8px; box-sizing: border-box; block-size: calc(var(--pp-row) - 4px); min-block-size: 0; inline-size: calc(var(--pp-index) - 8px); padding: 0 6px 0 19px; margin: 0;
+    border-radius: 0 9px 9px 0; background: var(--pp-c, var(--pp-3)); box-shadow: 0 2px 5px -1px var(--pp-far), inset 0 1px 0 var(--pp-cut); color: var(--lens-text-primary); font-size: var(--lens-text-note); transition: inline-size .2s;
+    &::before { content: none; }
+    &:hover { inline-size: var(--pp-index); }
+    & > :is(.lens-lr-mark, svg), & > .lens-lr-mark > * { inline-size: 17px; block-size: 17px; color: inherit; }
+    &[aria-current] { z-index: 3; margin-inline-start: 2px; inline-size: calc(var(--pp-index) + 3px); background: var(--pp-page); box-shadow: 4px 3px 7px -3px var(--pp-near), 0 0 0 1px var(--pp-edge); clip-path: inset(-6px -12px -10px 0); font-weight: 540; }
+    &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: -3px; }
+  }
+  & .lens-lr-icon::after { content: attr(aria-label); min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .lens-lr-icon[aria-label="Action Board"]::after { content: "Board"; }
+  & .lens-lr-icon[aria-label="All pages"]::after { content: "More"; }
+  & .lens-lr-icon .lens-lr-unseen { inset: 5px 6px auto auto; inline-size: 8px; block-size: 8px; background: var(--lens-warning); }
+  & .lens-lr-icon:nth-child(5n + 1) { --pp-c: var(--pp-0); } & .lens-lr-icon:nth-child(5n + 2) { --pp-c: var(--pp-1); } & .lens-lr-icon:nth-child(5n + 4) { --pp-c: var(--pp-0); } & .lens-lr-icon:nth-child(5n) { --pp-c: var(--pp-4); }
+  & .lens-lr-icon[data-page$=":nexus-agents"] { --pp-c: var(--pp-0); } & .lens-lr-icon[data-page$=":nexus-jobs"] { --pp-c: var(--pp-1); } & .lens-lr-icon[data-page$=":action-board"] { --pp-c: var(--pp-2); } & .lens-lr-icon[data-page$=":projects-dashboard"] { --pp-c: var(--pp-1); } & .lens-lr-icon[data-page="files"] { --pp-c: var(--pp-2); }
+  & .lens-lr-icon:last-child { --pp-c: var(--pp-3); }
+  & .lens-lr-settings:is(button) { grid-area: 1 / 2 / -1 / 3; margin: calc(18px + var(--pp-n) * var(--pp-row)) 0 0 -10px; --pp-c: var(--pp-4); & > span { display: block; flex: none; } &[aria-current] { margin-inline-start: -8px; } }
+
+  /* The lists are drawn out by the key of the window; the pocket at the foot is the button of access.css. */
+  & .lens-lr-top { display: contents; & :is(h2, .lens-rail-mark) { display: none; } }
+}
+
+/* Only the signs. */
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"][data-window-signs] .lens-tiled-rail { & .lens-lr-icon::after { content: none; } & .lens-lr.lens-lr .lens-lr-settings > span { display: none; } }
+
+/* Only the dividers: the lists are behind the key of the window. */
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] .lens-tiled-rail .lens-lr[data-folded] {
+  grid-template: minmax(0, 1fr) / var(--pp-index);
+  & > :not(.lens-lr-drawer, .lens-lr-foot) { grid-column: 1; }
+  & .lens-lr-icons, & .lens-lr-drawer[data-up] .lens-lr-icons, & .lens-lr-settings:is(button) { grid-area: 1 / 1; }
+  &::before, & .lens-lr-deck, & .lens-lr-stack { display: none; }
+  & .lens-lr-settings > span { display: block; }
+  & .lens-lr-new:is(button) {
+    grid-area: 1 / 1; align-self: start; display: flex; justify-content: flex-start; gap: 8px; inline-size: calc(var(--pp-index) - 14px); block-size: 34px; margin: calc(26px + (var(--pp-n) + 1) * var(--pp-row)) 0 0 0; padding: 0 0 0 9px; color: var(--lens-text-secondary); font-size: var(--lens-text-note);
+    &::before { content: none; }
+    & > span { display: none; }
+    &::after { content: "New chat"; }
+  }
+}
+
+@media (max-width: 999px) {
+  :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] .lens-tiled-rail.lens-tiled-rail { & .lens-lr-icon::after { content: none; } & .lens-lr.lens-lr .lens-lr-settings > span { display: none; } }
+}
+/* Only the signs: the last word goes as well. */
+:root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"][data-window-signs] .lens-tiled-rail .lens-lr[data-folded] .lens-lr-new:is(button)::after { content: none; }
+@media (max-width: 999px) { :root:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="paper"] .lens-tiled-rail .lens-lr[data-folded] .lens-lr-new:is(button)::after { content: none; } }

@@ -1,7 +1,7 @@
 /** What a movement needs that lays the page out once: where everything stood, how far each piece
  * of a page has to be carried from there, and a way to give back what was changed for it. */
 
-import { moving } from "./moving";
+import { afterFirstPicture, moving } from "./moving";
 
 export type Places = Map<Element, DOMRect>;
 export type Axis = "x" | "y";
@@ -46,6 +46,16 @@ function isDrawn(element: Element): boolean {
       parseFloat(look[`border${side}Width`]) > 0 && look[`border${side}Style`] !== "none" && !CLEAR.test(color));
 }
 
+/** What draws or cuts for all it holds: a table draws the lines between its rows itself, and a small box shows only so much.
+ * Looked into, each piece would be held back by another way at its end, and a row would come apart. */
+function holdsTogether(element: Element, height: number, page: number): boolean {
+  const { display, overflowX } = getComputedStyle(element);
+  if (display === "table") return true;
+  if (overflowX === "visible" || overflowX === "" || height > 2 * page) return false;
+  // One as tall as the page is opened, unless it leaves something out.
+  return height <= 0.9 * page || element.scrollWidth > element.clientWidth + 1;
+}
+
 type Room = { left: number; right: number };
 const within = (room: Room, box: DOMRect): Room => ({ left: Math.max(room.left, box.left), right: Math.min(room.right, box.right) });
 
@@ -77,6 +87,14 @@ export class LaidOnce {
     );
     this.moves.push(moving(move));
     return move;
+  }
+
+  /** Whatever moves waits at its beginning until the page has been painted there once: laying it out takes time,
+   * and that time would be missing from the movement. */
+  startSeen() {
+    const waits = [...this.moves];
+    for (const move of waits) move.pause();
+    this.onSettle(afterFirstPicture(() => { for (const move of waits) move.play(); }));
   }
 
   /** Everything is at its place. */
@@ -117,7 +135,7 @@ export class LaidOnce {
         // A long page is carried by what is seen of it: as one piece all of it would be painted.
         const says = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
         const whole = says || (Math.abs(size(from) - size(to)) < 1 && to.height <= 2 * tall) ||
-          (axis === "x" && to.width < box.width - 2 * EDGE && to.height <= tall && isDrawn(element));
+          (axis === "x" && to.width < box.width - 2 * EDGE && ((to.height <= tall && isDrawn(element)) || (Math.abs(away(element)) >= 1 && holdsTogether(element, to.height, tall))));
         if (inner.length && !whole && !beside) look(element, room);
         else ways.set(element, held ? Math.min(Math.max(away(element), Math.min(0, room.left - to.left)), Math.max(0, room.right - to.right)) : away(element));
       }

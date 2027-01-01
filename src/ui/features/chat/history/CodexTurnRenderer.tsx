@@ -136,6 +136,7 @@ export function renderCodexTurn({
                 data-chat-row-id={item.item.id}
               >
                 {parts?.message(item) ?? <ChatTurn
+                  rowId={item.item.id}
                   role={item.item.role}
                   content={item.item.content}
                   timestamp={item.item.timestamp}

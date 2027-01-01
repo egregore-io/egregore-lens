@@ -256,7 +256,6 @@
   min-height: 0;
   overflow: auto;
   padding: 12px;
-  scrollbar-width: thin;
   scrollbar-color: var(--lv-on) transparent;
 }
 
@@ -996,7 +995,6 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
   scrollbar-color: var(--lv-on) transparent;
   align-content: start;
   display: grid;

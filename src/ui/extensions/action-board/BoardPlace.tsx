@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { useTicketOwnerDisplay } from "@/ui/extensions/host";
 import { namedParts, ThemeView } from "@/ui/theme-views/ThemeView";
 import { useThemeViews } from "@/ui/theme-views/themeViews";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { captureBoardIntent, itemKind, itemScope, reportBoardGesture, useActionColumnsRevision, type BoardIntent } from "./actionBoardColumns";
 import { useListContext } from "./ActionBoardList";
 import { filterListItems, type ListFilter } from "./actionBoardListModel";
@@ -9,16 +10,18 @@ import { actionDisplayTitle, statusLabel, type ActionItem, type ActionStatus } f
 import { backendRefusalText } from "./actionBoardStore";
 import { globalDropTarget, statusColumns, UNPLACED } from "./BoardColumnsViewport";
 import { takesMove } from "./manualMove";
-import { StageRoom } from "./stageRoom";
+import { CLOSED_STAGE, StageRoom } from "./stageRoom";
 import { inLibraryStage, type LibraryStage } from "./boardLibraryModel";
 
 const PARTS = namedParts("Toolbar", "Tracks", "Tickets", "NewTicket");
 export type BoardParts = Record<keyof typeof PARTS, ReactNode>;
 
 const Scroll = createContext("");
-/** The part of the board that scrolls. With `stageRoom` no open stage is narrower than so many rem: as many stay open as fit, the others close to their number and name. */
-const BoardScroll = ({ stageRoom = 0, children }: { stageRoom?: number; children?: ReactNode }) =>
-  <StageRoom.Provider value={stageRoom}><div className={useContext(Scroll)}>{children}</div></StageRoom.Provider>;
+/** The part of the board that scrolls. With `stageRoom` no open stage is narrower than so many rem: as many stay open as fit, the others close to their number and name. With `closedElsewhere` the view lays those out of the row. With `cards` a stage shows so many at once, and a key for all. `look` names the view for its own styles. */
+const BoardScroll = ({ stageRoom = 0, closedElsewhere = false, cards = 0, look, children }: { look?: string; stageRoom?: number; closedElsewhere?: boolean; cards?: number; children?: ReactNode }) => {
+  const room = useMemo(() => ({ open: stageRoom, closed: closedElsewhere ? 0 : CLOSED_STAGE, cards }), [stageRoom, closedElsewhere, cards]);
+  return <StageRoom.Provider value={room}><div className={useContext(Scroll)} data-look={look}>{children}</div></StageRoom.Provider>;
+};
 const COMPONENTS = { ...PARTS, BoardScroll };
 export type BoardOffer = typeof COMPONENTS;
 
@@ -38,10 +41,11 @@ type Shown = {
 /** A ticket as a view gets it. */
 type ShownTicket = Readonly<{ id: string; ref: string | null; title: string; stage: { id: string; name: string; kind: string }; owner: string | null; priority: string | null; project: string | null }>;
 
-/** The board, drawn by the theme when it brings a view for it. */
+/** The board, drawn by the theme when it brings a view for it. On the phone it has one form in every theme. */
 export function BoardPlace({ shown, parts, children }: { shown: Shown; parts: BoardParts; children: ReactNode }) {
   // Without a view nothing below is worked out.
-  return useThemeViews().views.board ? <Themed shown={shown} parts={parts}>{children}</Themed> : <>{children}</>;
+  const phone = usePhoneLayout(), themed = Boolean(useThemeViews().views.board);
+  return themed && !phone ? <Themed shown={shown} parts={parts}>{children}</Themed> : <>{children}</>;
 }
 
 function Themed({ shown, parts, children }: { shown: Shown; parts: BoardParts; children: ReactNode }) {

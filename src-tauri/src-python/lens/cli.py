@@ -1298,6 +1298,9 @@ async def execute(args, client, stdin) -> None:
                 "origin": {"type": "user" if args.caller.kind == "user" else "agent", "id": args.caller.id}}
         if args.assignee:
             item["assignee"] = {"type": "user", "id": args.assignee}
+        if getattr(args, "reviewer", None):
+            raw_rev = str(args.reviewer).strip()
+            item["reviewerId"] = "" if raw_rev.lower() == "none" else raw_rev
         create_payload: dict[str, Any] = {"item": item}
         if dedupe_resolution is not None:
             create_payload["dedupe_resolution"] = dedupe_resolution
@@ -1333,6 +1336,12 @@ async def execute(args, client, stdin) -> None:
         for link in links or []:
             print(f"{link['toType']}: {link['toRef']}")
         print("type: " + ((item.get("metadata") or {}).get("ticketType") or "issue"))
+        active_rev_id = ((item.get("activeReview") or {}).get("reviewerId") or "").strip() if isinstance(item.get("activeReview"), dict) else ""
+        planned_rev_id = str(item.get("plannedReviewerId") or "").strip()
+        if str(item.get("status") or "") == "in_review" and active_rev_id:
+            print(f"reviewer: {active_rev_id}")
+        elif item.get("status") not in ("in_review", "done", "cancelled") and planned_rev_id:
+            print(f"reviewer: {planned_rev_id} (will review it)")
         jira_meta = (item.get("metadata") or {}).get("jira") if isinstance(item.get("metadata"), dict) else None
         if isinstance(jira_meta, dict) and jira_meta.get("issueKey"):
             print(f"jira: {jira_meta['issueKey']} ({jira_meta.get('syncState', 'synced')}) {jira_meta.get('url', '')}")
@@ -1400,12 +1409,37 @@ async def execute(args, client, stdin) -> None:
             "expected_project_id": item.get("egregoreProjectId") or "", "expected_updated_at": item["updatedAt"],
         })
     elif verb == "update":
-        body = update_body(args.text)
-        check_manual_entry("update", args.text)
-        result = await client.invoke("projects.action_item_update_add", {
-            "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.id or args.caller.name, "source": "cli",
-            "expected_project_id": item.get("egregoreProjectId") or "",
-        })
+        raw_text = getattr(args, "text", None)
+        raw_reviewer = getattr(args, "reviewer", None)
+        if not raw_text and not raw_reviewer:
+            raise CliError("give an update message or --reviewer")
+        body: str | None = None
+        if raw_text:
+            body = update_body(raw_text)
+            check_manual_entry("update", raw_text)
+        if raw_reviewer:
+            rev_val = "" if raw_reviewer.strip().lower() == "none" else raw_reviewer.strip()
+            update_payload: dict[str, Any] = {
+                "id": item["id"],
+                "patch": {"reviewerId": rev_val},
+                "expected_updated_at": item["updatedAt"],
+                "expected_project_id": item.get("egregoreProjectId") or "",
+                "update_author": args.caller.id or args.caller.name,
+                "update_source": "cli",
+            }
+            if body is not None and args.kind == "note":
+                update_payload["update_note"] = body
+            result = await client.invoke("projects.action_item_update", update_payload)
+            if body is not None and args.kind != "note":
+                await client.invoke("projects.action_item_update_add", {
+                    "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.id or args.caller.name, "source": "cli",
+                    "expected_project_id": item.get("egregoreProjectId") or "",
+                })
+        else:
+            result = await client.invoke("projects.action_item_update_add", {
+                "item_id": item["id"], "body": body, "kind": args.kind, "author": args.caller.id or args.caller.name, "source": "cli",
+                "expected_project_id": item.get("egregoreProjectId") or "",
+            })
     elif verb == "archive":
         canonical_id = None
         if getattr(args, "canonical", None):
@@ -1453,9 +1487,8 @@ async def execute(args, client, stdin) -> None:
         if verb == "status":
             patch = {"status": args.state}
             if args.reviewer:
-                if args.state != "in_review":
-                    raise CliError("--reviewer goes with in_review")
-                patch["reviewerId"] = args.reviewer
+                raw_rev = str(args.reviewer).strip()
+                patch["reviewerId"] = "" if raw_rev.lower() == "none" else raw_rev
         elif verb == "project":
             project_id, name = await _required_project(client, args.project)
             patch, note = {"egregoreProjectId": project_id}, f"Project changed to {name}"
@@ -1648,11 +1681,12 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--reviewer", dest="reviewer_id", type=nonempty)
             command.add_argument("--operation", choices=("ask", "expire", "sent", "escalate"), default="ask")
         if verb == "update":
-            command.add_argument("text")
+            command.add_argument("text", nargs="?", default=None)
             command.add_argument("--kind", choices=KINDS, default="note")
+            command.add_argument("--reviewer", type=nonempty, help="Who will review this ticket (an agent, 'you', or 'none' to clear)")
         if verb == "status":
             command.add_argument("state", choices=STATES)
-            command.add_argument("--reviewer", type=nonempty, help="With in_review: who is asked to review it, an agent, or 'you' for the person who uses Lens. Name somebody, or the ticket says that nobody is asked yet.")
+            command.add_argument("--reviewer", type=nonempty, help="Who will review it (with in_review, overrides for this round; otherwise sets the ticket's reviewer; 'you' or 'none')")
             command.add_argument("--confirm-document", dest="confirm_document", action="store_true", help="With in_review: confirm your change document is up to date and send to the reviewer")
         if verb in ("title", "create"):
             if verb == "create":
@@ -1689,6 +1723,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--type", required=True, choices=("issue","bug","feature","idea","research","other"))
             command.add_argument("--parent", type=nonempty)
             command.add_argument("--assignee", type=nonempty)
+            command.add_argument("--reviewer", type=nonempty, help="Who will review this ticket (an agent or 'you')")
             command.add_argument("--priority", default="medium")
             command.add_argument("--status", choices=STATES, default="todo")
             command.add_argument("--label", action="append")

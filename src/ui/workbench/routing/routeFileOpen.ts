@@ -1,3 +1,4 @@
+import { deliberateMainTabActive, openAsTabInMain } from "@/stores/workbench/layout/deliberateMainTab";
 import { getLensRuntime, lensRuntimeVisit } from "@/runtime";
 import { mockupEntryPath } from "@/ui/features/mockups/mockupPaths";
 import { openMockupInPane } from "./openMockup";
@@ -22,6 +23,8 @@ export function routeFileOpen(path: string, files: () => boolean | void, sourceA
   } catch {
     return files() !== false;
   }
+  // The original synchronous tab scope ends while the owner lookup is pending.
+  const asTab = deliberateMainTabActive();
   const installed = lensRuntimeVisit();
   const workspace = runtime.workspace;
   const active = () => current === visit && installed === lensRuntimeVisit();
@@ -32,7 +35,8 @@ export function routeFileOpen(path: string, files: () => boolean | void, sourceA
       const result = await workspace.readTree(marker, { maxDepth: 0, maxItems: 1 }).catch(() => null);
       if (!active()) return;
       if (result?.root && !result.root.is_dir && result.root.name === ".mockup-owner") {
-        open(path);
+        if (asTab) openAsTabInMain(() => open(path));
+        else open(path);
         return;
       }
     }

@@ -17,7 +17,7 @@ export type PagesView = Readonly<{
   /** What else is new: a page, or an answer of `who`. */
   also: readonly Readonly<{ key: string; section: string | null; who: string | null; title: string; about: string; open(): void }>[];
   /** Every kind of page. `news`: there is something unread in it. */
-  kinds: readonly Readonly<{ id: string; name: string; count: number; news: boolean; open(): void }>[];
+  kinds: readonly Readonly<{ id: string; name: string; count: number; news: boolean; open(): void; /** The last three that changed. */ latest: readonly Readonly<{ key: string; title: string; when: string; news: boolean; open(): void }>[] }>[];
   create(): void;
 }>;
 

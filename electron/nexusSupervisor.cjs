@@ -53,6 +53,21 @@ const KNOWN_STDERR_SIGNATURES = [
     includeProxyReason: true,
   },
   {
+    code: "gateway_readiness_timeout",
+    pattern: /gateway did not become ready on port/i,
+    text: "gateway_readiness_timeout: Gateway did not become ready before its startup deadline.",
+  },
+  {
+    code: "gateway_shutdown_timeout",
+    pattern: /Gateway shutdown exceeded its deadline/i,
+    text: "gateway_shutdown_timeout: Gateway shutdown exceeded its deadline.",
+  },
+  {
+    code: "gateway_port_exhausted",
+    pattern: /no free Nexus gateway port/i,
+    text: "gateway_port_exhausted: No free local Gateway port in range 4100-4110.",
+  },
+  {
     code: "port_in_use",
     pattern: /\bEADDRINUSE\b|address already in use/i,
     text: "port_in_use: Another process is already using the Nexus port.",
@@ -211,6 +226,7 @@ const DEFAULT_INITIAL_BACKOFF_MS = 500;
 const DEFAULT_MAX_BACKOFF_MS = 15_000;
 const DEFAULT_CRASH_LOOP_WINDOW_MS = 60_000;
 const DEFAULT_MAX_CRASH_LOOP_RESTARTS = 5;
+const MAX_STARTUP_TIMEOUTS = 3;
 const DEFAULT_HEALTHY_RESET_MS = 10_000;
 // Nexus gives itself five seconds to shut down in order.
 const DEFAULT_STOP_TIMEOUT_MS = 8_000;
@@ -571,14 +587,10 @@ function probeDaemonIpcEndpoint(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS
 }
 
 /**
- * Probe the running daemon's version over its local IPC endpoint (falling back to legacy `instance.json`).
+ * Only a reply from the running daemon can establish desktop compatibility.
  */
-async function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS) {
+async function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_MS, expectedBoot = null) {
   const instance = readJsonFileSync(path.join(nexusHome, "instance.json"));
-  const instanceVersion =
-    typeof instance?.version === "string" && instance.version.trim()
-      ? instance.version.trim()
-      : null;
   const instancePid = Number.isSafeInteger(instance?.pid) && instance.pid > 0 ? instance.pid : null;
 
   const info = readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
@@ -591,20 +603,25 @@ async function probeDaemonVersion(nexusHome, timeoutMs = DEFAULT_HEALTH_TIMEOUT_
           ? info.socket_path.trim()
           : "";
   const endpointPid = Number.isSafeInteger(info?.pid) && info.pid > 0 ? info.pid : instancePid;
+  const pending = { version: null, pid: endpointPid, pending: true };
+  if (expectedBoot && (info?.daemonBootId || info?.daemon_boot_id) !== expectedBoot) return pending;
   if (!info || !rawPath || !isValidIpcEndpointPath(rawPath) || typeof info.token !== "string" || !info.token) {
-    return Promise.resolve({ version: instanceVersion, pid: endpointPid });
+    return pending;
   }
 
   try {
     const { askNexus } = require("./sharedDiscussionsHost.bundle.cjs");
-    const { result } = await askNexus({ ...info, path: rawPath },
+    const { result, error } = await askNexus({ ...info, path: rawPath },
       { mode: "query", method: "agent.doctor", params: {} }, undefined, timeoutMs);
-    const version = result?.daemonVersion ?? result?.daemon_version;
-    if (typeof version === "string" && version.trim()) return { version: version.trim(), pid: endpointPid };
-  } catch {
-    // Older daemons may only provide the instance file.
+    if (error || !result || typeof result !== "object" || Array.isArray(result)) return pending;
+    const version = result.daemonVersion ?? result.daemon_version;
+    if (version == null || (typeof version === "string" && !version.trim())) {
+      return { version: null, pid: endpointPid };
+    }
+    return parseSemverTuple(version) ? { version: version.trim(), pid: endpointPid } : pending;
+  } catch (error) {
+    return error?.missingDesktopRegistration === true ? { version: null, pid: endpointPid } : pending;
   }
-  return { version: instanceVersion, pid: endpointPid };
 }
 
 /**
@@ -701,7 +718,25 @@ function createJsonlLogger(logFilePath, writeStderr) {
     }
     if (writeStderr) {
       try {
-        writeStderr(`[lens-nexus-supervisor] ${entry.event} state=${entry.state} ownership=${entry.ownership}${entry.reason ? ` reason=${entry.reason}` : ""}\n`);
+        const parts = [
+          `[lens-nexus-supervisor] ${entry.event}`,
+          `state=${entry.state}`,
+          `ownership=${entry.ownership}`,
+        ];
+        if (entry.reason) parts.push(`reason=${entry.reason}`);
+        if (entry.event === "lens.nexus.supervisor.gateway_exit" || entry.event === "lens.nexus.supervisor.exit") {
+          if (entry.event === "lens.nexus.supervisor.exit" && entry.pid != null) parts.push(`pid=${entry.pid}`);
+          parts.push(`code=${entry.code ?? "null"}`);
+          parts.push(`signal=${entry.signal ?? "null"}`);
+          if (typeof entry.startupElapsedMs === "number") {
+            parts.push(`startupElapsedMs=${entry.startupElapsedMs}`);
+          }
+          if (typeof entry.previousStopForced === "boolean") {
+            parts.push(`previousStopForced=${entry.previousStopForced}`);
+          }
+          if (entry.diagnostic) parts.push(`diagnostic=${JSON.stringify(entry.diagnostic)}`);
+        }
+        writeStderr(`${parts.join(" ")}\n`);
       } catch {
         // ignore
       }
@@ -726,14 +761,17 @@ function detectExternalSystemdInstall({ env = process.env, nexusHome } = {}) {
   if (!nexusHome || path.resolve(nexusHome) !== defaultHomeNexus) {
     return { detected: false, marker: null };
   }
+  const unitDir = path.join(env.XDG_CONFIG_HOME || path.join(candidateHome, ".config"), "systemd", "user");
   const markers = [
-    path.join(candidateHome, ".config", "systemd", "user", "nexus-daemon.service"),
-    path.join(candidateHome, ".config", "systemd", "user", "nexus-gateway.service"),
+    path.join(unitDir, "nexus-daemon.service"),
+    path.join(unitDir, "nexus-gateway.service"),
+    path.join(unitDir, "nexus-daemon.service.d"),
+    path.join(unitDir, "nexus-gateway.service.d"),
     path.join(candidateHome, ".local", "state", "nexus", "current"),
   ];
   for (const marker of markers) {
     try {
-      if (fs.existsSync(marker)) {
+      if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
         return { detected: true, marker };
       }
     } catch {
@@ -839,7 +877,9 @@ function createNexusSupervisor(options = {}) {
   let serviceForeignRefused = false;
   let child = null;
   let gatewayChild = null;
+  let gatewayStartedAtMs = null;
   let gatewayDrain = null;
+  let previousStopForced = null;
   let pluginsReady = false;
   let daemonEnv = null;
   let stopping = false;
@@ -857,6 +897,7 @@ function createNexusSupervisor(options = {}) {
   let restartCount = 0;
   let backoffAttempt = 0;
   let crashTimestamps = [];
+  let startupTimeouts = 0;
 
   let resolvedRuntime = null;
   let lastError = null;
@@ -869,6 +910,7 @@ function createNexusSupervisor(options = {}) {
   let incompatibleStore = null;
   let lastHealth = null;
   let daemonBootId = null;
+  let verifiedBoot = null;
   let adoptedPid = null;
   let healthCheckInFlight = null;
   let busy = false;
@@ -975,6 +1017,7 @@ function createNexusSupervisor(options = {}) {
   function setState(nextState, event, extra = {}) {
     const prev = state;
     state = nextState;
+    if (nextState === "healthy") startupTimeouts = 0;
     if (event) {
       emitLog(event, { prevState: prev, ...extra });
     }
@@ -1116,7 +1159,12 @@ function createNexusSupervisor(options = {}) {
     if (!gatewayChild) return gatewayDrain;
     const old = gatewayChild;
     gatewayChild = null;
-    gatewayDrain = stopChildGracefully(old, { timeoutMs }).finally(() => { gatewayDrain = null; });
+    gatewayDrain = stopChildGracefully(old, { timeoutMs })
+      .then((outcome) => {
+        previousStopForced = Boolean(outcome?.forced);
+        return outcome;
+      })
+      .finally(() => { gatewayDrain = null; });
     return gatewayDrain;
   }
 
@@ -1185,6 +1233,8 @@ function createNexusSupervisor(options = {}) {
     if (gatewayChild !== worker || child !== activeDaemon || stopping || genRef() !== meta.gen) return;
     gatewayChild = null;
     const diagnostic = summarizeKnownDiagnostics(gatewayStderrTail);
+    const startupElapsedMs =
+      typeof gatewayStartedAtMs === "number" ? Math.max(0, Date.now() - gatewayStartedAtMs) : null;
     lastError = diagnostic ? `${error}: ${diagnostic}` : error;
     const optional = await gatewayOptionalFor(lastHealth?.ipc);
     if (child !== activeDaemon || stopping || genRef() !== meta.gen) return;
@@ -1200,6 +1250,8 @@ function createNexusSupervisor(options = {}) {
         gatewayPid: worker.pid ?? null,
         code: meta.code ?? null,
         signal: meta.signal ?? null,
+        startupElapsedMs,
+        previousStopForced,
         error,
         diagnostic: diagnostic || null,
         gatewayDegraded: true,
@@ -1221,6 +1273,8 @@ function createNexusSupervisor(options = {}) {
       gatewayPid: worker.pid ?? null,
       code: meta.code ?? null,
       signal: meta.signal ?? null,
+      startupElapsedMs,
+      previousStopForced,
       error,
       diagnostic: diagnostic || null,
     });
@@ -1230,6 +1284,15 @@ function createNexusSupervisor(options = {}) {
 
   function genRef() {
     return generation;
+  }
+
+  // On Linux Nexus supervises the pinned entry itself. A competing
+  // Electron child cannot prove it belongs to that supervisor.
+  function daemonOwnsGateway(ipc) {
+    const dir = resolvedRuntime?.bundleDir;
+    return platform === "linux" && dir && (child || (ownership === "adopted" && matchesBundledDaemon(ipc)))
+      && fs.existsSync(path.join(dir, "node-runtime", "node"))
+      && fs.existsSync(path.join(dir, "gateway", "scripts", "nexus-gateway.mjs"));
   }
 
   function launchGateway(gen, activeDaemon) {
@@ -1248,6 +1311,7 @@ function createNexusSupervisor(options = {}) {
       windowsHide: true,
     });
     gatewayChild = worker;
+    gatewayStartedAtMs = Date.now();
     emitLog("lens.nexus.supervisor.gateway_start", { gatewayPid: worker.pid });
     worker.stderr?.on("data", chunk => {
       // Keep child stderr strictly in memory for allowlist classification; never forward raw chunks.
@@ -1303,7 +1367,7 @@ function createNexusSupervisor(options = {}) {
     const worker = gatewayChild;
     const url = gatewayUrl || gatewayRecord()?.url;
     const gatewayOptional = await gatewayOptionalFor(ipc);
-    const httpProbe = !url && (gatewayChild || !requireGateway)
+    const httpProbe = !url && (gatewayChild || !requireGateway || daemonOwnsGateway(ipc))
       ? { ok: false, reason: "gateway_not_published", ...(!gatewayChild && !requireGateway ? { skipped: true } : {}) }
       : await probeHttpFn(url || "", healthPathForRuntime(), healthTimeoutMs);
     const ok = ownership === "service" || gatewayOptional
@@ -1367,7 +1431,8 @@ function createNexusSupervisor(options = {}) {
       if (stopping || gen !== generation || child !== activeChild || restartTimer || state === "failed") return false;
       // A null child is a Gateway-only repair. Recheck the same daemon
       // before every spawn, including retries after a Gateway exit.
-      if (!activeChild && !matchesBundledDaemon(probe.ipc)) {
+      if (!activeChild && (!matchesBundledDaemon(probe.ipc) ||
+          verifiedBoot?.gen !== gen || verifiedBoot.id !== probe.ipc.daemonBootId)) {
         await stopGateway();
         if (!stopping && gen === generation) waitForExternalDaemon(gen, "daemon_changed", probe);
         return false;
@@ -1393,7 +1458,7 @@ function createNexusSupervisor(options = {}) {
         if (stopping || gen !== generation || child !== activeChild) return false;
         pluginsReady = true;
       }
-      if (requireGateway && probe.ipc?.ok && !gatewayUrl && !gatewayChild && !gatewayRecord()
+      if (requireGateway && probe.ipc?.ok && !gatewayUrl && !gatewayChild && !daemonOwnsGateway(probe.ipc) && !gatewayRecord()
           && fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"))) {
         try {
           launchGateway(gen, activeChild);
@@ -1475,6 +1540,11 @@ function createNexusSupervisor(options = {}) {
         await stopGateway();
         if (!stopping && gen === generation) waitForExternalDaemon(gen, "daemon_changed", probe);
         return statusSnapshot();
+      }
+      if (!daemon && ownership === "adopted" && probe.ipc?.ok) {
+        const blocked = await checkExternalVersion(gen, probe, "health_recovery");
+        if (blocked) return blocked;
+        if (state === "unhealthy" && canRepairGateway(probe.ipc)) return repairGateway(gen);
       }
       if (probe.ok) {
         if (
@@ -1567,6 +1637,19 @@ function createNexusSupervisor(options = {}) {
 
   function scheduleRestart(gen, reason, gatewayOnly = false) {
     if (stopping || gen !== generation) return;
+    // Slow startup failures can age out of the rolling crash window forever.
+    // Only count actual retries, never a busy Gateway still setting up.
+    if (reason === "startup_timeout" && ++startupTimeouts >= MAX_STARTUP_TIMEOUTS) {
+      lastError = lastHealth?.reason === "gateway_not_published"
+        ? "Nexus could not start. The Gateway did not become available."
+        : "Nexus could not start in time.";
+      clearTimers();
+      setState("failed", "lens.nexus.supervisor.startup_exhausted", {
+        attempts: startupTimeouts,
+        reason: lastHealth?.reason || reason,
+      });
+      return;
+    }
     const now = Date.now();
     crashTimestamps = crashTimestamps.filter((ts) => now - ts <= crashLoopWindowMs);
     crashTimestamps.push(now);
@@ -1639,7 +1722,8 @@ function createNexusSupervisor(options = {}) {
     ownership = "adopted";
     consecutiveFailures = Math.max(consecutiveFailures, 1);
     healthySinceMs = null;
-    lastError = `External systemd-managed Nexus (${externalSystemd.marker || "adopt-only"}) is not healthy yet (${probe?.reason || reason}); waiting read-only without spawning.`;
+    lastError = reason === "checking_version" ? "Waiting for Nexus to confirm its version." :
+      `External systemd-managed Nexus (${externalSystemd.marker || "adopt-only"}) is not healthy yet (${probe?.reason || reason}); waiting read-only without spawning.`;
     setState("unhealthy", "lens.nexus.supervisor.adopt_only_waiting", {
       reason: probe?.reason || reason,
       adoptOnly: true,
@@ -1649,13 +1733,44 @@ function createNexusSupervisor(options = {}) {
     return statusSnapshot();
   }
 
-  function isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion) {
-    const isProvenOlder = Boolean(
-      versionInfo?.version && expectedVersion && isVersionOlder(versionInfo.version, expectedVersion),
-    );
-    const hasNoGateway = !gatewayRecord() && (!existing.http || existing.http.skipped || !existing.http.ok);
-    const isUnversionedLegacy = !versionInfo?.version && hasNoGateway;
-    return isProvenOlder || isUnversionedLegacy;
+  function incompatible(versionInfo, expectedVersion) {
+    return versionInfo && !versionInfo.pending &&
+      (versionInfo.version === null || isVersionOlder(versionInfo.version, expectedVersion));
+  }
+
+  async function checkExternalVersion(gen, existing, reason) {
+    // The handoff file proves only which Gateway we may repair. Only a
+    // live answer in this supervisor generation proves compatibility.
+    const boot = existing.ipc.daemonBootId;
+    if (boot && verifiedBoot?.id === boot && verifiedBoot.gen === gen) return null;
+    verifiedBoot = null;
+    const expected = resolvedRuntime.versionLock?.nexusVersion || resolvedRuntime.manifest?.nexusVersion;
+    let version;
+    try { version = await probeDaemonVersionFn(nexusHome, healthTimeoutMs, boot); }
+    catch { version = null; }
+    if (stopping || gen !== generation) return statusSnapshot();
+    if (incompatible(version, expected) && resolvedRuntime.ok) {
+      return enterOlderDaemon(gen, existing, version, reason);
+    }
+    if (version?.pending || !parseSemverTuple(version?.version) || incompatible(version, expected)) {
+      return waitForExternalDaemon(gen, "checking_version", existing);
+    }
+    if (boot) verifiedBoot = { gen, id: boot };
+    return null;
+  }
+
+  function canRepairGateway(ipc) {
+    return resolvedRuntime?.ok && !adoptOnly && !externalSystemd.detected &&
+      !gatewayUrl && !gatewayChild && matchesBundledDaemon(ipc) && !gatewayRecord() &&
+      fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"));
+  }
+
+  async function repairGateway(gen) {
+    ownership = "adopted";
+    daemonEnv = buildDaemonEnv(resolvedRuntime);
+    setState("starting", "lens.nexus.supervisor.gateway_repair");
+    await waitForStartupHealth(gen, null);
+    return statusSnapshot();
   }
 
   // Older releases put the PID in the singleton files, not in the endpoint.
@@ -1673,7 +1788,7 @@ function createNexusSupervisor(options = {}) {
     const gen = generation;
     const current = () => !disabled && !stopping && gen === generation &&
       state === "older_daemon" && olderDaemon === target && ownership === "none" &&
-      resolvedRuntime?.ok && !adoptOnly && !windowsService && !child && !gatewayChild;
+      resolvedRuntime?.ok && !adoptOnly && !externalSystemd.detected && !windowsService && !child && !gatewayChild;
     if (switchingDaemon || !target?.pid || !boot || !current()) return "unverified";
     switchingDaemon = true;
     let failure = "unverified";
@@ -1689,11 +1804,11 @@ function createNexusSupervisor(options = {}) {
       const connection = await connectOlder(nexusHome, boot, pid);
       const roster = async () => {
         const probe = await runHealthProbe();
-        const version = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
+        const version = await probeDaemonVersionFn(nexusHome, healthTimeoutMs, boot);
         if (!pinned() || !probe.ipc?.ok || probe.ipc.daemonBootId !== boot ||
             probe.ipc.socketPath !== socketPath || (version?.pid != null && version.pid !== pid) ||
             (version?.version || null) !== detectedVersion ||
-            !isOlderOrUnversionedLegacy(probe, version, expectedVersion)) return null;
+            !incompatible(version, expectedVersion)) return null;
         const members = await connection.members(pinned);
         if (!Array.isArray(members)) return null;
         const sessions = [];
@@ -1747,15 +1862,33 @@ function createNexusSupervisor(options = {}) {
     const detectedVersion = versionInfo?.version || null;
     olderBoot = existing?.ipc?.daemonBootId ?? null;
     const detectedPid = existing?.ipc?.pid ?? versionInfo?.pid ?? olderProcessId();
-    const summary = detectedVersion
+    const managed = adoptOnly || externalSystemd.detected;
+    let servicePath = managed ? externalSystemd.marker : null;
+    let npmManaged = false;
+    if (managed && platform === "linux" && Number.isSafeInteger(detectedPid) && detectedPid > 0) {
+      try {
+        const exe = fs.readlinkSync(`/proc/${detectedPid}/exe`).replace(/ \(deleted\)$/, "");
+        servicePath = exe;
+        // Only recommend a global update for the full npm distribution.
+        const root = exe.match(/^(.+\/lib\/node_modules\/@egregore\/nexus)\/node_modules\/@egregore\/nexus-cli\/native\/[^/]+\/nexus$/);
+        npmManaged = !!root && fs.existsSync(path.join(root[1], "package.json"));
+      } catch {
+        // A stopped or inaccessible process gives no proof of an npm install.
+      }
+    }
+    const summary = managed
+      ? "An older Nexus is running as a separate service. Update that installation, restart its service, then try again."
+      : detectedVersion
       ? `An older Nexus (${detectedVersion}) is running. Update it, or let Lens use its own.`
       : "An older Nexus is running. Update it, or let Lens use its own.";
     olderDaemon = {
       pid: detectedPid,
+      npmManaged,
+      servicePath,
       detectedVersion,
       expectedVersion,
       socketPath: existing?.ipc?.socketPath || null,
-      reason: existing?.reason || reason || "older_daemon",
+      reason: managed ? "external_service" : existing?.reason || reason || "older_daemon",
       details: sanitizeDiagnosticText(
         [
           summary,
@@ -1780,49 +1913,11 @@ function createNexusSupervisor(options = {}) {
   async function spawnSupervised(gen, reason) {
     if (stopping || gen !== generation) return statusSnapshot();
 
-    // Belt-and-suspenders guard: never spawn a bundled daemon on a systemd-managed
-    // or adopt-only install, even if the external daemon is momentarily restarting.
-    if (adoptOnly) {
-      const existing = await runHealthProbe();
-      if (stopping || gen !== generation) return statusSnapshot();
-      if (existing.ok) {
-        return adoptRunningDaemon(gen, existing, {
-          logExtra: { avoidedDuplicateSpawn: true, adoptOnly: true, trigger: reason },
-        });
-      }
-      return waitForExternalDaemon(gen, reason, existing);
-    }
-
-    // Belt-and-suspenders guard: unless explicitly forced to supervise (isolated
-    // tests), never spawn a second daemon on a nexusHome that already has a
-    // live Nexus daemon or verified Nexus Gateway. Dead/foreign gateway.json never counts.
+    // Repeat discovery immediately before spawning. A daemon can have
+    // appeared since startup, or while a restart was backing off.
     if (!forceSupervise) {
-      const existing = await runHealthProbe();
-      if (stopping || gen !== generation) return statusSnapshot();
-      if (existing.ipc?.ok) {
-        const expectedVersion =
-          resolvedRuntime?.versionLock?.nexusVersion
-          || resolvedRuntime?.manifest?.nexusVersion
-          || null;
-        if (resolvedRuntime?.ok && !matchesBundledDaemon(existing.ipc)) {
-          const versionInfo = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
-          if (stopping || gen !== generation) return statusSnapshot();
-          if (isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion)) {
-            return enterOlderDaemon(gen, existing, versionInfo, reason);
-          }
-        }
-        if (existing.ok) {
-          return adoptRunningDaemon(gen, existing, {
-            logExtra: { avoidedDuplicateSpawn: true, trigger: reason },
-          });
-        }
-        return waitForExternalDaemon(gen, reason, existing);
-      }
-      const existingGw = await verifyExistingGatewayDiscovery();
-      if (stopping || gen !== generation) return statusSnapshot();
-      if (existingGw.valid) {
-        return waitForExternalDaemon(gen, reason, existing);
-      }
+      const checked = await probeExistingRuntime(gen, reason, { beforeSpawn: true });
+      if (checked.handled) return checked.result;
     }
 
     const runtime = resolveRuntimeFn({ rootDir, env });
@@ -1896,10 +1991,12 @@ function createNexusSupervisor(options = {}) {
       firstStart,
     });
 
+    let childTail = "";
     if (spawned.stderr && typeof spawned.stderr.on === "function") {
       spawned.stderr.on("data", (chunk) => {
         // Keep child stderr strictly in memory for allowlist classification; never forward raw chunks.
-        daemonStderrTail = appendStderrTail(daemonStderrTail, chunk);
+        childTail = appendStderrTail(childTail, chunk);
+        if (child === spawned) daemonStderrTail = childTail;
       });
     }
 
@@ -1916,6 +2013,17 @@ function createNexusSupervisor(options = {}) {
     });
 
     spawned.once("exit", (code, signal) => {
+      // stop() detaches the child before it exits. Log its own PID and
+      // classified tail even when a replacement is already running.
+      const diagnostic = summarizeKnownDiagnostics(childTail);
+      const detached = child !== spawned || stopping || gen !== generation;
+      emitLog("lens.nexus.supervisor.exit", {
+        pid: spawned.pid ?? null,
+        code,
+        signal,
+        reason: detached ? "detached_exit" : isIncompatibleStoreText(childTail) ? "incompatible_store" : "unexpected_exit",
+        diagnostic: diagnostic || null,
+      });
       if (child !== spawned) return;
       child = null;
       clearTimers();
@@ -1923,8 +2031,7 @@ function createNexusSupervisor(options = {}) {
         return;
       }
       healthySinceMs = null;
-      const diagnostic = summarizeKnownDiagnostics(daemonStderrTail);
-      if (isIncompatibleStoreText(daemonStderrTail)) {
+      if (isIncompatibleStoreText(childTail)) {
         // Read-only reporting: Lens never moves or deletes store files.
         const reasonText = diagnostic || "Nexus cannot open the older store on this computer.";
         incompatibleStore = {
@@ -1963,12 +2070,6 @@ function createNexusSupervisor(options = {}) {
         code,
         signal,
       });
-      emitLog("lens.nexus.supervisor.exit", {
-        code,
-        signal,
-        reason: "unexpected_exit",
-        diagnostic: diagnostic || null,
-      });
       void Promise.resolve(stopGateway()).then(() => scheduleRestart(gen, "unexpected_exit"));
     });
 
@@ -1976,36 +2077,14 @@ function createNexusSupervisor(options = {}) {
     return statusSnapshot();
   }
 
-  async function probeExistingRuntime(gen, reason, { isRestart = false } = {}) {
+  async function probeExistingRuntime(gen, reason, { isRestart = false, beforeSpawn = false } = {}) {
     const existing = await runHealthProbe();
     if (stopping || gen !== generation) return { handled: true, result: statusSnapshot() };
-    if (
-      !isRestart &&
-      resolvedRuntime?.ok &&
-      !adoptOnly &&
-      !externalSystemd.detected &&
-      !gatewayUrl &&
-      matchesBundledDaemon(existing.ipc) &&
-      !gatewayRecord() &&
-      fs.existsSync(path.join(resolvedRuntime.bundleDir, "gateway", "scripts", "gateway-serve.mjs"))
-    ) {
-      ownership = "adopted";
-      daemonEnv = buildDaemonEnv(resolvedRuntime);
-      setState("starting", "lens.nexus.supervisor.gateway_repair");
-      await waitForStartupHealth(gen, null);
-      return { handled: true, result: statusSnapshot() };
-    }
     if (existing.ipc?.ok) {
-      if (resolvedRuntime?.ok && !adoptOnly && !externalSystemd.detected && !matchesBundledDaemon(existing.ipc)) {
-        const expectedVersion =
-          resolvedRuntime.versionLock?.nexusVersion
-          || resolvedRuntime.manifest?.nexusVersion
-          || null;
-        const versionInfo = await probeDaemonVersionFn(nexusHome, healthTimeoutMs);
-        if (stopping || gen !== generation) return { handled: true, result: statusSnapshot() };
-        if (isOlderOrUnversionedLegacy(existing, versionInfo, expectedVersion)) {
-          return { handled: true, result: enterOlderDaemon(gen, existing, versionInfo, reason) };
-        }
+      const blocked = await checkExternalVersion(gen, existing, reason);
+      if (blocked) return { handled: true, result: blocked };
+      if (!isRestart && canRepairGateway(existing.ipc)) {
+        return { handled: true, result: await repairGateway(gen) };
       }
       if (existing.ok) {
         if (isRestart) {
@@ -2024,11 +2103,13 @@ function createNexusSupervisor(options = {}) {
             result: { ...adopted, restartRefused: "adopted_external_service" },
           };
         }
-        return { handled: true, result: adoptRunningDaemon(gen, existing) };
+        return { handled: true, result: adoptRunningDaemon(gen, existing, beforeSpawn ? {
+          logExtra: { avoidedDuplicateSpawn: true, adoptOnly, trigger: reason },
+        } : {}) };
       }
       return { handled: true, result: waitForExternalDaemon(gen, reason, existing) };
     }
-    if (adoptOnly) {
+    if (adoptOnly || externalSystemd.detected) {
       return { handled: true, result: waitForExternalDaemon(gen, reason, existing) };
     }
     const existingGw = await verifyExistingGatewayDiscovery();
@@ -2037,6 +2118,100 @@ function createNexusSupervisor(options = {}) {
       return { handled: true, result: waitForExternalDaemon(gen, reason, existing) };
     }
     return { handled: false, result: null };
+  }
+
+  // Only provision an installed package on a fresh default home. Existing
+  // services (including disabled ones) keep their own lifecycle and settings.
+  async function installLinuxServices(gen) {
+    const runtime = resolvedRuntime;
+    if (platform !== "linux" || !runtime.ok || !resourcesPath || !env.HOME ||
+        forceSupervise || adoptOnly || gatewayUrl || env.APPIMAGE || env.APPDIR ||
+        process.getuid?.() === 0 || nexusHome !== path.resolve(env.HOME, ".nexus") ||
+        runtime.bundleDir !== path.join(resourcesPath, "nexus")) return null;
+    const installDir = path.dirname(resourcesPath);
+    if ((installDir !== "/opt/egregore-lens" && !installDir.startsWith(path.resolve(env.HOME) + "/")) ||
+        !isExecutableSync(path.join(installDir, "egregore-lens")) ||
+        /[^a-zA-Z0-9_./+-]/.test(runtime.binaryPath + nexusHome)) return null;
+
+    const run = require("node:util").promisify(execFileFn);
+    const systemctl = (...args) => run("systemctl", ["--user", ...args], { env, timeout: 5000 });
+    const units = ["nexus-daemon.service", "nexus-gateway.service", "nexus-sqld.service",
+      "nexus-mcp-hub.service", "nexus-pact-memory-mcp.service"];
+    const dir = path.join(env.XDG_CONFIG_HOME || path.join(env.HOME, ".config"), "systemd/user");
+    const exists = file => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+    const managed = () => units.some(unit => exists(path.join(dir, unit)) || exists(path.join(dir, unit + ".d")));
+    try {
+      await systemctl("show", "--property=Version");
+    } catch {
+      return null; // No user manager, retain the supervised child.
+    }
+    if (stopping || gen !== generation) return statusSnapshot();
+    try {
+      for (const command of ["list-unit-files", "list-units"]) {
+        // A filtered list-unit-files exits nonzero when nothing matches.
+        // Read the inventory so a failed query remains distinct from an empty match.
+        const { stdout } = await systemctl(command, "--all", "--plain", "--no-legend", "--no-pager", "--full", "--type=service");
+        if (stopping || gen !== generation) return statusSnapshot();
+        if (stdout.split("\n").some(line => units.includes(line.trim().split(/\s+/, 1)[0]))) {
+          externalSystemd.detected = true;
+          return waitForExternalDaemon(gen, "existing_unit", lastHealth);
+        }
+      }
+      if (stopping || gen !== generation) return statusSnapshot();
+      if (managed()) {
+        externalSystemd.detected = true;
+        return waitForExternalDaemon(gen, "existing_install", lastHealth);
+      }
+      if (["daemon.pid", "instance.json", "plugins/registry.json", ".lens-default-plugins-installed",
+           "daemon-ipc-endpoint.json"].some(file => exists(path.join(nexusHome, file)))) return null;
+
+      const gateway = path.join(runtime.bundleDir, "gateway/scripts/nexus-gateway.mjs");
+      if (!isExecutableSync(gateway) || !isExecutableSync(path.join(runtime.bundleDir, "node-runtime/node"))) return null;
+      const serviceEnv = { ...buildDaemonEnv(runtime), NEXUS_GATEWAY_BIN: gateway };
+      delete serviceEnv.LENS_SUPERVISED_NEXUS;
+      const nexus = (...args) => run(runtime.binaryPath, args, {
+        env: serviceEnv, cwd: runtime.bundleDir, timeout: 120000,
+      });
+      ownership = "adopted";
+      externalSystemd.detected = true;
+      setState("starting", "lens.nexus.supervisor.service_ensure");
+      // The daemon would otherwise launch its own Gateway before the
+      // standalone unit exists. Claim only a new drop-in directory.
+      const dropins = path.join(dir, "nexus-daemon.service.d");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(dropins, { mode: 0o700 });
+      const policy = path.join(dropins, "lens.conf");
+      fs.writeFileSync(policy, "[Service]\nEnvironment=NEXUS_SUPERVISE_GATEWAY=0\n", { flag: "wx" });
+      await nexus("daemon", "install", "--binary", runtime.binaryPath);
+      if (!exists(path.join(dir, "nexus-gateway.service"))) await nexus("gateway", "install");
+      const deadline = Date.now() + startupTimeoutMs;
+      for (;;) {
+        try {
+          await ensureBundledPlugins({ resourcesPath, env: serviceEnv });
+          break;
+        } catch (err) {
+          if (Date.now() >= deadline) throw err;
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      }
+      // Subsequent logins must not restore plugins the user removed.
+      fs.appendFileSync(policy, "Environment=NEXUS_BUNDLED_PLUGINS_REFRESH_ONLY=1\n");
+      await systemctl("daemon-reload");
+      for (const unit of units.slice(0, 2)) {
+        await systemctl("is-enabled", unit);
+        await systemctl("is-active", unit);
+      }
+      if (stopping || gen !== generation) return statusSnapshot();
+      const probe = await runHealthProbe();
+      if (stopping || gen !== generation) return statusSnapshot();
+      if (!probe.ok) return waitForExternalDaemon(gen, "service_start", probe);
+      const blocked = await checkExternalVersion(gen, probe, "service_start");
+      return blocked || adoptRunningDaemon(gen, probe);
+    } catch (err) {
+      if (stopping || gen !== generation) return statusSnapshot();
+      // Never race a partially installed service with a child.
+      return waitForExternalDaemon(gen, "service_setup_error", { reason: err.message });
+    }
   }
 
   async function start() {
@@ -2054,6 +2229,7 @@ function createNexusSupervisor(options = {}) {
       return statusSnapshot();
     }
     startedOnce = true;
+    startupTimeouts = 0;
     generation += 1;
     const gen = generation;
     startupAttemptStartedAtMs = Date.now();
@@ -2104,6 +2280,8 @@ function createNexusSupervisor(options = {}) {
       if (checked.handled) return checked.result;
     }
 
+    const installed = await installLinuxServices(gen);
+    if (installed || stopping || gen !== generation) return installed || statusSnapshot();
     return spawnSupervised(gen, "initial_start");
   }
 
@@ -2331,6 +2509,7 @@ function createNexusSupervisor(options = {}) {
     const gen = generation;
     clearTimers();
     crashTimestamps = [];
+    startupTimeouts = 0;
     backoffAttempt = 0;
     consecutiveFailures = 0;
     healthySinceMs = null;
@@ -2361,7 +2540,7 @@ function createNexusSupervisor(options = {}) {
   }
 
   async function checkHealth() {
-    if (disabled || stopping || ["stopped", "starting", "restarting", "failed"].includes(state)) {
+    if (disabled || stopping || ownership === "none" || ["stopped", "starting", "restarting", "failed", "older_daemon"].includes(state)) {
       return statusSnapshot();
     }
     return checkHealthInternal(generation);
@@ -2462,7 +2641,48 @@ function createNexusSupervisor(options = {}) {
     return stop();
   }
 
+  async function identifyGatewayPeer(pid, service) {
+    const gen = generation, boot = daemonBootId, worker = gatewayChild;
+    const current = () => !stopping && gen === generation && boot === daemonBootId &&
+      gatewayChild === worker;
+    if (worker) return () => current() && worker.pid === pid && !worker.killed &&
+      worker.exitCode === null && worker.signalCode === null;
+    if (service) return current;
+    const daemon = child, ipc = lastHealth?.ipc;
+    if (!boot || !ipc?.ok || ipc.daemonBootId !== boot || !ipc.socketPath ||
+        !isValidIpcEndpointPath(ipc.socketPath) || !Number.isSafeInteger(pid) || pid <= 0) return null;
+    const endpoint = () => readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
+    const info = endpoint();
+    if (info?.daemonBootId !== boot || !info.token || info.path !== ipc.socketPath) return null;
+    // Linux endpoints commonly omit pid. The Gateway must actually be a
+    // child of the supervised daemon or of the verified bundled executable.
+    const parent = () => Number(/^PPid:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
+    const parentPid = parent();
+    const stillBound = () => {
+      try {
+        if (!current() || child !== daemon || state !== "healthy" || !(parentPid > 1) ||
+            parent() !== parentPid || lastHealth?.ipc?.socketPath !== ipc.socketPath ||
+            lastHealth.ipc.daemonBootId !== boot || !lastHealth.ipc.ok) return false;
+        const now = endpoint();
+        if (now?.path !== info.path || now.daemonBootId !== boot || now.token !== info.token ||
+            [ipc.pid, lastHealth.ipc.pid, info.pid, now.pid].some(id => id != null && id !== parentPid)) return false;
+        if (daemon) return daemon.pid === parentPid && !daemon.killed &&
+          daemon.exitCode === null && daemon.signalCode === null;
+        return ownership === "adopted" && verifiedBoot?.gen === gen && verifiedBoot.id === boot &&
+          (adoptedPid == null || adoptedPid === parentPid) &&
+          fs.realpathSync(`/proc/${parentPid}/exe`) === fs.realpathSync(resolvedRuntime.binaryPath);
+      } catch { return false; }
+    };
+    if (!stillBound()) return null;
+    const ask = options.askGatewayStatus ?? require("./sharedDiscussionsHost.bundle.cjs").askNexus;
+    const { result } = await ask(info,
+      { mode: "query", method: "local.daemon.gatewayStatus", params: {} }, undefined, 1500);
+    if (result?.supervised !== true || result.state !== "healthy" || result.pid !== pid || !stillBound()) return null;
+    return stillBound;
+  }
+
   return {
+    identifyGatewayPeer,
     start,
     useBundledNexus,
     restart,

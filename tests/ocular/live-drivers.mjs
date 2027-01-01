@@ -521,54 +521,34 @@ function execLab(cmd, cmdArgs) {
 
 const marker = (tag) => `${tag}_${Date.now()}`;
 
-/** Open the Nexus chooser through the visible Context Explorer pane picker. */
-async function openContextPane(driver) {
-  const already = await driver.rect('[data-testid="nexus-chat-chooser"]');
-  if (already) return;
+const NEW_PANE_LINE = 'input[aria-label="What do you want to open?"]';
 
-  let picker = await driver.rect("button.lens-new-pane-card");
-  if (!picker) {
-    let addPane = await driver.rect('button[aria-label="New pane"]');
-    if (!addPane) {
+/** Open the chat of an agent or a channel beside the main area: the page "New pane", its name, Enter. */
+async function openChatBeside(driver, name) {
+  if (!(await driver.rect(NEW_PANE_LINE))) {
+    if (!(await driver.rect('button[aria-label="New pane"]'))) {
       await driver.click('button[title="Open Context Explorer"]');
       await driver.waitFor(
         `!!document.querySelector('button[aria-label="New pane"]')`,
         8000,
-        "Context Explorer New pane control",
+        "New pane control",
       );
-      addPane = await driver.rect('button[aria-label="New pane"]');
     }
-    await driver.page.click(addPane.x, addPane.y);
-    await driver.waitFor(
-      `!!document.querySelector("button.lens-new-pane-card")`,
-      8000,
-      "New pane picker",
-    );
-    picker = await driver.rect("button.lens-new-pane-card");
+    await driver.click('button[aria-label="New pane"]');
+    await driver.waitFor(`!!document.querySelector(${JSON.stringify(NEW_PANE_LINE)})`, 8000, "New pane page");
   }
-
-  const nexusCard = await driver.page.evaluate(`(() => {
-    const el = [...document.querySelectorAll("button.lens-new-pane-card")]
-      .find((button) =>
-        button.querySelector(".lens-new-pane-card-label")?.textContent.trim() === "Nexus"
-        && button.getBoundingClientRect().width > 0
-      );
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  })()`);
-  if (!nexusCard) throw new Error("Nexus card not visible in New pane picker");
-  await driver.page.click(nexusCard.x, nexusCard.y);
+  await driver.click(NEW_PANE_LINE);
+  await driver.type(name);
   await driver.waitFor(
-    `!!document.querySelector('[data-testid="nexus-chat-chooser"]')`,
+    `[...document.querySelectorAll('[role="option"][aria-selected="true"] b')].some((b) => b.textContent === ${JSON.stringify(name)})`,
     8000,
-    "nexus context pane",
+    `"${name}" found on the New pane page`,
   );
+  await driver.page.pressEnter({});
 }
 
 async function openAgentSession(driver, agentName) {
-  await openContextPane(driver);
-  await driver.click(`button[aria-label="Open agent ${agentName}"]`);
+  await openChatBeside(driver, agentName);
   await driver.waitFor(
     `!!document.querySelector("textarea")`,
     8000,
@@ -818,7 +798,6 @@ export const SURFACE_DRIVERS = Object.freeze({
     const index0 = restProvenanceRows().length;
     const name = `lp3-${Date.now().toString(36)}`;
     await openNexusRail(driver);
-    await openContextPane(driver);
     // The rail's add control: "+" with aria-label="New channel". The modal's
     // name input is the labeled #nx-new-channel-name field (its placeholder
     // is "e.g. backend" — never selectable by a placeholder guess).
@@ -884,10 +863,7 @@ export const SURFACE_DRIVERS = Object.freeze({
   async LP4(driver, { identities }) {
     const thread = driver.lp3Thread;
     if (!thread) throw new Error("LP4 requires the LP3 thread");
-    await openContextPane(driver);
-    await driver.clickText("button", `# ${thread}`, { contains: true }).catch(async () => {
-      await driver.clickText("button,div,span", thread, { contains: true });
-    });
+    await openChatBeside(driver, thread);
     const text = marker("LP4_POST");
     await driver.waitFor(`!!document.querySelector("textarea")`, 8000, "thread composer");
     const index0 = restProvenanceRows().length; // snapshot BEFORE the visible send
@@ -947,7 +923,10 @@ export const SURFACE_DRIVERS = Object.freeze({
 
   async LP7(driver, { identities }) {
     // Two-way DM through the VISIBLE per-row DM entry.
-    await openContextPane(driver);
+    // The chooser with these entries is no longer reachable from the page "New pane".
+    if (!(await driver.rect(`button[aria-label="DM ${identities.agent.name}"]`))) {
+      throw new Error("no visible entry to the direct messages of the agent; this step needs a new way there");
+    }
     await driver.click(`button[aria-label="DM ${identities.agent.name}"]`);
     await driver.waitFor(
       `!!document.querySelector("textarea")`,

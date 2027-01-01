@@ -71,3 +71,9 @@
     }
   }
 }
+/* On the phone the roles are rows like all others. */
+html[data-lens-phone] .lens-set {
+  & :is(.lens-job-role-add-bar, .lens-job-role-row) { min-height: 56px; padding: 6px 0; border: 0; }
+  & .lens-job-role-label { font-size: var(--phone-name); font-weight: 520; }
+  & .lens-job-role-icon-action { width: var(--phone-press); height: var(--phone-press); }
+}

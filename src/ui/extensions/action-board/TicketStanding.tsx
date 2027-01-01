@@ -383,31 +383,34 @@ export function TicketOwnerMenu({ item, name, owner, onOther, jiraDoor }: {
   );
 }
 
-/** Who is asked to review the ticket: an agent of its project, or the person. */
-export function TicketReviewerMenu({ item, name, candidates, onAsk }: {
+/** Who is asked to review the ticket (or will review it before review): an agent of its project, or the person. */
+export function TicketReviewerMenu({ item, name, candidates, onAsk, planned = false }: {
   item: ActionItem;
   name: string;
   candidates: TaskOwnerControl["candidates"];
-  /** Absent: it is only read. "" asks nobody. */
+  /** Absent: it is only read. "" asks nobody (or clears the ticket's override when planned). */
   onAsk?: (id: string) => void;
+  /** True before review: renders "<Name> will review it". */
+  planned?: boolean;
 }) {
-  const asked = item.activeReview?.reviewerId ?? "";
+  const asked = (planned ? item.plannedReviewerId : item.activeReview?.reviewerId) ?? "";
+  const canClear = Boolean(asked) && (!planned || item.plannedReviewerSource === "ticket");
   const { snapshot: operatorProfileSnap } = useOperatorProfile();
   const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
   const personName = operatorProfile?.name || "You";
   const shownName = isPersonAssignee(asked) && operatorProfile?.name ? operatorProfile.name : name;
-  const face = <>{isPersonAssignee(asked) ? (operatorProfile ? <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={operatorProfile.name} size={16} className="lens-task-owner-mark" /> : <Identicon seed="You" className="lens-task-owner-mark" />) : asked ? <TaskOwnerMark id={asked} /> : null}{shownName || "Nobody is asked yet"}</>;
+  const face = <>{isPersonAssignee(asked) ? (operatorProfile ? <OperatorFace avatar={operatorProfile.avatar} identityId={operatorProfile.id} name={operatorProfile.name} size={16} className="lens-task-owner-mark" /> : <Identicon seed="You" className="lens-task-owner-mark" />) : asked ? <TaskOwnerMark id={asked} /> : null}{planned ? (shownName ? shownName + " will review it" : "No reviewer") : shownName || "Nobody is asked yet"}</>;
   if (!onAsk) return <span className="ticket-standing-word" data-none={asked ? undefined : ""}>{face}</span>;
   const choices = [{ id: "you", label: personName }, ...candidates.filter(({ id }) => id !== item.assignee.id && !isPersonAssignee(id))];
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <button type="button" className="ticket-standing-word" data-none={asked ? undefined : ""} aria-label={`Change who reviews it: ${shownName || "nobody is asked yet"}`}>{face}</button>
+      <button type="button" className="ticket-standing-word" data-none={asked ? undefined : ""} aria-label={planned ? `Change who will review it: ${shownName || "nobody"}` : `Change who reviews it: ${shownName || "nobody is asked yet"}`}>{face}</button>
     </DropdownMenuTrigger>
     <DropdownMenuContent align="start">
       {choices.map((choice) => <DropdownMenuItem key={choice.id} onSelect={() => onAsk(choice.id)}>
         <Identicon seed={agentFaceSeed(choice.label, choice.id)} className="lens-task-owner-mark" />{choice.label}
       </DropdownMenuItem>)}
-      {asked ? <><DropdownMenuSeparator /><DropdownMenuItem onSelect={() => onAsk("")}><X aria-hidden="true" size={14} />Nobody</DropdownMenuItem></> : null}
+      {canClear ? <><DropdownMenuSeparator /><DropdownMenuItem onSelect={() => onAsk("")}><X aria-hidden="true" size={14} />{planned ? "Project default" : "Nobody"}</DropdownMenuItem></> : null}
     </DropdownMenuContent>
   </DropdownMenu>;
 }

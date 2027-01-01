@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { ReviewMark, ReviewSuggestion } from "@/runtime/types/reviews";
 import type { ReviewAnchor } from "../review/reviewTypes";
 import { PdfPageMarksLayer } from "./PdfMarkOverlay";
 import { createPdfCommentAnchorPage } from "./pdfPageIdentity";
-import type { PdfInlineAskSelection } from "./PdfInlineAskPopover";
+import { elementAt, isInside, mulAffine, pictureElementsOf, rectAround, textElementsOf, type PdfPageElement, type PdfPageRect, type PdfTextRun } from "./pdfPageElements";
+import { pictureOfPdfArea } from "./pdfAreaPicture";
+import type { PdfPick } from "./PdfSelectionBar";
+import { isPdfText, PdfTextLayer, selectedPdfText } from "./PdfTextLayer";
 import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
 import {
   normalizePageRotation,
@@ -17,26 +20,24 @@ import {
   type PdfTool,
 } from "./pdfDocumentModel";
 
-interface NormalizedTextRun {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  str: string;
-}
-
-function mulAffine(m1: number[], m2: number[]): number[] {
-  return [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
-  ];
-}
-
 const noop = () => {};
+
+const placeOf = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) =>
+  ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%` });
+
+/** With a little room around it. */
+const outlineOf = (rect: { x: number; y: number; width: number; height: number }) => {
+  const { left, top, width, height } = placeOf(rect);
+  return { left: `calc(${left} - 4px)`, top: `calc(${top} - 3px)`, width: `calc(${width} + 8px)`, height: `calc(${height} + 6px)` };
+};
+
+const clearBrowserSelection = () => document.getSelection()?.removeAllRanges();
+
+/** The page as a selection names it. */
+function selectionPage(item: PdfPageItem, displayNumber: number) {
+  const { page, key } = createPdfCommentAnchorPage(item, displayNumber);
+  return { page, shownPage: displayNumber, ...(key ? { anchorKey: key } : {}) };
+}
 
 export interface PdfSearchHit {
   pageId: string;
@@ -255,9 +256,9 @@ export function PdfPageSheet({
   activeMarkId = null,
   draftAnchor = null,
   onSelectMark,
-  activeSelection = null,
-  onSelectRegion,
-  onClearSelection,
+  pick = null,
+  onPick,
+  onHighlightLines,
   onStartCommentAnchor,
 }: {
   pdfDoc: pdfjs.PDFDocumentProxy | null;
@@ -293,14 +294,18 @@ export function PdfPageSheet({
   activeMarkId?: string | null;
   draftAnchor?: ReviewAnchor | null;
   onSelectMark?: (markId: string) => void;
-  activeSelection?: PdfInlineAskSelection | null;
-  onSelectRegion?: (selection: PdfInlineAskSelection) => void;
-  onClearSelection?: () => void;
-  onStartCommentAnchor?: (anchor: ReviewAnchor) => void;
+  /** The words or the thing chosen here, or null. */
+  pick?: PdfPick | null;
+  onPick?: (pick: PdfPick | null) => void;
+  onHighlightLines?: (pageId: string, lines: readonly PdfPageRect[]) => void;
+  /** An area comes with its picture; null when it cannot be drawn. */
+  onStartCommentAnchor?: (anchor: ReviewAnchor, picture?: Promise<File | null>) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
-  const pageTextRunsRef = useRef<NormalizedTextRun[]>([]);
+  const pageTextRunsRef = useRef<PdfTextRun[]>([]);
+  const elementsRef = useRef<{ words: PdfPageElement[]; pictures: PdfPageElement[]; asked: boolean }>({ words: [], pictures: [], asked: false });
+  const [pointed, setPointed] = useState<PdfPageElement | null>(null);
   const onViewportGeometryRef = useRef(onViewportGeometry);
   onViewportGeometryRef.current = onViewportGeometry;
   const [dims, setDims] = useState<{ width: number; height: number }>({
@@ -411,7 +416,7 @@ export function PdfPageSheet({
           try {
             const textContent = await page.getTextContent();
             if (!cancelled && Array.isArray(textContent?.items)) {
-              const runs: NormalizedTextRun[] = [];
+              const runs: PdfTextRun[] = [];
               const vpTransform = Array.isArray(baseVp.transform) ? baseVp.transform : [1, 0, 0, -1, 0, baseVp.height];
               const vpW = Math.max(1, baseVp.width);
               const vpH = Math.max(1, baseVp.height);
@@ -422,17 +427,23 @@ export function PdfPageSheet({
                 const tx = mulAffine(vpTransform, it.transform);
                 const h = Math.max(8, Math.hypot(tx[2], tx[3]) || it.height || 10);
                 const w = Math.max(12, it.width || str.length * 5);
-                const nx = Math.max(0, Math.min(1, tx[4] / vpW));
-                const ny = Math.max(0, Math.min(1, (tx[5] - h) / vpH));
+                // Along the words and up from them, however the page is turned.
+                const along = Math.hypot(tx[0], tx[1]) || 1;
+                const up = Math.hypot(tx[2], tx[3]) || 1;
+                const ends = [tx[4], tx[4] + (tx[0] / along) * w, tx[4] + (tx[2] / up) * h, tx[4] + (tx[0] / along) * w + (tx[2] / up) * h];
+                const sides = [tx[5], tx[5] + (tx[1] / along) * w, tx[5] + (tx[3] / up) * h, tx[5] + (tx[1] / along) * w + (tx[3] / up) * h];
+                const nx = Math.max(0, Math.min(1, Math.min(...ends) / vpW));
+                const ny = Math.max(0, Math.min(1, Math.min(...sides) / vpH));
                 runs.push({
                   x: nx,
                   y: ny,
-                  width: Math.max(0.01, Math.min(1 - nx, w / vpW)),
-                  height: Math.max(0.015, Math.min(1 - ny, h / vpH)),
+                  width: Math.max(0.01, Math.min(1 - nx, (Math.max(...ends) - Math.min(...ends)) / vpW)),
+                  height: Math.max(0.005, Math.min(1 - ny, (Math.max(...sides) - Math.min(...sides)) / vpH)),
                   str,
                 });
               }
               pageTextRunsRef.current = runs;
+              elementsRef.current = { words: textElementsOf(runs, vpH / vpW), pictures: [], asked: false };
             }
           } catch {
             pageTextRunsRef.current = [];
@@ -455,7 +466,7 @@ export function PdfPageSheet({
     };
   }, [pdfDoc, item.origin, item.sourceIndex, item.rotationDelta, zoomWidthPx, formFieldsByName, renderStamp]);
 
-  const normPoint = (event: React.PointerEvent<HTMLDivElement>): PdfPoint => {
+  const normPoint = (event: React.MouseEvent<HTMLDivElement>): PdfPoint => {
     const rect = sheetRef.current?.getBoundingClientRect();
     const w = rect && rect.width > 0 ? rect.width : dims.width;
     const h = rect && rect.height > 0 ? rect.height : dims.height;
@@ -479,38 +490,104 @@ export function PdfPageSheet({
     return joined ? joined.slice(0, 500) : undefined;
   };
 
-  const findTextRunAtPoint = (pt: PdfPoint): NormalizedTextRun | null => {
-    const tol = 0.008;
-    return (
-      pageTextRunsRef.current.find(
-        (r) =>
-          pt.x >= r.x - tol &&
-          pt.x <= r.x + r.width + tol &&
-          pt.y >= r.y - tol &&
-          pt.y <= r.y + r.height + tol,
-      ) ?? null
+  const elementUnder = (at: PdfPoint) =>
+    elementAt([...elementsRef.current.words, ...elementsRef.current.pictures], at.x, at.y);
+
+  /** Reading where the pictures stand costs a round trip, so it waits until the pointer is on the page. */
+  const findPictures = () => {
+    const known = elementsRef.current;
+    if (known.asked || !pdfDoc || item.origin === "blank" || !known.words.length && renderedStamp !== renderStamp) return;
+    known.asked = true;
+    void pdfDoc.getPage(item.sourceIndex + 1).then(async (page) => {
+      const viewport = page.getViewport({ scale: 1, rotation: normalizePageRotation((page.rotate ?? 0) + item.rotationDelta) });
+      known.pictures = pictureElementsOf(await page.getOperatorList(), pdfjs.OPS, viewport);
+    }).catch(() => {
+      // The words can still be pointed at, and any area can be drawn.
+    });
+  };
+
+  const pickElement = ({ rect, quote }: PdfPageElement) => onPick?.({
+    pageId: item.id, words: false, lines: [rect],
+    selection: { ...selectionPage(item, displayNumber), rect, ...(quote ? { quote: quote.slice(0, 8000) } : {}) },
+  });
+
+  const commentOnArea = (rect: { x: number; y: number; width: number; height: number }) => {
+    const quote = captureQuoteInRect(rect.x, rect.y, rect.width, rect.height);
+    onPick?.(null);
+    onStartCommentAnchor?.(
+      { ...createPdfCommentAnchorPage(item, displayNumber), ...rect, ...(quote ? { quote } : {}) },
+      pictureOfPdfArea({ doc: pdfDoc, item, area: rect, annotations, name: `Page ${displayNumber} area.png` }).catch(() => null),
     );
   };
+
+  // The button may be let go outside the page.
+  const readSelection = useCallback(() => {
+    const sheet = sheetRef.current;
+    const selected = sheet && selectedPdfText(sheet);
+    if (!selected) return false;
+    onPick?.({
+      pageId: item.id, words: true, lines: selected.lines,
+      selection: { ...selectionPage(item, displayNumber), rect: rectAround(selected.lines), quote: selected.quote.slice(0, 8000) },
+    });
+    return true;
+  }, [displayNumber, item, onPick]);
 
   const drawingToolActive =
     editable &&
     !saving &&
     (activeTool === "highlight" || activeTool === "whiteout" || activeTool === "draw" || activeTool === "note" || activeTool === "text");
-  const selectAskActive = !saving && activeTool === "select" && Boolean(onSelectRegion);
-  const commentToolActive = !saving && activeTool === "comment" && Boolean(onStartCommentAnchor);
-  const overlayInteractive = drawingToolActive || selectAskActive || commentToolActive;
+  const selecting = !saving && activeTool === "select" && Boolean(onPick);
+  const wordsActive = !saving && activeTool === "words" && Boolean(onPick);
+  const highlighting = drawingToolActive && activeTool === "highlight" && Boolean(onHighlightLines);
+  const areaActive = !saving && activeTool === "area" && Boolean(onStartCommentAnchor);
+  const overlayInteractive = drawingToolActive || selecting || wordsActive || areaActive;
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!overlayInteractive || event.button !== 0) return;
     if (
       (event.target as HTMLElement).closest(
-        ".pdf-ann-note, .pdf-ann-text, .pdf-ann-del, .pdf-form-field, .pdf-sug-anchor, .pdf-sug-pinned-card, .pdf-sug-controls, .pdf-mark-pin",
+        ".pdf-ann-note, .pdf-ann-text, .pdf-ann-del, .pdf-form-field, .pdf-sug-anchor, .pdf-sug-pinned-card, .pdf-sug-controls, .pdf-mark-pin, button, input, select, textarea",
       )
     ) {
       return;
     }
     onSelectPage();
     const pt = normPoint(event);
+    setPointed(null);
+    if (highlighting && isPdfText(event.target)) {
+      window.addEventListener("pointerup", () => {
+        const selected = sheetRef.current && selectedPdfText(sheetRef.current);
+        if (!selected) return;
+        onHighlightLines?.(item.id, selected.lines);
+        clearBrowserSelection();
+      }, { once: true });
+      return;
+    }
+    if (wordsActive) {
+      onPick?.(null);
+      window.addEventListener("pointerup", () => window.setTimeout(readSelection), { once: true });
+      return;
+    }
+    if (selecting) {
+      onPick?.(null);
+      if (event.pointerType === "touch") return;
+      if (isPdfText(event.target) && !event.shiftKey) {
+        const from = { x: event.clientX, y: event.clientY };
+        window.addEventListener("pointerup", (end) => {
+          // The browser clears an old selection only after the button is up.
+          window.setTimeout(() => {
+            const moved = Math.hypot(end.clientX - from.x, end.clientY - from.y) > 4;
+            if (readSelection() || moved) return;
+            const element = elementUnder(pt);
+            if (element) pickElement(element);
+          });
+        }, { once: true });
+        return;
+      }
+      event.preventDefault();
+      clearBrowserSelection();
+      event.currentTarget.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+    }
     if (drawingToolActive && activeTool === "note") {
       onAddAnnotation({
         id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -555,6 +632,10 @@ export function PdfPageSheet({
     } else if (dragBox) {
       const pt = normPoint(event);
       setDragBox((prev) => (prev ? { ...prev, x2: pt.x, y2: pt.y } : null));
+    } else if (selecting && event.pointerType !== "touch" && !event.buttons) {
+      findPictures();
+      const element = elementUnder(normPoint(event));
+      if (element !== pointed) setPointed(element);
     }
   };
 
@@ -589,62 +670,24 @@ export function PdfPageSheet({
           : endPt.y;
       const dx = Math.abs(x2 - dragBox.x1);
       const dy = Math.abs(y2 - dragBox.y1);
-      if (activeTool === "select" && onSelectRegion) {
-        if (dx >= 0.015 || dy >= 0.015) {
+      if (selecting || areaActive) {
+        setDragBox(null);
+        if (dx >= 0.015 || dy >= 0.01) {
           const x = Math.min(dragBox.x1, x2);
           const y = Math.min(dragBox.y1, y2);
-          const width = Math.min(1 - x, Math.max(0.04, dx));
-          const height = Math.min(1 - y, Math.max(0.025, dy));
-          const quote = captureQuoteInRect(x, y, width, height);
-          onSelectRegion({
-            page: displayNumber,
-            rect: { x, y, width, height },
-            ...(quote ? { quote } : {}),
-          });
-        } else {
-          const hit = findTextRunAtPoint({ x: dragBox.x1, y: dragBox.y1 });
-          if (hit) {
-            onSelectRegion({
-              page: displayNumber,
-              rect: { x: hit.x, y: hit.y, width: hit.width, height: hit.height },
-              quote: hit.str,
-            });
-          } else if (dragBox.shiftKey) {
-            const rx = Math.max(0, Math.min(0.76, dragBox.x1 - 0.04));
-            const ry = Math.max(0, Math.min(0.94, dragBox.y1 - 0.015));
-            onSelectRegion({
-              page: displayNumber,
-              rect: { x: rx, y: ry, width: 0.24, height: 0.045 },
-            });
-          } else {
-            onClearSelection?.();
-          }
+          commentOnArea({ x, y, width: Math.min(1 - x, Math.max(0.02, dx)), height: Math.min(1 - y, Math.max(0.015, dy)) });
+          return;
         }
-        setDragBox(null);
-        return;
-      }
-
-      if (activeTool === "comment" && onStartCommentAnchor) {
-        const isDrag = dx >= 0.015 || dy >= 0.015;
-        const x = isDrag
-          ? Math.min(dragBox.x1, x2)
-          : Math.max(0, Math.min(0.76, dragBox.x1 - 0.02));
-        const y = isDrag
-          ? Math.min(dragBox.y1, y2)
-          : Math.max(0, Math.min(0.94, dragBox.y1 - 0.015));
-        const width = isDrag ? Math.min(1 - x, Math.max(0.04, dx)) : 0.22;
-        const height = isDrag ? Math.min(1 - y, Math.max(0.025, dy)) : 0.04;
-        const quote = captureQuoteInRect(x, y, width, height);
-        const anchorIdentity = createPdfCommentAnchorPage(item, displayNumber);
-        onStartCommentAnchor({
-          ...anchorIdentity,
-          x,
-          y,
-          width,
-          height,
-          ...(quote ? { quote } : {}),
-        });
-        setDragBox(null);
+        const element = elementUnder({ x: dragBox.x1, y: dragBox.y1 });
+        if (selecting) {
+          if (element) pickElement(element);
+          return;
+        }
+        const rect = element?.rect ?? {
+          x: Math.max(0, Math.min(0.76, dragBox.x1 - 0.02)), y: Math.max(0, Math.min(0.94, dragBox.y1 - 0.015)), width: 0.22, height: 0.04,
+        };
+        const quote = element ? element.quote : captureQuoteInRect(rect.x, rect.y, rect.width, rect.height);
+        onStartCommentAnchor?.({ ...createPdfCommentAnchorPage(item, displayNumber), ...rect, ...(quote ? { quote } : {}) });
         return;
       }
 
@@ -693,7 +736,20 @@ export function PdfPageSheet({
       data-pdf-capture-ready={renderedStamp === renderStamp}
       role="document"
       style={{ width: `${dims.width}px`, height: `${dims.height}px` }}
-      onClick={onSelectPage}
+      data-selecting={selecting || highlighting || wordsActive ? "" : undefined}
+      data-words={wordsActive || highlighting ? "" : undefined}
+      onClick={(event) => {
+        onSelectPage();
+        // A tap has no pointer before it that could show what lies under it.
+        if (selecting && (event.nativeEvent as PointerEvent).pointerType === "touch" && event.target instanceof Element && !event.target.closest("button, input, select, textarea")) {
+          const element = elementUnder(normPoint(event));
+          if (element) pickElement(element);
+        }
+      }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={() => setPointed(null)}
     >
       {item.origin === "blank" ? (
         <div className="pdf-sheet-blank">Blank page {displayNumber}</div>
@@ -704,6 +760,8 @@ export function PdfPageSheet({
           aria-label={displayNumber === 1 ? `${title} first page` : `${title} page ${displayNumber}`}
         />
       )}
+
+      <PdfTextLayer doc={pdfDoc} item={item} width={zoomWidthPx} />
 
       {/* Search hit highlights */}
       {searchHits.length > 0 ? (
@@ -746,24 +804,15 @@ export function PdfPageSheet({
 
       {/* Interactive overlay layer */}
       <div
-        className={`pdf-overlay-layer${drawingToolActive || commentToolActive ? " is-drawing" : selectAskActive ? " is-selecting" : ""}`}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        className={`pdf-overlay-layer${drawingToolActive && !highlighting || areaActive ? " is-drawing" : ""}`}
       >
-        {/* Active Select-to-Ask highlight */}
-        {activeSelection && activeSelection.page === displayNumber ? (
-          <div
-            className="pdf-select-region"
-            style={{
-              left: `${activeSelection.rect.x * 100}%`,
-              top: `${activeSelection.rect.y * 100}%`,
-              width: `${activeSelection.rect.width * 100}%`,
-              height: `${activeSelection.rect.height * 100}%`,
-            }}
-            aria-hidden="true"
-          />
+        {pointed && !dragBox && (!pick || pick.words || !isInside(pick.selection.rect, pointed.rect.x, pointed.rect.y, 0.001)) ? (
+          <div className="pdf-element-outline" style={outlineOf(pointed.rect)} aria-hidden="true" />
         ) : null}
+        {/* The browser shows selected words itself until the focus moves on. */}
+        {pick?.pageId === item.id ? pick.lines.map((line, index) => (
+          <div key={index} className={pick.words ? "pdf-picked-words" : "pdf-select-region"} style={pick.words ? placeOf(line) : outlineOf(line)} aria-hidden="true" />
+        )) : null}
 
         {/* Live drag preview box */}
         {dragBox ? (
@@ -771,7 +820,7 @@ export function PdfPageSheet({
             className={
               `pdf-live-drag-box ${activeTool === "whiteout"
                 ? "pdf-ann-whiteout"
-                : activeTool === "select" || activeTool === "comment"
+                : activeTool === "select" || activeTool === "area"
                   ? "pdf-select-region"
                   : `pdf-ann-highlight is-${highlightSwatch}`}`
             }

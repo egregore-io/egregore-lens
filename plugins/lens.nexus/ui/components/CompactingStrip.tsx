@@ -12,6 +12,16 @@ import type {
   NexusLaneCompactionState,
 } from "../sessionStreamStore";
 
+export function CompactElapsed({ since }: { since?: number | null }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!since || since <= 0) return;
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [since]);
+  return !since || since <= 0 ? "Compacting" : `Compacting, ${Math.max(0, Math.floor((now - since) / 1000))} s`;
+}
+
 const CONFIRM_HOLD_MS = 1800;
 const COLLAPSE_DURATION_MS = 800;
 

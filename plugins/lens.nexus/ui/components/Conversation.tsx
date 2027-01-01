@@ -1,5 +1,6 @@
 import { useDraftRecovery, forgetDraft } from "@/ui/extensions/host";
 import { LOCAL_BRIDGE_AUTHORITY } from "../bridgeAgents";
+import { readDisplayStatus } from "../displayStatus";
 import { isBridgeFeatureEnabled } from "../bridgeSwitches";
 import { PendingWork, pendingModel } from "./PendingWork";
 import { nexusReportsTurn, useAwaitedAnswer } from "../awaitedAnswers";
@@ -74,7 +75,7 @@ import { registerTabStateCarrier } from "@/stores/workbench/windows/tabStateCarr
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import { isComposerElementDisplayed } from "@/ui/features/chat/composer/composerRouting";
 import type { ComposerImageAttachment } from "@/ui/features/chat/attachments/useImageAttachment";
-import { getMobileConnectionStatus, hasMobileBridge, subscribeMobileConnection, tracePhoneBoot } from "@/runtime/mobile";
+import { getMobileConnectionStatus, hasMobileBridge, PHONE_GATEWAY_OFF, subscribeMobileConnection, tracePhoneBoot } from "@/runtime/mobile";
 import { VoiceInput } from "./VoiceInput";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -96,7 +97,7 @@ import {
 import { isLocalGateway } from "./GatewaySettings";
 import { useNexusSnapshot } from "../hooks";
 import { channelOutgoingRows } from "../channelOutgoingRows";
-import { isRosterCurrentForAuthority, isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
+import { localAgentLink, isRosterCurrentForAuthority, isThreadsCurrentForAuthority, keepsDraftOfViewer, type NexusSnapshot } from "../store";
 import {
   isErroredPresence,
   isLivePresence,
@@ -117,7 +118,9 @@ import {
   createNexusSessionModelProfile,
   LOADING_MODEL,
   type NexusConversationRow,
+  recordedMessageAddress,
 } from "../chatContract";
+import { NO_UNSAVED_ROWS, useUnsavedHistoryLog } from "../unsavedHistoryLog";
 import { FILLED_PANE_ROW_LIMIT } from "../sessionStreamStore";
 import {
   buildNexusSessionHistoryAddOn,
@@ -209,6 +212,7 @@ import {
   forceRestartAgentSession,
 } from "./AgentContextMenu";
 import {
+  CompactElapsed,
   CompactingStrip,
   compactingTooltip,
   findExactRuntimeForMember,
@@ -229,7 +233,7 @@ import {
   type AgentSkillEntry,
 } from "../composerCommands";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
-import { sendNowDisabledReason, sendNowSupported } from "../queueSendNow";
+import { sendNowDisabledReason } from "../queueSendNow";
 import type { RailConversation, RailSeenAnchor } from "../railUnread";
 import { newestPhoneOutput, watchPhoneRailVisibility } from "../phoneRailUnread";
 import { anchorFor, inboxItemsFromRows, isGatewayMessageId, type InboxItem } from "../laneInbox";
@@ -848,12 +852,20 @@ export function makeConversation(ui: NexusUi) {
     const frameSurfaceId = frame?.key ?? null;
     const local = snapshot.status?.recordingMode === "bridge"
       ? snapshot.status.localGatewayUrl ?? snapshot.status.gatewayUrl : null;
-    const params = useMemo(() => {
+    const savedParams = useMemo(() => {
       const saved = props.params.gatewayUrl;
       if (typeof saved !== "string" || !local) return props.params;
       const address = nexusAddress(saved, local);
       return saved === address ? props.params : { ...props.params, gatewayUrl: address };
     }, [props.params, local]);
+    // Check the persisted pane binding before adapting the live lane address.
+    const { agentId: savedAgent, gatewayUrl: savedUrl, mode: savedMode } = savedParams;
+    const liveUrl = typeof savedUrl === "string" && typeof savedAgent === "string" &&
+      (savedMode === "dm" || savedMode === "session" && !!savedParams.sessionId) &&
+      savedUrl !== snapshot.status?.gatewayUrl &&
+      localAgentLink(snapshot, savedUrl, { agentId: savedAgent, node: savedParams.node, sessionId: savedParams.sessionId })
+        ? snapshot.status?.gatewayUrl : null;
+    const params = useMemo(() => liveUrl ? { ...savedParams, gatewayUrl: liveUrl } : savedParams, [savedParams, liveUrl]);
     const { mode, gatewayUrl, target: rawTarget, agentId, sessionId, me, sourceSurfaceId } = params;
     const target = typeof rawTarget === "string" ? rawTarget : "";
     // Layout precedes child passive effects even on a warm cache hit.
@@ -867,13 +879,13 @@ export function makeConversation(ui: NexusUi) {
     const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
     const mismatched =
       bindingKind.kind === "malformed" ||
-      (exact !== null && !exactAgentParamsAgree(exact, params)) ||
+      (exact !== null && !exactAgentParamsAgree(exact, savedParams)) ||
       (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
     const exactMember =
       exact &&
       !mismatched &&
       snapshot.status?.connected === true &&
-      sameNexus(snapshot.status.gatewayUrl, exact.gatewayUrl, local)
+      sameNexus(snapshot.status.gatewayUrl, liveUrl ?? exact.gatewayUrl, local)
         ? ui.memberForAgent(target, {
             agentId: exact.agentId,
             sessionId: exact.sessionId,
@@ -989,7 +1001,7 @@ export function makeConversation(ui: NexusUi) {
         }
         const sameViewer = capturedDmGatewayMismatch
           ? true
-          : !held.viewer || held.viewer === viewer;
+          : keepsDraftOfViewer(held.viewer, viewer, local);
         const sameGateway = capturedDmGatewayMismatch
           ? !held.gateway || sameNexus(held.gateway, resolvedGateway, local)
           : !held.gateway || !gateway || sameNexus(held.gateway, gateway, local);
@@ -1098,8 +1110,8 @@ export function makeConversation(ui: NexusUi) {
     // its draft intact so the user can see/copy it while sends are refused.
     if (
       !capturedDmGatewayMismatch &&
-      ((drafts.viewer && viewer !== drafts.viewer) ||
-        (drafts.gateway && gateway && gateway !== drafts.gateway))
+      (!keepsDraftOfViewer(drafts.viewer, viewer, local) ||
+        (drafts.gateway && gateway && !sameNexus(drafts.gateway, gateway, local)))
     ) {
       drafts.current = newDraft();
       drafts.viewer = null;
@@ -1319,6 +1331,9 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
   // while the phone's own link reconnects (not refused), keep the
   // composer so Send can hold the draft; it goes out once from the live chat.
   const mobileStatus = useSyncExternalStore(subscribeMobileConnection, getMobileConnectionStatus);
+  const phoneGatewayOff = hasMobileBridge() && mobileStatus === "connected" && !params.node &&
+    isLocalGateway(typeof params.gatewayUrl === "string" ? params.gatewayUrl : null) &&
+    isLocalGateway(snapshot.status?.gatewayUrl || snapshot.status?.offlineGatewayUrl);
   const holdSends = Boolean(draft) && hasMobileBridge() &&
     (mobileStatus === "reconnecting" || mobileStatus === "connecting" || mobileStatus === "connected");
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
@@ -1430,16 +1445,16 @@ function OfflineConversation({ ui, params, snapshot, draft, traceChat }: {
           ) : undefined}
           header={
             <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
-              <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />
+              {phoneGatewayOff ? <span role="status">{PHONE_GATEWAY_OFF}</span> : <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />}
               <CachedHistoryMark reconnecting />
             </div>
           }
         />
       ) : (
         <>
-          <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />
+          {phoneGatewayOff ? <span role="status">{PHONE_GATEWAY_OFF}</span> : <GatewayOfflineMark here={isLocalGateway(gateway)} onRetry={() => void ui.store.refresh()} />}
           <span className="nx-rail-empty">
-            {sameGateway ? "No saved messages for this conversation." : "This chat belongs to another Nexus."}
+            {sameGateway ? "No saved messages for this conversation." : phoneGatewayOff ? null : "This chat belongs to another Nexus."}
           </span>
         </>
       )}
@@ -1487,12 +1502,9 @@ function makeLiveConversation(ui: NexusUi) {
     useEffect(() => {
       if (hasSnapshotStatus) return;
       let cancelled = false;
-      void ui.ctx.backend
-        .invoke<NexusStatus>("status", {})
-        .then((status) => {
-          if (!cancelled) setLocalStatus(status);
-        })
-        .catch(() => {});
+      void readDisplayStatus(ui.ctx.backend).then((status) => {
+        if (!cancelled && status) setLocalStatus(status);
+      });
       return () => {
         cancelled = true;
       };
@@ -2648,7 +2660,7 @@ function makeLiveConversation(ui: NexusUi) {
             : {
                 laneKey: sessionLaneKey,
                 message: `Could not load history for ${target}`,
-                detail,
+                detail: errorMessage(detail),
               },
         );
       });
@@ -3189,6 +3201,35 @@ function makeLiveConversation(ui: NexusUi) {
       if (!nativeSwitchId || linkedSourceBlocked) return;
       return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
     }, [linkedSourceBlocked, nativeSwitchId, sessionAuthority, target, ui]);
+    // Only a mounted local session can recover a cold program list. Keep
+    // telemetry ticks out of the retry budget and never retry a selection.
+    const retryModels = !sessionAuthority?.node && nexusIsHere(catalogGateway) &&
+      (normalizeHarnessName(harness) === "agy" || normalizeHarnessName(harness) === "codex") &&
+      !linkedSourceBlocked && !sessionUnretained && !!runtimeSessionId;
+    const modelsMissing = !sessionModelSnapshot.acpCatalog?.choices.length &&
+      !sessionModelSnapshot.catalog?.models?.length;
+    const bridgeCompacting = mode === "session" && !linkedSourceBlocked && !sessionUnretained &&
+      !sessionAuthority?.node && laneMember?.compacting === true && isLivePresence(laneMember.presence) &&
+      laneMember.agentId === bridgeAgentId && laneMember.sessionId === bridgeSessionId && !!bridgeSessionId;
+    const modelsBusy = bridgeCompacting || phase === "requested" || phase === "compacting" ||
+      streamSnapshot.turnActive || (laneMember?.presence === "busy" && laneMember.turnActive !== false);
+    useEffect(() => {
+      if (!retryModels || !modelsMissing || modelsBusy || !catalogGateway || !catalogAgentId || !catalogSessionId) return;
+      const authority = { agentId: catalogAgentId, sessionId: catalogSessionId, gatewayUrl: catalogGateway };
+      const pauses = [1000, 3000, 8000, 20000];
+      let stopped = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const schedule = (index: number) => {
+        if (stopped || index >= pauses.length) return;
+        timer = setTimeout(async () => {
+          const next = await ui.refreshSessionModelCatalog(target, authority).catch(() => null);
+          if (!next?.acpCatalog?.choices.length && !next?.catalog?.models?.length) schedule(index + 1);
+        }, pauses[index]);
+      };
+      schedule(0);
+      return () => { stopped = true; clearTimeout(timer); };
+    }, [retryModels, modelsMissing, modelsBusy, catalogGateway, catalogAgentId, catalogSessionId,
+      laneRuntime?.incarnation?.id, laneRuntime?.startedAt, runtimeSessionId, target, ui]);
     const [retryingStream, setRetryingStream] = useState(false);
     const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
     const [retryModelError, setRetryModelError] = useState<string | null>(null);
@@ -3207,14 +3248,67 @@ function makeLiveConversation(ui: NexusUi) {
       : null;
     const runtimeSnapshotRef = useRef(latestRuntimeSnapshot);
     runtimeSnapshotRef.current = latestRuntimeSnapshot;
+    const historyRead = bridgeHistoryState?.status === "ready";
+    useLayoutEffect(() => {
+      if (localRestore && historyRead && !sessionHydrated && sessionStoreReady && sessionAuthority && !sessionUnretained) {
+        ui.releaseReadBridgeHistory?.(sessionLaneKey, sessionAuthority);
+      }
+    }, [localRestore, historyRead, bridgeLiveRev, sessionHydrated, sessionStoreReady, sessionAuthority, sessionLaneKey, sessionUnretained, snapshot, ui]);
     const coldRestore = !!localRestore && !sessionHydrated;
     const loadingRestore = coldRestore && !snapshot.gatewayOffline &&
       loadError?.laneKey !== bannerLaneKey && !sessionUnretained;
+    // A program list is useful for choosing, but never authorizes a change.
+    // Keep the intent only while this exact runtime and viewer remain.
+    const programKind = normalizeHarnessName(harness);
+    const modelScope = retryModels && catalogAgentId && catalogSessionId && catalogSessionId === runtimeSessionId
+      ? JSON.stringify([snapshot.sourceEpoch, status?.sourceGeneration, status?.localOperatorProject,
+          status?.localOperatorName, catalogGateway, catalogAgentId, catalogSessionId, programKind,
+          laneRuntime?.incarnation?.id, laneRuntime?.startedAt]) : null;
+    const [programList, setProgramList] = useState<{ scope: string; models: { id: string; name: string }[] }>();
+    const heldModel = sessionModelSnapshot.heldChoice;
+    const appliedIntent = useRef<typeof heldModel>(undefined);
+    const [holdError, setHoldError] = useState<string>();
+    useEffect(() => { appliedIntent.current = undefined; setHoldError(undefined); }, [modelScope]);
+    const needProgramList = modelsMissing && (modelsBusy || !!sessionModelSnapshot.catalogError);
+    useEffect(() => {
+      if (!modelScope || !needProgramList || !programKind || !ui.readHarnessModels) return;
+      let stopped = false;
+      void ui.readHarnessModels(programKind).then(list => {
+        if (!stopped && list?.kind === programKind && list.status === "ok") {
+          setProgramList({ scope: modelScope, models: list.models.filter(model => !model.requiresSignIn) });
+        }
+      }).catch(() => {});
+      return () => { stopped = true; };
+    }, [modelScope, needProgramList, programKind, ui]);
+    const scopedChoice = heldModel?.scope === modelScope ? heldModel : undefined;
+    const holdChoice = useCallback((id: string, label: string) => {
+      if (!modelScope) return;
+      setHoldError(undefined);
+      ui.replaceHeldSessionChoice(target, sessionAuthority, ui.sessionModelSnapshot(target, sessionAuthority),
+        { scope: modelScope, id, label });
+    }, [modelScope, target, sessionAuthority, ui]);
+    useEffect(() => {
+      if (!scopedChoice || modelsBusy || modelsMissing || nativeSwitchId || appliedIntent.current === scopedChoice) return;
+      // Claim the exact snapshot once, even when two views observe the offer.
+      if (!ui.replaceHeldSessionChoice(target, sessionAuthority, sessionModelSnapshot)) return;
+      appliedIntent.current = scopedChoice;
+      const choices = sessionModelSnapshot.acpCatalog?.choices.filter(choice => choice.id === scopedChoice.id);
+      if (choices?.length !== 1 || !choices[0]?.offerKey || sessionModelSnapshot.catalogError) {
+        setHoldError("This session did not offer that model. Open the model list to choose again.");
+        return;
+      }
+      void ui.configureSessionModel(target, choices[0], undefined, sessionAuthority, runtimeSnapshotRef.current)
+        .catch(error => { if (appliedIntent.current === scopedChoice) setHoldError(errorMessage(error)); });
+    }, [scopedChoice, modelsBusy, modelsMissing, nativeSwitchId, sessionModelSnapshot, sessionAuthority, target, ui]);
     const sessionModelProfile = useMemo(
       () =>
         mode === "session" && target && !linkedSourceBlocked
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
+              retryMissingModels: retryModels,
+              programModels: programList?.scope === modelScope ? programList.models : undefined,
+              holdChoice: modelScope ? holdChoice : undefined,
+              heldLabel: scopedChoice?.label,
               runtimeSnapshot: latestRuntimeSnapshot,
               readRuntimeSnapshot: () => runtimeSnapshotRef.current,
               refreshCatalog: async () => {
@@ -3228,15 +3322,23 @@ function makeLiveConversation(ui: NexusUi) {
               setDesired: (selection) =>
                 ui.setDesiredSessionModel(target, selection, sessionAuthority),
               dismissSelectionError: id => ui.dismissSelectionError(target, id, sessionAuthority),
-              configureNative: (choice, effort) =>
-                ui.configureSessionModel(target, choice, effort, sessionAuthority, runtimeSnapshotRef.current),
+              configureNative: (choice, effort) => {
+                if (modelScope && modelsBusy && !effort) {
+                  holdChoice(choice.id, choice.label);
+                  return Promise.resolve();
+                }
+                const current = ui.sessionModelSnapshot(target, sessionAuthority);
+                if (current.heldChoice) ui.replaceHeldSessionChoice(target, sessionAuthority, current);
+                setHoldError(undefined);
+                return ui.configureSessionModel(target, choice, effort, sessionAuthority, runtimeSnapshotRef.current);
+              },
               configureOption: (offer, value) =>
                 ui.configureSessionOption(target, offer, value, sessionAuthority, runtimeSnapshotRef.current),
               fallbackProgram: draft.firstReply?.program ?? (loadingRestore ? LOADING_MODEL : undefined),
               ...(programLabel(harness) ? { programLabel: programLabel(harness) } : {}),
             })
           : undefined,
-      [draft.firstReply?.program, loadingRestore, harness, latestRuntimeSnapshot, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, target, ui],
+      [scopedChoice?.label, holdChoice, programList, modelScope, modelsBusy, draft.firstReply?.program, loadingRestore, retryModels, harness, latestRuntimeSnapshot, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, target, ui],
     );
     const dmOwner = mode === "dm" ? (viewAs ?? operator) : "";
     const conversationRevision =
@@ -4471,13 +4573,13 @@ function makeLiveConversation(ui: NexusUi) {
     const dismissInboxItem = useCallback((id: string) => {
       if (inboxAgentId && inboxSessionId) ui.inbox.dismiss(inboxAgentId, inboxSessionId, id);
     }, [inboxAgentId, inboxSessionId, ui]);
-    // Reply: the viewer writes to the sender (a DM) or in the channel.
+    // Reply: the viewer writes to the sender or in the channel.
     const replyToInboxItem = useCallback((item: InboxItem) => {
       if (item.thread) ui.openSideChat("thread", item.thread);
-      else ui.openSideChat("dm", item.from);
+      else ui.openSenderInRail(item.from);
     }, [ui]);
-    // Open: where the item lives (the channel; the DM between the sender and
-    // this agent; an Action Board comment's own thread).
+    // Open: where the item lives (the channel; the chat with the sender;
+    // an Action Board comment's own thread).
     const openInboxItem = useCallback((item: InboxItem) => {
       const discussion = item.discussion;
       if (discussion) {
@@ -4500,7 +4602,7 @@ function makeLiveConversation(ui: NexusUi) {
         }
       }
       if (item.thread) ui.openSideChat("thread", item.thread);
-      else ui.openSideChat("dm", item.from, target || undefined);
+      else ui.openSenderInRail(item.from, target || undefined);
     }, [target, ui]);
 
     // References in this conversation resolve against ITS Gateway (captured,
@@ -4527,7 +4629,7 @@ function makeLiveConversation(ui: NexusUi) {
           loadedOwner,
           referenceScope.gateway,
           transcriptRows.flatMap((row) => (row.messageId
-            ? [{ messageId: row.messageId, mode, target, from: row.author, when: row.when, text: readableMessage(row.summary?.trim() || row.body).slice(0, 600) }]
+            ? [{ messageId: row.messageId, mode, target, from: row.author, when: row.when, text: readableMessage(row.summary?.trim() || row.body, row.mine).slice(0, 600) }]
             : [])),
         );
       } else registry.release(loadedOwner);
@@ -4566,7 +4668,8 @@ function makeLiveConversation(ui: NexusUi) {
       visit: ReturnType<typeof visitOf>,
     ): string | undefined => {
       if (mode === "session") {
-        return laneSession && visit.gateway !== null && (linkedGatewayUrl === null || linkedGatewayUrl === visit.gateway)
+        return laneSession && visit.gateway !== null && (linkedGatewayUrl === null ||
+          sameNexus(linkedGatewayUrl, visit.gateway, snapshot.status?.localGatewayUrl))
           ? `${visit.gateway}#${visit.visit}#session:${laneSession.agentId}/${laneSession.sessionId}`
           : undefined;
       }
@@ -4595,7 +4698,7 @@ function makeLiveConversation(ui: NexusUi) {
           row.channel !== "reasoning" &&
           row.channel !== "compaction" &&
           row.channel !== "command" &&
-          isVerifiedSessionMessageId(row.messageId)
+          (isVerifiedSessionMessageId(row.messageId) || recordedMessageAddress(row) !== null)
             ? { ...row, boundAgent: true }
             : row,
         );
@@ -4713,7 +4816,7 @@ function makeLiveConversation(ui: NexusUi) {
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const bridgeQueue = Boolean(mode === "session" && sessionAuthority && !viewAs &&
       !linkedSourceBlocked && !sessionUnretained && !exactRuntimeStopped &&
-      sendNowSupported(harness) && ui.usesBridgeQueue?.(sessionAuthority));
+      ui.usesBridgeQueue?.(sessionAuthority));
     const [capableLane, setCapableLane] = useState<string | null>(null);
     useEffect(() => {
       setCapableLane(null);
@@ -4884,15 +4987,20 @@ function makeLiveConversation(ui: NexusUi) {
     };
     const failedInput = providerInput();
     const answerAwaited = answerSince !== null;
-    const recordingDelayed = mode === "session" && !viewAs && !linkedSourceBlocked && !sessionUnretained &&
-      ui.sessionOutgoing?.hasRecordingDelay?.(sessionLaneKey, provedRows);
+    const recordingInterrupted = mode === "session" && !viewAs && !isRemoteSession && !linkedSourceBlocked &&
+      ui.sessionRecordingInterrupted?.(bridgeAgentId, bridgeSessionId, sessionAuthority?.gatewayUrl);
+    const historyWatched = mode === "session" && !viewAs && !linkedSourceBlocked && !sessionUnretained;
+    useUnsavedHistoryLog({
+      agent: target,
+      sessionId: bridgeSessionId ?? undefined,
+      messages: historyWatched
+        ? ui.sessionOutgoing?.lateRecordings?.(sessionLaneKey, provedRows).join(" ") ?? ""
+        : "",
+      rows: historyWatched ? provedRows : NO_UNSAVED_ROWS,
+    });
     const contract = useMemo(
       () => {
         const landings = new Map<string, string>();
-        // While the lane has one recording notice, omit duplicate per-turn markers.
-        const chatRows = recordingDelayed
-          ? provedRows.map(row => row.bridgeUnsaved ? { ...row, bridgeUnsaved: false } : row)
-          : provedRows;
         const built = buildNexusChatContract({
           landings,
           chatPlane: ui.ctx.chatPlane!,
@@ -4904,7 +5012,7 @@ function makeLiveConversation(ui: NexusUi) {
             mode === "session" && !linkedSourceBlocked && !sessionUnretained && !viewAs
               ? ui.sessionOutgoing?.project(
                 sessionLaneKey,
-                chatRows,
+                provedRows,
                 operator,
                 streamSnapshot.resolvedInterruptedReplacements,
                 queueProjection?.messages.length
@@ -4914,8 +5022,8 @@ function makeLiveConversation(ui: NexusUi) {
                         .filter((id): id is string => Boolean(id)),
                     )
                   : undefined,
-              ) ?? chatRows
-              : chatRows,
+              ) ?? provedRows
+              : provedRows,
             ui.askedAgain?.get(sessionLaneKey),
           )),
           ...(outgoingScope ? {
@@ -4950,6 +5058,7 @@ function makeLiveConversation(ui: NexusUi) {
               (typeof laneMember?.backgroundTasks === "number" &&
                 laneMember.backgroundTasks > 0)),
           claudeSession,
+          programName: programLabel(harness),
           resolveMessage: (id) => ui.resolvedMessage(id),
           ...(mode === "session" && bridgeAgentId && bridgeSessionId
             ? {
@@ -5540,7 +5649,6 @@ function makeLiveConversation(ui: NexusUi) {
         claudeSession,
         turnRunning,
         answerAwaited,
-        recordingDelayed,
         streamSnapshot.resolvedInterruptedReplacements,
         contractIdentity,
         target,
@@ -6083,13 +6191,16 @@ function makeLiveConversation(ui: NexusUi) {
     useLayoutEffect(() => {
       if (linkedHere && status?.connected === true && sameNexus(status.gatewayUrl, linkedGatewayUrl)) rememberLive(ui, linkedGatewayUrl!);
     }, [linkedHere, linkedGatewayUrl, status?.connected, status?.gatewayUrl]);
+    const held = draft.restoring.length > 0;
     // What it showed last goes on standing there, also when the store lets go of it together with Nexus.
     const stood = useRef<{ of: string; rows: readonly NexusConversationRow[] } | null>(null);
     const chatOf = localRestore ? `${explicitSessionAuthority!.agentId}/${explicitSessionAuthority!.sessionId}` : "";
     useLayoutEffect(() => {
       if (chatOf && sessionStoreReady && transcriptRows.length) stood.current = { of: chatOf, rows: transcriptRows };
     }, [chatOf, sessionStoreReady, transcriptRows]);
-    const restarting = gone && !bootingHere && !snapshot.localFailure && !snapshot.gatewayOffline && wasLive(ui, linkedGatewayUrl!);
+    const restarting = gone && !bootingHere && !snapshot.localFailure && !snapshot.gatewayOffline &&
+      // At a start too: what was sent already goes on waiting when Nexus is up but does not answer yet.
+      ((held && !snapshot.localStartEnded) || wasLive(ui, linkedGatewayUrl!));
     const restoring = localRestore && (bootingHere || restarting) && !sessionStoreReady && !snapshot.status?.connected;
     const restoringSession = useRef<NexusSessionLaneAuthority | undefined>(undefined);
     useLayoutEffect(() => {
@@ -6098,7 +6209,6 @@ function makeLiveConversation(ui: NexusUi) {
     }, [restoring, explicitSessionAuthority, snapshot.status?.connected]);
     const restoreFailed = localRestore && !restoring && !snapshot.status?.connected &&
       sameSessionAuthority(restoringSession.current, explicitSessionAuthority);
-    const held = draft.restoring.length > 0;
     // The copy that was kept goes on standing there, with its message box, until the fresh
     // history can take its place in one picture.
     const copyOf = localRestore ? ui.sessionLaneKey(target, explicitSessionAuthority) : null;
@@ -6174,6 +6284,9 @@ function makeLiveConversation(ui: NexusUi) {
                   ? "This linked conversation has no exact agent session. Reopen it from its project."
                   : !status
                     ? computer ? `Connecting to ${computer}…` : "Connecting to Nexus…"
+                    : linkedHere && hasMobileBridge() && (!status.connected ||
+                        (status.recordingMode === "bridge" && !status.localGatewayUrl))
+                      ? PHONE_GATEWAY_OFF
                     : computer
                       ? `This chat runs on ${computer}, which is not connected. Connect to it to go on.`
                       : restarting
@@ -6375,7 +6488,13 @@ function makeLiveConversation(ui: NexusUi) {
         priority: 5,
       });
     }
-    if (mode === "session" && recordingWarning !== null && !recordingSilenced) {
+    if (recordingInterrupted) {
+      const text = "Recording paused. New messages may be missing from this chat’s history.";
+      bannerCandidates.push({
+        id: "recording-interrupted", kind: "recording-warning", primary: text,
+        detail: null, fullText: text, priority: 9,
+      });
+    } else if (mode === "session" && recordingWarning !== null && !recordingSilenced) {
       const formatted = formatRecordingWarningBanner(recordingWarning);
       bannerCandidates.push({
         id: "recording-warning",
@@ -6388,9 +6507,9 @@ function makeLiveConversation(ui: NexusUi) {
         errorDetail: recordingWarningErrorDetail(formatted),
         priority: 10,
       });
-    } else if (mode === "session" && !recordingSilenced && (bridgeHistoryState?.sourceNotice || recordingDelayed)) {
-      const noticeText = bridgeHistoryState?.sourceNotice || "Not saved to history yet";
-      const noticeKey = bridgeHistoryState?.sourceNoticeKey ?? noticeText;
+    } else if (mode === "session" && !recordingSilenced && bridgeHistoryState?.sourceNotice) {
+      const noticeText = bridgeHistoryState.sourceNotice;
+      const noticeKey = bridgeHistoryState.sourceNoticeKey ?? noticeText;
       bannerCandidates.push({
         id: "history-source-notice",
         kind: "recording-warning",
@@ -6907,6 +7026,11 @@ function makeLiveConversation(ui: NexusUi) {
                             </div>
                           );
                         case "recording-warning":
+                          if (banner.id === "recording-interrupted") {
+                            return <div key={banner.id} className="nx-banner" role="status" data-testid="recording-warning-banner">
+                              <span className="nx-banner-body">{banner.primary}</span>
+                            </div>;
+                          }
                           return (
                             <div
                               key={banner.id}
@@ -7203,7 +7327,12 @@ function makeLiveConversation(ui: NexusUi) {
                   // Any conversation with a composer: an ask-user card can come from a channel or DM too.
                   actionBand={<InteractiveElementDock embedded />}
                   noticeBand={<>
-                    {compactFailure ? (
+                    {holdError && <AuxNoticeStrip tone="warn" role="status" label={holdError} />}
+                    {bridgeCompacting ? (
+                      <AuxNoticeStrip tone="neutral" role="status" className="nx-compact-held-cue"
+                        icon={<span className="nx-compact-spin" aria-hidden="true" />}
+                        label={<CompactElapsed since={laneMember?.compactingSince} />} />
+                    ) : compactFailure ? (
                       <AuxNoticeStrip
                         tone="danger"
                         className="nx-compact-held-cue nx-compact-request-cue"
@@ -7247,7 +7376,7 @@ function makeLiveConversation(ui: NexusUi) {
                         title={compactPrompt?.error ?? (request.dispatchRevision === null
                           ? "Waiting · sent when the current turn ends" : "/compact is sent.")}
                         icon={<Send className="nx-compact-held-cue-icon" aria-hidden="true" />}
-                        label={`Compact sent to ${displayTarget}`}
+                        label={request.bridgeStartedAt ? <CompactElapsed since={request.bridgeStartedAt} /> : `Compact sent to ${displayTarget}`}
                       />
                     ) : mode === "session" &&
                     !linkedSourceBlocked &&
@@ -7538,7 +7667,7 @@ function KeptSessionPreview({ ui, target, authority, operator, traceChat, restor
           <span role="status">Nexus is not back yet. What you send waits here.</span>
           <button type="button" disabled={retrying} onClick={() => void retryRestore()}>Try again</button>
         </div> : <span role="status">{NEXUS_RESTARTS}</span>
-          : restoringDraft.restoring.length ? <PendingWork />
+          : restoringDraft.restoring.length ? <span role="status">Not sent yet. Lens sends it as soon as this chat is connected.</span>
           : slow ? <span role="status">Lens is still connecting to Nexus.</span> : undefined} />}
       topChromeInsetPx={needsAppHeaderInset ? undefined : 0}
       header={

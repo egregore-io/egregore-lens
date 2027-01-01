@@ -35,7 +35,9 @@ import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import { useGrowInPlace } from "./useGrowInPlace";
 import { usePageWhenBuilt } from "./pageWhenBuilt";
+import { usePageTurn } from "./pageTurn";
 import { PaneTabStrip } from "./PaneTabStrip";
+import { useEveryTab } from "./everyTab";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhoneDrawerClose } from "./PhoneDrawerContext";
@@ -207,6 +209,7 @@ function TiledLeafView({
           // All its tabs stand beside the large window: nothing is left to draw here.
           : tabSurfaceIds[0] ?? (rawTabSurfaceIds.length ? null : node.surfaceId);
   const surface = visibleSurfaceId ? surfaceForDisplay(port.state.surfaces[visibleSurfaceId]) : undefined;
+  const everyTab = useEveryTab();
 
   const limits = useMemo(() => defaultWarmTabLimits(phone), [phone]);
   const surfacesRef = useRef(port.state.surfaces);
@@ -274,6 +277,10 @@ function TiledLeafView({
     railShell.narrow !== true &&
     canTakeWholeScreen(surface);
   const slot = useRef<HTMLDivElement>(null);
+  const pressed = usePageTurn(slot, {
+    wanted: surface?.id ?? null, shown: shown?.id ?? null, tabs: tabSurfaceIds,
+    on: !phone && renderContext.regionId === "main" && maximizedSurfaceId === undefined,
+  });
   const asksToGrow = useGrowsInPlace(surface?.id);
   // Large, every side pane is drawn the same way: over the centre, under the
   // rail's tab strip, which carries its row. A closed rail has no strip.
@@ -335,6 +342,7 @@ function TiledLeafView({
       }
       data-region={isMaximized ? renderContext.regionId : undefined}
       data-current-pane={isMaximized || surface.id === activeSurfaceId || undefined}
+      onPointerDownCapture={pressed}
     >
       <TileFrame
         chrome={chrome}
@@ -350,7 +358,7 @@ function TiledLeafView({
         seat={inDrawer || (!phone && placement === "rail" &&
           (isMaximized ? growsInPlace : isRoot && usesRailStripSeat(surface))) ? "header" : "tile"}
         tabStrip={
-          !phone && workArea && paneShowsTabStrip(port.state, node, tabDragActive) ? (
+          !phone && workArea && (everyTab || paneShowsTabStrip(port.state, node, tabDragActive)) ? (
             <PaneTabStrip leaf={node} port={port} visibleSurfaceId={surface.id} />
           ) : undefined
         }

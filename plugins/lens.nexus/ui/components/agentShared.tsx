@@ -1052,7 +1052,7 @@ export function useAgentAccounts(
   harness: string,
   onChanged?: () => void,
 ): AgentAccounts {
-  const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), [ui]);
+  const client = useMemo(() => createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }), [ui]);
   const [accounts, setAccounts] = useState<AccountView[] | null>();
   const [busy, setBusy] = useState(false);
   const read = useRef(() => {});

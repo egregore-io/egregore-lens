@@ -45,6 +45,9 @@ class TicketSummary:
     reviewer_name: str | None = None
     reviewer_avatar_seed: str = ""
     review_started_ms: int = 0
+    planned_reviewer_id: str | None = None
+    planned_reviewer_name: str | None = None
+    planned_reviewer_avatar_seed: str = ""
 
     def to_wire(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -59,6 +62,12 @@ class TicketSummary:
             out["reviewerName"] = self.reviewer_name
         if self.reviewer_avatar_seed:
             out["reviewerAvatarSeed"] = self.reviewer_avatar_seed
+        if self.planned_reviewer_id is not None:
+            out["plannedReviewerId"] = self.planned_reviewer_id
+        if self.planned_reviewer_name is not None:
+            out["plannedReviewerName"] = self.planned_reviewer_name
+        if self.planned_reviewer_avatar_seed:
+            out["plannedReviewerAvatarSeed"] = self.planned_reviewer_avatar_seed
         return out
 
 
@@ -509,6 +518,13 @@ def load_project_attribution(
             if ref_num is not None:
                 all_item_ids.add(from_id)
 
+        from lens.domains.board.store import batch_project_planned_reviewers_conn
+
+        planned = batch_project_planned_reviewers_conn(
+            conn, {iid: (project_id, owner_by_item.get(iid)) for iid in item_ids}
+        )
+        raw_planned_by_item = {iid: pair[0] for iid, pair in planned.items()}
+        durable_ids.update(r for r in raw_planned_by_item.values() if is_durable_agent_id(r))
         raw_reviewer_by_item: dict[str, str | None] = {}
         review_started_by_item: dict[str, int] = {}
         if all_item_ids:
@@ -594,6 +610,7 @@ def load_project_attribution(
     owners_by_ref: dict[str, AgentAttribution] = {}
     for row_id, ref, title, status in raw_items:
         rev_id, rev_name, rev_seed = _resolve_reviewer(raw_reviewer_by_item.get(row_id))
+        prev_id, prev_name, prev_seed = _resolve_reviewer(raw_planned_by_item.get(row_id))
         summary = TicketSummary(
             item_id=row_id,
             ref=ref,
@@ -603,6 +620,9 @@ def load_project_attribution(
             reviewer_name=rev_name,
             reviewer_avatar_seed=rev_seed,
             review_started_ms=review_started_by_item.get(row_id, 0),
+            planned_reviewer_id=prev_id,
+            planned_reviewer_name=prev_name,
+            planned_reviewer_avatar_seed=prev_seed,
         )
         items_by_id[row_id] = summary
         # A ticket handed to its reviewer names the reviewer, not who built it.

@@ -35,6 +35,9 @@ const OPENS_SIDE = 96;
 const MAKES_ROOM = 160;
 
 const place = (element: Element) => element.getBoundingClientRect();
+/** What moves for a tab: in a hand of chats it is the card that the tab lies on. */
+const bodyOf = (tab: HTMLElement) => tab.closest<HTMLElement>("[data-card]") ?? tab;
+const putAway = (tab: HTMLElement) => { tab.dataset.tabAway = ""; bodyOf(tab).dataset.tabAway = ""; };
 const inside = (box: DOMRect, x: number, y: number, more = 0) => x >= box.left && x <= box.right && y >= box.top - more && y <= box.bottom + more;
 
 /** A tab that is carried by hand. It follows the pointer without React; the others make room by gliding.
@@ -88,12 +91,16 @@ class TabInHand {
     this.strips = [...panes, side].flatMap(({ region, leafId, strip, plate }): Strip[] => {
       if (!strip || !plate || !place(strip).height) return [];
       const [own, whole] = [place(strip), place(plate)];
-      const tabs = [...strip.querySelectorAll<HTMLElement>(TAB)].map((element): Tab => {
-        const box = place(element);
-        return { id: element.dataset.dragTab!, element, left: box.left, width: box.width };
+      const found = [...strip.querySelectorAll<HTMLElement>(TAB)];
+      const boxes = found.map(place);
+      const tabs = found.map((element, index): Tab => {
+        const { left, width } = boxes[index];
+        // Cards that overlap count only as far as the next one.
+        const next = boxes[index + 1]?.left ?? Infinity;
+        return { id: element.dataset.dragTab!, element: bodyOf(element), left, width: next > left ? Math.min(width, next - left) : width };
       });
       const held = tabs.findIndex((tab) => tab.id === this.id);
-      if (held >= 0) tabs[held].element.dataset.tabAway = "";
+      if (held >= 0) putAway(found[held]);
       const plus = strip.closest(".lens-header-side-tab-area")?.querySelector<HTMLElement>(".lens-header-add-pane");
       return [{ region, leafId, tabs, held, after: plus ? [plus] : [], head: new DOMRect(whole.left, own.top, whole.width, own.height) }];
     });
@@ -252,10 +259,10 @@ class TabInHand {
       if (!tab || !canMove(this.hand)) { this.hand.remove(); return; }
       const [from, to] = [place(this.hand), place(tab)];
       const far = Math.hypot(to.left - from.left, to.top - from.top);
-      tab.dataset.tabAway = "";
+      putAway(tab);
       this.hand.animate([{ transform: `translate3d(${from.left}px, ${from.top}px, 0)` }, { transform: `translate3d(${to.left}px, ${to.top}px, 0)` }],
         { duration: Math.min(COMES_MS, Math.max(60, Math.min(GOES_MS, far))), easing: GOES, fill: "forwards" })
-        .onfinish = () => { delete tab.dataset.tabAway; this.hand.remove(); };
+        .onfinish = () => { delete tab.dataset.tabAway; delete bodyOf(tab).dataset.tabAway; this.hand.remove(); };
     });
   }
 }

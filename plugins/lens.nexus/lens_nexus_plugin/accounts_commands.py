@@ -250,6 +250,7 @@ class AccountsManagerCommands:
         *,
         scope_key_fn: Callable[[], str] | None = None,
         on_this_computer: Callable[[], bool] = lambda: False,
+        local_bridge_only: Callable[[], bool] = lambda: False,
         local_bridge_read: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
         local_bridge_write: Callable[[str, dict[str, Any], float | None], Awaitable[dict[str, Any] | None]] | None = None,
         cache_ttl_s: float = 30.0,
@@ -262,6 +263,7 @@ class AccountsManagerCommands:
         self._list_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._list_cache_gen: int = 0
         self._on_this_computer = on_this_computer
+        self._local_bridge_only = local_bridge_only
         self._local_bridge_read = local_bridge_read
         self._local_bridge_write = local_bridge_write
         # Where Nexus kept what existed only with an account that is gone. Never sent to the window.
@@ -364,6 +366,10 @@ class AccountsManagerCommands:
         async def _load() -> dict[str, Any]:
             data = await self._try_local_bridge_read("accounts.list", {})
             if data is None:
+                if self._local_bridge_only():
+                    # This computer uses the local bridge; never fall back to a
+                    # Gateway that is intentionally off or only another computer needs.
+                    return {"accounts": [], "providerAvailable": False, "canRemove": False}
                 transport = await self._transport()
                 data = await transport.get("/api/v1/accounts")
             data = scrub_account_secrets(data)

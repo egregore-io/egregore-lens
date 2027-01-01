@@ -13,6 +13,10 @@
  */
 
 import { PageMotion } from "@/ui/design/motion/PageMotion";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { PhoneMachines } from "./PhoneNexusSettings";
 import { useSideSheet } from "@/ui/design/motion/useSideSheet";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -1121,6 +1125,7 @@ export function MachinesDevicesDeco({
     acceptSettingsIntent,
   });
   const { model } = state;
+  const phone = usePhoneLayout();
 
   useEffect(() => {
     look?.onInner?.(true);
@@ -1215,10 +1220,57 @@ export function MachinesDevicesDeco({
     return { leftItems, rightItems, positioned };
   }, [model.pendingRequests, model.filteredDevices, model.filteredMachines]);
 
+  usePhonePreview(phone && state.sheet.kind !== "none", actions.closeSheet);
+  const sheet = state.sheet.kind === "detail" ? (
+              <DetailPanel
+                selection={state.sheet.key}
+                state={state}
+                actions={actions}
+                ui={ui}
+              />
+            ) : state.sheet.kind === "open_way" ? (
+              <OpenTheWay
+                ui={ui}
+                wayIn={model.wayIn}
+                consentRequired={Boolean(state.sheet.consentRequired)}
+                onOpened={actions.completeOpenWay}
+                onCancel={actions.closeSheet}
+                onOtherWay={() => actions.openItem("door")}
+              />
+            ) : state.sheet.kind === "add" ? (
+              <AddSheetContent
+                ui={ui}
+                initialStep={state.sheet.step ?? null}
+                busyKey={state.busyKey}
+                model={state.model}
+                actions={actions}
+                onClose={actions.closeSheet}
+              />
+            ) : (
+              <div data-testid="reach-removed-sheet">
+                <div className="nx-md-sheet-head">
+                  <div>
+                    <h2>Removed devices</h2>
+                    <p className="nx-md-sheet-sub">
+                      These devices can no longer connect to this computer.
+                    </p>
+                  </div>
+                </div>
+                {model.removedDevices.map((d) => (
+                  <div key={d.id} className="nx-md-check-row">
+                    <span>
+                      {d.label}
+                      <small>Removed {d.removedLabel}</small>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
   const firstPending = model.pendingRequests[0] ?? null;
 
   return (
     <div className="nx-md-shell" data-testid="machines-devices-deco">
+      {phone ? <PhoneMachines state={state} actions={actions} /> : <>
       <PageMotion page={state.view} />
       <header className="nx-md-head">
         <div className="nx-md-head-title">
@@ -1293,7 +1345,7 @@ export function MachinesDevicesDeco({
             Add
           </button>
         </div>
-      </header>
+      </header></>}
 
       {state.notice ? (
         <div
@@ -1363,7 +1415,7 @@ export function MachinesDevicesDeco({
           <div className="nx-md-skel" />
           <div className="nx-md-skel" />
         </div>
-      ) : state.view === "map" ? (
+      ) : phone ? null : state.view === "map" ? (
         <div key="map" className="nx-md-body" data-testid="reach-map-view">
           <div className="nx-md-map">
             <MapFigure
@@ -1936,7 +1988,9 @@ export function MachinesDevicesDeco({
         </div>
       )}
 
-      {state.sheet.kind !== "none" ? (
+      {state.sheet.kind === "none" ? null : phone ? (
+        <PhoneSheet label="Details" quiet onClose={actions.closeSheet}><div className="nx-md-shell" data-in-sheet="" data-testid="reach-sheet">{sheet}</div></PhoneSheet>
+      ) : (
         <div
           className="nx-md-sheet-backdrop"
           data-testid="reach-sheet-backdrop"
@@ -1958,54 +2012,10 @@ export function MachinesDevicesDeco({
               </button>
             </div>
 
-            {state.sheet.kind === "detail" ? (
-              <DetailPanel
-                selection={state.sheet.key}
-                state={state}
-                actions={actions}
-                ui={ui}
-              />
-            ) : state.sheet.kind === "open_way" ? (
-              <OpenTheWay
-                ui={ui}
-                wayIn={model.wayIn}
-                consentRequired={Boolean(state.sheet.consentRequired)}
-                onOpened={actions.completeOpenWay}
-                onCancel={actions.closeSheet}
-                onOtherWay={() => actions.openItem("door")}
-              />
-            ) : state.sheet.kind === "add" ? (
-              <AddSheetContent
-                ui={ui}
-                initialStep={state.sheet.step ?? null}
-                busyKey={state.busyKey}
-                model={state.model}
-                actions={actions}
-                onClose={actions.closeSheet}
-              />
-            ) : (
-              <div data-testid="reach-removed-sheet">
-                <div className="nx-md-sheet-head">
-                  <div>
-                    <h2>Removed devices</h2>
-                    <p className="nx-md-sheet-sub">
-                      These devices can no longer connect to this computer.
-                    </p>
-                  </div>
-                </div>
-                {model.removedDevices.map((d) => (
-                  <div key={d.id} className="nx-md-check-row">
-                    <span>
-                      {d.label}
-                      <small>Removed {d.removedLabel}</small>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            {sheet}
           </aside>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

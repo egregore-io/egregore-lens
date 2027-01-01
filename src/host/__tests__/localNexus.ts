@@ -61,7 +61,7 @@ export async function localNexus({ tellsAnswers = true, plugin = true, keeps = t
   const http: string[] = [];
   const messages: Message[] = [];
   const commands = new Map<string, Command>();
-  const state = { boot: 1, up: true, plugin, tellsAnswers, keeps, refuse: null as string | null, silent: false, holdMs: 0 };
+  const state = { boot: 1, rosterNode: "local", liveBoot: null as string | null, up: true, plugin, tellsAnswers, keeps, refuse: null as string | null, silent: false, holdMs: 0 };
   let clock = 0;
   const now = () => (clock = Math.max(clock + 1, Date.now()));
 
@@ -157,6 +157,11 @@ export async function localNexus({ tellsAnswers = true, plugin = true, keeps = t
       if (!ascending) found.reverse();
       return { items: found.slice(0, limit).map(({ key: _key, answers: _answers, ...row }) => row) };
     }
+    if (method === "agents.roster") return {
+      daemonBootId: "stream-" + state.boot, nodeId: state.rosterNode,
+      livePosition: { bootId: state.liveBoot ?? "stream-" + state.boot, liveSeq: 0 },
+      agents: Array.from(agents.keys(), agentId => ({ agentId, computer: "local", kind: "agent" })),
+    };
     if (method === "agent.show") {
       const name = agents.get(call.params.agentId);
       if (!name) throw { code: -32003, message: "not found" };
@@ -219,7 +224,7 @@ export async function localNexus({ tellsAnswers = true, plugin = true, keeps = t
   const url = "http://127.0.0.1:" + (gateway.address() as { port: number }).port;
 
   const say = () => {
-    writeFileSync(join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ version: 1, path: socketPath, token: "endpoint-" + state.boot, daemonBootId: "boot-" + state.boot }));
+    writeFileSync(join(home, "daemon-ipc-endpoint.json"), JSON.stringify({ version: 1, nodeId: "local", path: socketPath, token: "endpoint-" + state.boot, daemonBootId: "boot-" + state.boot }));
     writeFileSync(join(home, "gateway.json"), JSON.stringify({ url }));
   };
   say();

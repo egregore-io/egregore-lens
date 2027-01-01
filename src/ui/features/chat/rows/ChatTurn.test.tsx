@@ -49,6 +49,37 @@ describe("ChatTurn", () => {
     vi.clearAllMocks();
   });
 
+  it("fades in the first words of an answer once, not again when one leaves the chat and comes back at once", async () => {
+    const all = new Map<string, Set<unknown>>();
+    const marked = () => [...all.values()].reduce((sum, marks) => sum + marks.size, 0);
+    vi.stubGlobal("CSS", { highlights: all, escape: (text: string) => text });
+    vi.stubGlobal("Highlight", Set);
+    vi.stubGlobal("StaticRange", class { constructor(made: object) { Object.assign(this, made); } });
+    vi.stubGlobal("CSSStyleSheet", class { insertRule() {} });
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    Object.defineProperty(document, "adoptedStyleSheets", { configurable: true, writable: true, value: [] });
+    Element.prototype.animate = (() => ({ playState: "running", cancel() {}, pause() {}, play() {} })) as unknown as typeof Element.prototype.animate;
+    try {
+      const began = Date.now();
+      const row = (content: string) => <ChatTurn role="assistant" streaming rowId="answer" timestamp={began} content={content} />;
+      const first = render(row("Just begun"));
+      await screen.findByText("Just begun");
+      await waitFor(() => expect(marked()).toBeGreaterThan(0));
+      first.unmount();
+      expect(marked()).toBe(0);
+
+      const again = render(row("Just begun"));
+      await screen.findByText("Just begun");
+      expect(marked()).toBe(0);
+      again.rerender(row("Just begun and going on"));
+      await waitFor(() => expect(marked()).toBeGreaterThan(0));
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "animate");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(["user", "assistant"] as const)("offers only Quote on a settled %s turn", (role) => {
     const quoteRow = vi.fn();
     const replyToRow = vi.fn();
@@ -496,5 +527,55 @@ describe("ChatTurn", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
     expect(resendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the date and plain refusal wording on an undelivered user bubble from an earlier day", async () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const today = new Date();
+    const expectedDate = new Intl.DateTimeFormat(undefined, {
+      ...(yesterday.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(yesterday);
+    const resendMessage = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("idempotency key already belongs to a different command request"));
+
+    render(
+      <ChatRowActionsContext.Provider
+        value={{
+          messageAction: "quote",
+          quoteRow: vi.fn(),
+          replyToRow: vi.fn(),
+          resendMessage,
+          activeReply: null,
+          clearReply: vi.fn(),
+        }}
+      >
+        <ChatTurn
+          role="user"
+          content="Older failed prompt"
+          timestamp={yesterday.getTime()}
+          metadata={{
+            deliveryStatus: "not_delivered",
+            deliveryReason:
+              "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+          }}
+        />
+      </ChatRowActionsContext.Provider>,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain(expectedDate);
+    expect(status.textContent).toContain("The agent did not finish starting up in time.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/agent's session changed/i);
+    });
+    expect(screen.getByRole("alert").textContent).not.toContain("idempotency key");
   });
 });

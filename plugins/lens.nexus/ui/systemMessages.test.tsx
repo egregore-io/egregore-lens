@@ -55,7 +55,7 @@ describe("injected Nexus system/transport content never renders as an operator b
     ["stuck-watch", "[stuck-watch] Agent auditor idle for 15m", "stuck-watch"],
     ["pm-notice", "pm-notice: T-1205 waiting on review", "pm-notice"],
     ["review-check-reminder", "[review-check-reminder] Check Checker's queue", "review-check-reminder"],
-    ["build-queue", "[build-queue] job bq-1234 finished (rc=0)", "build-queue"],
+    ["check-queue", "[check-queue] job bq-1234 finished (rc=0)", "check-queue"],
     ["Script OK", "Script OK", "system"],
     ["Script OK with detail", "[Script OK] health check passed", "system"],
   ])("renders injected %s notice as a system row with its sender, not an operator bubble", (_label, body, expectedSender) => {
@@ -106,7 +106,7 @@ describe("injected Nexus system/transport content never renders as an operator b
       '    <nexus-batch total="1" receiver="s_target"><nexus from="A" kind="agent">sample</nexus></nexus-batch>',
     ];
     for (const [idx, body] of cases.entries()) {
-      const rows = projectSessionRows([makeRow({ key: `supervisor-${idx}`, body })]);
+      const rows = projectSessionRows([makeRow({ key: `supervisor-${idx}`, clientMessageId: `lens:nexus:auditor:typed-${idx}`, body })]);
       expect(rows).toHaveLength(1);
       const row = rows[0]!;
       expect(row.kind).toBe("message");
@@ -118,7 +118,7 @@ describe("injected Nexus system/transport content never renders as an operator b
 
     const pastedIndented =
       '<pasted_content id="p1">\n    <nexus from="A" kind="agent">sample</nexus>\n</pasted_content id="p1">';
-    const pastedRows = projectSessionRows([makeRow({ key: "supervisor-pasted-indent", body: pastedIndented })]);
+    const pastedRows = projectSessionRows([makeRow({ key: "supervisor-pasted-indent", clientMessageId: "lens:nexus:auditor:pasted", body: pastedIndented })]);
     expect(pastedRows).toHaveLength(1);
     const pastedRow = pastedRows[0]!;
     expect(pastedRow.kind).toBe("message");
@@ -159,10 +159,10 @@ describe("injected Nexus system/transport content never renders as an operator b
   });
 
   it("review: a correlated operator submission is not relabeled as an injected system notice", () => {
-    const body = "[build-queue] Verify this status before publishing";
+    const body = "[check-queue] Verify this status before publishing";
     const rows = projectSessionRows([
       makeRow({
-        key: "operator-typed-build-queue",
+        key: "operator-typed-check-queue",
         clientMessageId: "lens:nexus:auditor:typed-1",
         body,
       }),
@@ -198,7 +198,7 @@ describe("injected Nexus system/transport content never renders as an operator b
       makeRow({
         key: "synth-standalone",
         clientMessageId: "nexus_prompt_abc123",
-        body: "[build-queue] job bq-99 finished (rc=0)",
+        body: "[check-queue] job bq-99 finished (rc=0)",
       }),
     ]);
     expect(standalone).toHaveLength(1);
@@ -207,7 +207,7 @@ describe("injected Nexus system/transport content never renders as an operator b
     if (first.kind !== "message") throw new Error("expected message row");
     expect(first.role).toBe("system");
     expect(first.renderKind).toBe("nexus_system_notice");
-    expect(first.metadata?.systemNoticeSender).toBe("build-queue");
+    expect(first.metadata?.systemNoticeSender).toBe("check-queue");
 
     const trailingBatch = projectSessionRows([
       makeRow({

@@ -22,6 +22,7 @@ function fixture(t) {
   const socketPath = path.join(dir, "state", "lens.sock");
   const options = {
     env: { LENS_MOBILE_ENABLED: "1", LENS_MOBILE_SOCKET: socketPath, NEXUS_HOME: path.join(dir, "nexus") },
+    verifyPeer: async () => () => true,
     dist, tempRoot: path.join(dir, "tmp"), sessionsRoot: dir, timeoutMs: 35000,
     invoke: async (command, args) => ({ command, args }),
   };
@@ -30,6 +31,7 @@ function fixture(t) {
 
 async function launch(t, overrides) {
   const { options, socketPath } = fixture(t);
+  if (overrides?.phoneChat && process.platform === "linux") delete options.env.LENS_MOBILE_ENABLED;
   const server = await startMobileServer({ ...options, ...overrides });
   t.after(() => server.close());
   async function connect(headers) {
@@ -76,7 +78,7 @@ test("registered mockups use authenticated Lens asset service, never executable 
   assert.equal((await get(socketPath, url)).status, 404);
 });
 
-test("off by default; unsafe paths, shared directories and occupied paths fail closed", async t => {
+test("explicitly disabled or unsafe paths, shared directories and occupied paths fail closed", async t => {
   const { options, socketPath } = fixture(t);
   const start = (file) => startMobileServer({ ...options, env: { ...options.env, LENS_MOBILE_SOCKET: file } });
   assert.equal(await startMobileServer({ ...options, env: { ...options.env, LENS_MOBILE_ENABLED: "0" } }), null);
@@ -886,4 +888,123 @@ test("static transfer traces report only fixed categories and completed byte cou
   ]);
   assert.ok(rows.every(r => r.event === "finish" && r.durationMs >= 0));
   assert(!JSON.stringify(rows).includes("private"));
+});
+
+test("mobile upgrade requires the kernel peer to match the live Gateway", {
+  skip: process.platform !== "linux",
+}, async t => {
+  const { verifyGatewayPeer } = require("./mobileGatewayPeer.cjs");
+  let expected = -1;
+  const { connect } = await launch(t, {
+    verifyPeer: socket => verifyGatewayPeer(socket, "/usr/bin/python3", pid => () => pid === expected),
+  });
+  await assert.rejects(connect());
+  expected = process.pid;
+  const ws = await connect();
+  expected = -1;
+  await once(ws, "close");
+});
+
+test("owner phone reads the local roster, history and live answers through a restricted subscription", async t => {
+  const { createBridgeLiveHost } = require("./bridgeLiveHost.cjs");
+  let emit;
+  const calls = [];
+  const host = createBridgeLiveHost({
+    nexusHome: "/fixture",
+    load: () => ({ createBridgeLiveClient({ onEvent }) {
+      emit = onEvent;
+      return {
+        start: () => emit({ type: "status", status: { available: true, daemonBootId: "boot" } }),
+        request: async (method, params) => {
+          calls.push([method, params]);
+          if (params.method === "agent.acp.state") return {
+            version: 1, backend: "acp", revision: 1, binding: writer,
+            session: { configOptions: [{ id: "model", category: "model" }, { id: "other" }] },
+          };
+          return method === "live.command" ? { callId: params.callId, status: "done", ok: true } : { turns: [] };
+        },
+        stop() {},
+      };
+    } }),
+  });
+  const writer = { agentId: "writer", name: "writer", sessionId: "chat" };
+  const { phoneQuestions } = require("./mobileChat.cjs");
+  const roster = async () => ({ agents: [writer] });
+  const waiting = { requestId: "ask", agentId: "writer", sessionId: "chat", runtimeId: "run", method: "session/request_permission",
+    params: { options: [{ optionId: "once", kind: "allow_once" }, { optionId: "forever", kind: "allow_always" }] } };
+  const open = [waiting], answered = [];
+  class Question {
+    static pending = async () => ({ state: "done", value: { ok: true, items: open } });
+    constructor(_binding, target) { this.target = target; }
+    async answer(payload) { answered.push([this.target, payload]); open.length = 0; return { state: "done", value: { requestId: "ask" } }; }
+  }
+  const { connect } = await launch(t, { phoneChat: {
+    subscribe: host.subscribePhone, request: host.phoneRequest, status: host.getStatus, roster,
+    questions: phoneQuestions({ bind: async () => ({ current: () => true }), Question: () => Question, roster }),
+  } });
+  const ws = await connect();
+  t.after(() => { ws.terminate(); host.stop(); });
+  ws.send(JSON.stringify({ type: "subscribe", event: "phoneChat" }));
+  assert.equal((await receive(ws)).payload.status.available, true);
+  assert.deepEqual((await request(ws, "phoneChat.roster")).value, { agents: [writer] });
+  const query = params => request(ws, "phoneChat.request", { method: "core.query", params });
+  const history = { method: "session.history", params: { agentId: "writer", sessionId: "chat", limitTurns: 20 } };
+  assert.deepEqual((await query(history)).value.result.turns, []);
+  assert.equal((await query({ method: "send_now" })).value.kind, "forbidden");
+  assert.equal((await request(ws, "nexus.unknown")).__lensInvokeResult, false);
+  assert.equal((await request(ws, "terminalInput", {}, "desktop")).__lensInvokeResult, false);
+  for (const command of ["board.item_get", "board.item_update", "projects.project_doc_write", "comments.entry_append"]) {
+    assert.equal((await request(ws, command)).__lensInvokeResult, true, command);
+  }
+  assert.doesNotMatch((await request(ws, "readWorkspaceImageDataUrl", {}, "desktop")).message, /Unavailable on this phone/);
+  assert.equal(calls.length, 1);
+  // The phone hears that its waiting messages have gone out, and only asks about one exact session.
+  const waits = { agentId: "writer", name: "writer", expectedSessionId: "chat" };
+  assert.equal((await query({ method: "local.sessionQueue.read", params: { ...waits, project: "other" } })).value.ok, true);
+  assert.deepEqual(calls.pop(), ["core.query", { method: "local.sessionQueue.read", params: waits }]);
+  assert.equal((await query({ method: "local.sessionQueue.read", params: { agentId: "writer" } })).value.kind, "forbidden");
+  assert.equal((await query({ method: "local.sessionQueue.mutate", params: { request: waits } })).value.kind, "forbidden");
+  emit({ type: "event", event: "live.accounts", data: {} });
+  emit({ type: "event", event: "live.piece", data: { sessionId: "chat" } });
+  assert.equal((await receive(ws)).payload.event, "live.piece");
+  const tap = async method => {
+    const frame = await request(ws, "phoneChat.request", {
+      method: "live.command", params: { callId: method, method, params: {
+        ...writer, expectedSessionId: "chat", clientMessageId: method, text: "hello", model: "local",
+      } },
+    });
+    return frame.value;
+  };
+  for (const method of ["chat.prompt", "chat.stop", "agent.model"]) {
+    assert.equal((await tap(method)).result.status, "done");
+  }
+  assert.equal((await tap("agent.spawn")).kind, "not_sent");
+  const catalog = () => query({ method: "agent.acp.state", params: { agentId: "writer", expectedSessionId: "chat" } });
+  assert.deepEqual((await catalog()).value.result.session.configOptions, [{ id: "model", category: "model" }]);
+  // What an agent asks reaches the phone, and one valid answer goes back.
+  assert.equal((await request(ws, "nexus.hook_requests_watch")).__lensInvokeResult, true);
+  for (const command of ["nexus.agent_auto_approve_set", "nexus.agent_config_read"]) {
+    assert.equal((await request(ws, command)).__lensInvokeResult, false, command);
+  }
+  assert.deepEqual((await request(ws, "phoneChat.questions")).value, [waiting]);
+  const answer = async (optionId, change) => (await request(ws, "phoneChat.answer", {
+    callId: "tap", requestId: "ask", agentId: "writer", sessionId: "chat", ...change,
+    payload: { method: waiting.method, runtimeId: "run", outcome: { outcome: "selected", optionId } },
+  })).value;
+  assert.equal((await answer("forever")).reason, "invalid");
+  assert.equal((await answer("once", { agentId: "other" })).reason, "not_local");
+  assert.equal((await answer("once", { requestId: "gone" })).reason, "already_settled");
+  writer.computer = "linked";
+  assert.equal((await answer("once")).reason, "not_local");
+  delete writer.computer;
+  assert.deepEqual(answered, []);
+  assert.equal((await answer("once")).state, "done");
+  assert.deepEqual(answered, [[{ requestId: "ask", sessionId: "chat" },
+    { method: waiting.method, runtimeId: "run", outcome: { outcome: "selected", optionId: "once" } }]]);
+  assert.equal((await answer("once")).reason, "already_settled");
+  writer.computer = "linked";
+  assert.equal((await catalog()).value.ok, false);
+  assert.equal((await tap("chat.prompt")).kind, "not_sent");
+  assert.deepEqual(calls.slice(1, 4).map(([, command]) => command.method), ["chat.prompt", "chat.stop", "agent.model"]);
+  assert.equal(calls[2][1].params.text, undefined);
 });

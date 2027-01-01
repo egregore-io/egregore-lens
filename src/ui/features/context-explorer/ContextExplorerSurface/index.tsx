@@ -1,5 +1,6 @@
 import "../context-explorer.css";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { PanelSurface } from "@/ui/design/patterns";
 import { ContextExplorerHeader } from "./header";
 import { useSettings } from "@/stores/workbench/appChrome";
@@ -74,8 +75,12 @@ import { useContextExplorerState } from "./state";
 import {
   AnalyticsChecker,
   ContextSourceSwitch,
-  type ContextSource,
 } from "@/ui/features/analytics/AnalyticsChecker";
+import {
+  CONTEXT_EXPLORER_SOURCE_KEY as SOURCE_KEY,
+  resolveContextExplorerSource,
+  type ContextSource,
+} from "../contextSource";
 import {
   hasPendingAnalyticsFocus,
   onAnalyticsFocus,
@@ -103,12 +108,10 @@ export function ContextExplorerSurface({ pane }: PaneContributionRenderProps) {
   );
 }
 
-const SOURCE_KEY = "lens.contextExplorer.source";
-
 function storedSource(): ContextSource {
   if (hasPendingAnalyticsFocus()) return "analytics";
   try {
-    return window.localStorage.getItem(SOURCE_KEY) === "egregore" ? "egregore" : "analytics";
+    return resolveContextExplorerSource(window.localStorage.getItem(SOURCE_KEY));
   } catch {
     return "analytics";
   }
@@ -122,16 +125,17 @@ function ContextExplorerView(props: {
 }) {
   const [source, setSourceState] = useState<ContextSource>(storedSource);
   const setSource = (next: ContextSource) => {
-    setSourceState(next);
+    const value = resolveContextExplorerSource(next);
+    setSourceState(value);
     try {
-      window.localStorage.setItem(SOURCE_KEY, next);
+      window.localStorage.setItem(SOURCE_KEY, value);
     } catch {
       // best-effort preference
     }
   };
   // A deep link (ticket, project, team, agent usage) always lands on Analytics.
   useEffect(() => onAnalyticsFocus(() => setSourceState("analytics")), []);
-  if (source === "analytics") {
+  if (source === "analytics" || resolveContextExplorerSource(source) !== source) {
     return (
       <PanelSurface className="lens-an-surface">
         <AnalyticsChecker
@@ -515,12 +519,14 @@ function EgregoreContextView({
                     />
                   }
                 />
-                <DashboardPanel
-                  title="Scaffold Tokens"
-                  subtitle="Rendered scaffold XML contribution to current context"
-                >
-                  <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
-                </DashboardPanel>
+                {egregoreChatEnabled && (
+                  <DashboardPanel
+                    title="Scaffold Tokens"
+                    subtitle="Rendered scaffold XML contribution to current context"
+                  >
+                    <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
+                  </DashboardPanel>
+                )}
               </div>
               {transactionTraces.length > 0 && (
                 <DebugPane
@@ -579,7 +585,7 @@ function EgregoreContextView({
                 <RuntimeVariablesContent rows={runtimeVariables} />
               }
             />
-          ) : activeTab === "bus" ? (
+          ) : activeTab === "bus" && egregoreChatEnabled ? (
             <DebugPane
               title="Runtime Bus"
               subtitle="Derived Egregore runtime messages: tools, scaffolds, auxiliary wakes, and boundary-owned context mutations."

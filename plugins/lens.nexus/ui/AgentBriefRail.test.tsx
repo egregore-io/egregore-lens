@@ -260,7 +260,7 @@ function makeUi(options?: {
     loading: false,
   };
 
-  const openConversation = vi.fn();
+  const openAgentSession = vi.fn();
   const runAgentLifecycleAction = vi.fn(async () => {});
   const ui = {
     store: {
@@ -275,7 +275,7 @@ function makeUi(options?: {
       subscribe: () => () => {},
       forLane: () => hooks,
     },
-    openConversation,
+    openAgentSession,
     runAgentLifecycleAction,
     openAgentSessionInRail: vi.fn(),
     ctx: {
@@ -284,7 +284,7 @@ function makeUi(options?: {
     },
   } as unknown as NexusUi;
 
-  return { ui, stream, openConversation, runAgentLifecycleAction };
+  return { ui, stream, openAgentSession, runAgentLifecycleAction };
 }
 
 const cleanupUis = new Set<NexusUi>();
@@ -352,7 +352,7 @@ describe("AgentBriefRail in Obsidian Deco", () => {
       },
     });
 
-    const { ui, openConversation, runAgentLifecycleAction } = makeUi({ stream });
+    const { ui, openAgentSession, runAgentLifecycleAction } = makeUi({ stream });
     cleanupUis.add(ui);
 
     const writeSkillScope = vi.fn(async () => {});
@@ -420,7 +420,7 @@ describe("AgentBriefRail in Obsidian Deco", () => {
 
     // Header actions
     fireEvent.click(screen.getByRole("button", { name: "Message" }));
-    expect(openConversation).toHaveBeenCalledTimes(1);
+    expect(openAgentSession.mock.calls).toEqual([["Harbor", expect.objectContaining({ agentId: "agent-harbor", sessionId: "sess-harbor" })]]);
     fireEvent.click(screen.getByRole("button", { name: "Agent page" }));
     expect(openProfile).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Memory" }));
@@ -554,9 +554,12 @@ describe("AgentBriefRail in Obsidian Deco", () => {
   });
 });
 
-it("leaves what stands beside a chat to a theme that draws it, with a key for every section", async () => {
-  await wearShipped("obsidian-starlight");
-  const { ui, openConversation } = makeUi();
+/** The themes that arrange this page themselves. */
+const DRAWN = ["obsidian-starlight", "paper"];
+
+it.each(DRAWN)("leaves what stands beside a chat to a theme that draws it, with a key for every section (%s)", async (theme) => {
+  await wearShipped(theme);
+  const { ui, openAgentSession } = makeUi();
   cleanupUis.add(ui);
   render(<AgentBrief ui={ui} name="Harbor" authority={{ agentId: "agent-harbor", sessionId: "sess-harbor", gatewayUrl: "http://local-test" }} />);
   const brief = within(screen.getByTestId("nexus-agent-brief"));
@@ -564,7 +567,7 @@ it("leaves what stands beside a chat to a theme that draws it, with a key for ev
   expect(within(brief.getByRole("region", { name: "Now" })).getByText("Wiring the right rail brief")).toBeTruthy();
   expect(within(brief.getByRole("region", { name: "Beside Harbor" })).getByText("Atlas")).toBeTruthy();
   fireEvent.click(brief.getByRole("button", { name: "Message" }));
-  expect(openConversation).toHaveBeenCalled();
+  expect(openAgentSession).toHaveBeenCalledWith("Harbor", expect.objectContaining({ sessionId: "sess-harbor" }));
   const keys = within(brief.getByRole("navigation", { name: "Parts of the brief" }));
   expect(keys.getAllByRole("button")).toHaveLength(12);
   fireEvent.click(keys.getByRole("button", { name: /^Session/ }));

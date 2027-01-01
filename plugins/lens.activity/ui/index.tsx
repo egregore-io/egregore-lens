@@ -6,7 +6,9 @@ import { ActivityTab } from "./ActivityTab";
 import { CardStrip, RunningMark } from "./CardStrip";
 import { ChangeDetailView } from "./ChangeDetailView";
 import { ChangeDiffView } from "./ChangeDiffView";
+import { createChangeRows } from "./changeRows";
 import { ChangesTab } from "./ChangesTab";
+import { ChangesWindow } from "./ChangesWindow";
 import { CommitWindow, type CommitWindowEntry } from "./CommitWindow";
 import { orderedFilesByDir } from "./changeDiffBridge";
 import { createChangesStore } from "./changesStore";
@@ -234,6 +236,15 @@ const plugin: LensPlugin = {
         />
       );
     });
+    ctx.surfaces.bind("changes", ({ params, updateParams }) => (
+      <ChangesWindow
+        store={changesStore}
+        projectId={typeof params.projectId === "string" ? params.projectId : ""}
+        changeKey={typeof params.changeKey === "string" ? params.changeKey : ""}
+        onChoose={(projectId) => updateParams({ ...params, projectId })}
+      />
+    ));
+    ctx.panePicker?.bind("changes", createChangeRows(changesStore));
     ctx.projectIntegrations.bind("changes", {
       Render: ({ projectId }) => (
         <ChangesTab

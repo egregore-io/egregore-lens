@@ -19,7 +19,7 @@
     & .sl-projects-needs {
       position: relative; margin: -8.5rem 1.75rem 0;
       /* However many wait: the first ones are seen, and the page below them stays within reach. */
-      & .needs-you-cards { max-block-size: max(24rem, 74cqb); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; border-radius: var(--lens-radius-xl); }
+      & .needs-you-cards { max-block-size: max(24rem, 74cqb); overflow: hidden auto; overscroll-behavior: contain; border-radius: var(--lens-radius-xl); }
       & .needs-you-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: .75rem; align-items: start; }
       & .needs-you-cards > .lens-button { grid-column: 1 / -1; }
     }

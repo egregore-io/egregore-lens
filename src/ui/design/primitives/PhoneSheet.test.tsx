@@ -43,6 +43,22 @@ it("keeps scroll ownership until a downward gesture starts at the top", () => {
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("hangs a card under the sign it came from and throws it back upwards", () => {
+  vi.stubGlobal("PointerEvent", MouseEvent);
+  const sign = document.createElement("button");
+  vi.spyOn(sign, "getBoundingClientRect").mockReturnValue({ height: 44, top: 60, bottom: 104 } as DOMRect);
+  const close = vi.fn();
+  render(<PhoneSheet label="Waiting" from={sign} onClose={close}><article>Body</article></PhoneSheet>);
+  const dialog = screen.getByRole("dialog");
+  vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue({ height: 400 } as DOMRect);
+  expect(dialog.dataset.at).toBe("top");
+  const head = screen.getByText("Waiting");
+  swipe(head, 200, 330);
+  expect(close).not.toHaveBeenCalled();
+  swipe(head, 330, 200);
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it("dismisses a backdrop tap", () => {
   const { close } = sheet();
   fireEvent.click(document.querySelector(".lens-phone-sheet-overlay")!);

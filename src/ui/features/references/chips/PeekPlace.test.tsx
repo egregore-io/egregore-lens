@@ -87,3 +87,13 @@ it("says in words when there is nothing to show", async () => {
   card({ kind: "file", path: "/w/src/light.ts", projectId: null });
   expect(await screen.findByText("Expand to see what is in it.")).toBeTruthy();
 });
+
+it("is a ticket with its stub in Paper, and each other peek another piece of paper", async () => {
+  await wearShipped("paper");
+  card({ kind: "ticket", alias: "T-1" });
+  await screen.findByText("Paint the boat");
+  expect(document.querySelector('[data-paper="ticket"] > aside .lens-picture')).not.toBeNull();
+  expect(screen.getByText("first coat")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  expect(openMain).toHaveBeenCalledOnce();
+});

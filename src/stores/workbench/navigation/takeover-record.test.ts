@@ -54,14 +54,15 @@ describe("takeover record-and-activate — coding view", () => {
   });
 });
 
-describe("takeover record-and-activate — settings view", () => {
-  it("activates settings with empty params (no restorableParams declared)", () => {
-    const deps = stubDeps();
+describe("settings view", () => {
+  it("opens Settings without activating a takeover", () => {
+    const openSettings = vi.fn();
+    const deps = { ...stubDeps(), openSettings };
     const { enterView } = createNavigationEffects(deps);
-    const ref: ViewRef = { kind: "takeover", viewDefId: "settings", params: {} };
+    const ref: ViewRef = { kind: "settings" };
     enterView(ref);
-    expect(deps.activateView).toHaveBeenCalledOnce();
-    expect(deps.activateView).toHaveBeenCalledWith("settings", {});
+    expect(openSettings).toHaveBeenCalledOnce();
+    expect(deps.activateView).not.toHaveBeenCalled();
     expect(deps.deactivateView).not.toHaveBeenCalled();
   });
 });

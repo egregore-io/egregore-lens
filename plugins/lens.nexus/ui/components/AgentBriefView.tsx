@@ -46,7 +46,6 @@ import {
   isRemoteMember,
   isSignInRequiredPresence,
   remoteNodeOf,
-  shortSession,
   SIGN_IN_REQUIRED_LABEL,
   type NexusMember,
 } from "../model";
@@ -134,7 +133,7 @@ export function briefState(facts: AgentBriefFacts, offline: boolean): BriefState
     live.telemetry?.rows.some((row) => row.freshness !== "connected" && row.freshness !== "snapshot"),
   );
   if (working) return { label: "Working", tone: "good", state: "working", working: true, stale: readingsStale };
-  if (isLivePresence(facts.presence)) return { label: "Idle", tone: "default", state: "idle", working: false, stale: readingsStale };
+  if (isLivePresence(facts.presence)) return { label: "Quiet", tone: "default", state: "idle", working: false, stale: readingsStale };
   return { label: "Offline", tone: "default", state: "offline", working: false, stale: true };
 }
 
@@ -154,7 +153,7 @@ export function liveTurnLabel(facts: AgentBriefFacts, state: BriefState): string
   if (state.working) return "Working";
   if (facts.connection) return "Unknown while disconnected";
   if (facts.runtimeStopped || !isLivePresence(facts.presence)) return "Not running";
-  return "Idle";
+  return "Quiet";
 }
 
 function capitalize(value: string) {
@@ -960,9 +959,6 @@ export function AgentBriefView({
             Runtime
           </Title>
           <IdentityRow ui={ui} snapshot={snapshot} name={name} member={member} />
-          <Kv label="Session">
-            {member?.sessionId ? <code>{shortSession(member.sessionId)}</code> : <NotAvailable />}
-          </Kv>
           <Kv label="Harness">
             {contract.drilldown.harnessLink ? (
               <button
@@ -1100,7 +1096,7 @@ export function AgentBriefView({
           </div>
         </div>
         <div className="nx-ap-buttons">
-          <Button variant="primary" onClick={() => ui.openConversation("dm", name, binding)}>
+          <Button variant="primary" onClick={() => ui.openAgentSession(name, binding)}>
             <MessageSquare size={16} aria-hidden="true" />
             Message
           </Button>

@@ -48,7 +48,7 @@ vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => 
 }));
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
   ...(await original<object>()),
-  useNavigationOptional: () => ({ to: (ref: unknown) => { calls.to.push(ref); } }),
+  useNavigationOptional: () => ({ to: (ref: unknown) => { calls.to.push(ref); } }), useNavigationOnPress: () => ({ to: (ref: unknown) => { calls.to.push(ref); } }),
 }));
 // A layout whose clicked pane is a channel in the right rail (the case).
 const layout = vi.hoisted(() => ({
@@ -81,7 +81,7 @@ vi.mock("@/stores/extensions/extensionStore", async (original) => ({
 }));
 vi.mock("@/stores/workbench/layout", async (original) => ({
   ...(await original<object>()),
-  useLayoutPortOptional: () => noLayout.current ? null : layout,
+  useLayoutPortOptional: () => noLayout.current ? null : layout, useLayoutOnPress: () => noLayout.current ? null : layout,
 }));
 
 const noLayout = vi.hoisted(() => ({current:false}));
@@ -357,8 +357,7 @@ describe("the right-click menu, the same for every kind", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<View text="see !T-242" />);
     await waitFor(() => expect(chip("ticket").dataset.chipState).toBe("ready"));
-    // "Open as tab in main" (Operator) follows the rail open.
-    expect(await menuOf(chip("ticket"))).toEqual(["Go to board", "Open in overlay", "Open in right rail", "Open as tab in main", "Copy link", "Copy id"]);
+    expect(await menuOf(chip("ticket"))).toEqual(["Open", "Open in rail", "Open tab", "Go to board", "Open in overlay", "Copy link", "Copy id"]);
     pick("Go to board");
     await waitFor(() => expect(calls.to).toHaveLength(1));
     expect(calls.to).toEqual([expect.objectContaining({ extensionSurfaceId: "projects-dashboard", params: expect.objectContaining({ projectId: "p1", tab: "action-board" }) })]);
@@ -390,18 +389,20 @@ describe("the right-click menu, the same for every kind", () => {
     pick("Go to board");
     await settle();
     expect(calls.to.at(-1)).toEqual(expect.objectContaining({ params: expect.objectContaining({ tab: "action-board", decisionRef: "D-45" }) }));
-    expect(await menuOf(chip("channel"))).toEqual(["Open channel", "Copy link", "Copy id"]);
-    pick("Open channel");
+    expect(await menuOf(chip("channel"))).toEqual(["Open", "Open in rail", "Open tab", "Copy link", "Copy id"]);
+    pick("Open");
     await settle();
-    expect(await menuOf(chip("agent"))).toEqual(["Open chat", "Copy link", "Copy id"]);
-    pick("Open chat");
+    expect(await menuOf(chip("agent"))).toEqual(["Open", "Open in rail", "Open tab", "Copy link", "Copy id"]);
+    pick("Open");
     await settle();
     expect(await menuOf(chip("link"))).toEqual(["Go to conversation", "Open in overlay", "Copy link", "Copy id"]);
     pick("Go to conversation");
     await settle();
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "navigator" }, { target: "ab".repeat(16) }]);
-    expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
-    pick("Open file");
+    expect(await menuOf(chip("file"))).toEqual(["Open", "Open in rail", "Open tab", "Copy link", "Copy path"]);
+    const accept = (event: Event) => { (event as CustomEvent).detail.__resolution.surfaceId = "editor"; };
+    window.addEventListener("lens:activate-pane", accept, { once: true });
+    pick("Open");
     await waitFor(() => expect(calls.files).toEqual(["/home/u/proj/app.ts"]));
     expect(noSplit()).toBe(true);
   });

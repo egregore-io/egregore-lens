@@ -20,9 +20,14 @@ import type { OpenCodeKeys } from "../opencodeKeys";
 import { FirstModel } from "./FirstModel";
 import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
 import { StartPlace, type StartParts } from "./StartPlace";
+import { PhoneSign } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneTitle } from "@/ui/workbench/frame/phonePlaces";
+import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { localShellsAvailable } from "@/ui/terminal/localShell";
 import "./firstChat.css";
 
+const ON_PHONE: SurfaceHeaderDeclaration = { identity: { title: "New session" }, phoneEdge: true };
 const harnesses: LaunchableHarness[] = ["claude", "codex", "agy", "opencode", "hermes"];
 
 interface FirstChatProps {
@@ -51,6 +56,9 @@ interface FirstChatProps {
   localFirstStart?: boolean;
   ownerNotice?: string | null;
   olderDaemon?: {
+    managed?: boolean;
+    npmManaged?: boolean;
+    servicePath?: string | null;
     detectedVersion: string | null;
     expectedVersion: string | null;
     pid: number | null;
@@ -129,10 +137,13 @@ export function FirstChatView({
   role, onRole, project, projects, onProject, onCreateProject, creating, checkAgents, retryLaunch, providerLimited, model, noModels, keys, connect,
   onName, onKind, onText, onSend, onAdvanced, settingsChanged, onRefresh, onAttach, opening = null, chat,
 }: FirstChatProps) {
+  const phone = usePhoneLayout();
+  useSurfaceHeader(phone && !opening ? ON_PHONE : null);
   const [draft, setDraft] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState("");
-  const useBundled = window.lensElectron?.useBundledNexus;
+  const updateCommand = olderDaemon?.managed && olderDaemon.npmManaged ? "npm install -g @egregore/nexus@latest" : null;
+  const useBundled = olderDaemon?.managed ? undefined : window.lensElectron?.useBundledNexus;
   const switchNexus = async () => {
     if (!useBundled || switching) return;
     setSwitching(true);
@@ -284,10 +295,11 @@ export function FirstChatView({
     <div className="nx-first-opening">{chat}</div>
   </section>;
 
+  const settings = { disabled: disabled || !available || !!checkAgents || !!connect, onClick: () => onAdvanced() };
   const parts: StartParts = {
-    Settings: <button type="button" className="nx-first-settings" title={settingsChanged ? "New agent settings, changed" : "New agent settings"} aria-label="New agent settings"
+    Settings: phone ? <PhoneTitle signs={<PhoneSign bare lit={settingsChanged} label="New agent settings" {...settings}><Settings2 /></PhoneSign>} /> : <button type="button" className="nx-first-settings" title={settingsChanged ? "New agent settings, changed" : "New agent settings"} aria-label="New agent settings"
       data-changed={settingsChanged || undefined}
-      disabled={disabled || !available || !!checkAgents || !!connect} onClick={() => onAdvanced()}><Settings2 size={18} /></button>,
+      {...settings}><Settings2 size={18} /></button>,
     Mark: <div data-lens-opening-mark="" className="nx-first-mark" role="img" aria-label="Lens">
       {glint && !interacted && !reduced && !text &&
         <span onAnimationEnd={() => setGlint(false)} />}
@@ -300,7 +312,7 @@ export function FirstChatView({
       })} />,
     Greeting: <>
       {!setup && !name && <div className="nx-first-greeting" role="status">Hi, I’m Lens.{loading && <><br />{loadingText}</>}</div>}
-      {setup ? <ProgramInstall name={editableName} install={setup} early={earlyPrograms} /> : name && <div className="nx-first-greeting">
+      {setup ? <ProgramInstall name={editableName} install={setup} early={earlyPrograms} onCheckAgain={onRefresh} /> : name && <div className="nx-first-greeting">
         Hi, I’m {editableName}
         {roleText.greeting && <span key={role} className="nx-first-role-greeting">, {roleText.greeting}</span>}
         {available && providerLimited ? "." : available && onChooseAnother ? <>.<br />You’re not signed in to {formatHarnessLabel(kind)}.</> : available ? <>,<br />running on <ProgramPicker
@@ -340,9 +352,13 @@ export function FirstChatView({
           {olderDaemon.detectedVersion ? ` (${olderDaemon.detectedVersion})` : ""}
           {olderDaemon.pid ? `, PID ${olderDaemon.pid}` : ""}
           {olderDaemon.expectedVersion ? `. Lens needs ${olderDaemon.expectedVersion}.` : "."}
-          {" "}{useBundled ? "Update it, or let Lens use its own." : "Stop that process and try again, or quit Lens."}
+          {" "}{olderDaemon.managed
+            ? updateCommand
+              ? <>Run <code>{updateCommand}</code> in a terminal, then choose Try again.</>
+              : <>Update the existing Nexus service{olderDaemon.servicePath && <> at <code>{olderDaemon.servicePath}</code></>}, restart it, then choose Try again.</>
+            : useBundled ? "Update it, or let Lens use its own." : "Stop that process and try again, or quit Lens."}
         </p>
-        {switchError && <p role="status">{switchError}</p>}
+        {!olderDaemon.managed && switchError && <p role="status">{switchError}</p>}
         <div role="group" aria-label="Older Nexus options" className="nx-first-signin-actions">
           <button type="button" className="nx-first-signin-primary" disabled={switching} onClick={onRefresh}>
             <RefreshCw size={14} />{retryLabel ?? "Try again"}
@@ -351,11 +367,11 @@ export function FirstChatView({
             {switching ? "Checking Nexus…" : "Use Lens' Nexus"}
           </button>}
           {copyDetails && <button type="button" className="nx-first-login" onClick={() => {
-            void navigator.clipboard?.writeText?.(copyDetails).then(() => {
+            void navigator.clipboard?.writeText?.(updateCommand ?? copyDetails).then(() => {
               setCopiedDetails(true);
               window.setTimeout(() => setCopiedDetails(false), 2000);
             }).catch(() => {});
-          }}><CopyWord copied={copiedDetails} before="Copy details" /></button>}
+          }}><CopyWord copied={copiedDetails} before={updateCommand ? "Copy command" : "Copy details"} /></button>}
           {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
             Quit
           </button>}

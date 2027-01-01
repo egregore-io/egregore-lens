@@ -19,7 +19,7 @@
       min-width: 0;
     }
     & .nerve-table-bar {
-      font-size: .92em;
+      font-size: max(.92em, var(--lens-text-note));
       justify-content: space-between;
       padding: 0 0 .45em;
       color: var(--lens-text-secondary);
@@ -53,9 +53,8 @@
     & .nerve-table-scroll {
       overflow: auto;
       border: 1px solid var(--table-line);
-      border-radius: var(--lens-radius-lg);
+      border-radius: var(--lens-box-corner, var(--lens-radius-lg));
       max-height: 62dvh;
-      scrollbar-width: thin;
       overscroll-behavior-inline: contain;
     }
     & .nerve-table {

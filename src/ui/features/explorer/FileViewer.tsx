@@ -1,7 +1,7 @@
 import { FromLine } from "@/ui/design/motion/FromLine";
 import { createPortal } from "react-dom";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderOpen, FolderTree, Presentation, Folders, History, List, ListTree, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Code2, Download, Ellipsis, ExternalLink, Eye, FileCode2, FileImage, FilePlus, FileText, FolderTree, Presentation, Folders, History, List, ListTree, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Pin, PinOff, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -64,6 +64,7 @@ import {
 import type { RequestedFileThreadFocus, StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
+import { VideoFileViewer } from "./VideoFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileEditBar, type PendingLeavePrompt } from "./FileEditBar";
 import { SourceMappedMarkdown } from "./SourceMappedMarkdown";
@@ -92,8 +93,9 @@ import type { ReviewTools } from "./review/reviewTypes";
 import { PageDock, ReviewDock } from "./FileDock";
 import { ListPane } from "@/ui/workbench/listPane/ListPane";
 import { useHeldLine } from "@/ui/workbench/listPane/useHeldLine";
+import { NO_WALK, walkByKey, type PaneWalk } from "@/ui/workbench/listPane/PaneWalk";
 import type { ListPaneState } from "@/ui/workbench/listPane/useListPane";
-import { FileBar, MenuRow, type EditStep } from "./list/FileBar";
+import { FileBar, MenuRow, type BarComments, type EditStep } from "./list/FileBar";
 import { OpenFilesContext, type OpenFiles } from "./list/fileListContext";
 import { FilesStart } from "./list/FilesStart";
 import { TypedTextStrip } from "./markdown/TypedTextStrip";
@@ -167,6 +169,8 @@ export type FilesBarControls = Readonly<{
   onNew?: (elsewhere?: () => void) => void;
   onRename?: (path: string) => void;
   onOpenPath: (path: string) => void;
+  /** Through the files this pane has shown. */
+  walk: PaneWalk;
   upload?: ReactNode;
 }>;
 
@@ -574,6 +578,7 @@ export function FileViewer({
   );
   const showingTable = Boolean(table && viewModesByPath[displayedFile!.path] !== "source");
   const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !activeEditing && !seatedEditor);
+  const [pdfComments, setPdfComments] = useState<Omit<BarComments, "label"> | null>(null);
   const reviewLabel = reviewKind === "html" ? "Review elements" : "Review file";
   const reviewing = Boolean(
     displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
@@ -1692,10 +1697,13 @@ export function FileViewer({
           onDigitalSignatureDetected={pdfEditing.reportDigitalSignature}
           onFindReady={onFindReady}
           onOpenDefault={onOpenDefault ? (p) => void onOpenDefault(p) : undefined}
+          onComments={setPdfComments}
         />
         </Suspense>
       ) : fileType === "image" ? (
         <ImageFileViewer file={displayedFile} dock={bar ? { onNote: reviewAvailable ? toggleReview : undefined } : undefined} />
+      ) : fileType === "video" ? (
+        <VideoFileViewer key={displayedFile.path} file={displayedFile} onOpenDefault={onOpenDefault ? () => void onOpenDefault(displayedFile.path) : undefined} />
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
       ) : showingPreview ? (
@@ -2034,10 +2042,11 @@ export function FileViewer({
   }, [Boolean(bar), closeDrawer, showHoverAddressBar, visible]);
 
   // The bar's keys work from anywhere in the pane and its frame.
-  const barKeys = useRef<{ path(): void; find(): void; rename(): boolean } | null>(null);
+  const barKeys = useRef<{ path(): void; find(): void; rename(): boolean; walk: PaneWalk } | null>(null);
   barKeys.current = bar ? {
     path: () => (activePath && !newFileTabActive ? setEditingPath(true) : bar.onFind()),
     find: bar.onFind,
+    walk: browsingBlocked ? NO_WALK : bar.walk,
     rename: () => {
       if (!activePath || !renameFile || browsingBlocked) return false;
       renameFile(activePath);
@@ -2051,8 +2060,9 @@ export function FileViewer({
     if (!scope) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const keys = barKeys.current;
-      if (!keys || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      if (!keys || event.defaultPrevented || event.isComposing || event.shiftKey) return;
       const command = event.ctrlKey || event.metaKey;
+      if (walkByKey(event, keys.walk) || event.altKey) return;
       const key = event.key.toLowerCase();
       if (command && key === "l") keys.path();
       else if (command && key === "p") keys.find();
@@ -2108,7 +2118,7 @@ export function FileViewer({
     run();
   };
   const barEdit: EditStep | null = !displayedFile || loading || error || versionPreview || (isPdfFile && !activeDirty) ||
-    (fileType === "image" && !seatedEditor) ? null : {
+    ((fileType === "image" || fileType === "video") && !seatedEditor) ? null : {
     editing: activeEditing,
     dirty: activeDirty,
     opening: activeOpening,
@@ -2125,7 +2135,7 @@ export function FileViewer({
     onDiscard: discardEdits,
   };
   const barComments = displayedFile && !versionPreview && !loading && !error
-    ? reviewAvailable
+    ? isPdfFile ? pdfComments && { label: "Comments", ...pdfComments } : reviewAvailable
       ? { label: reviewLabel, count: 0, shown: reviewing, toggle: toggleReview }
       : file && onToggleComments
         ? {
@@ -2535,6 +2545,7 @@ export function FileViewer({
         hideListToggle={filesLeftHosted}
         blocked={browsingBlocked}
         onToggleList={filesRail!.onShowAllFiles}
+        walk={bar.walk}
         onFind={bar.onFind}
         onNew={bar.onNew ? () => bar.onNew?.(createElsewhere) : undefined}
         onOpenPath={bar.onOpenPath}
@@ -3103,11 +3114,6 @@ export function FileViewer({
   );
   return (
     <OpenFilesContext.Provider value={openFiles}>
-      {wholeScreenActive && bar ? (
-        <WholeScreenLeftTab id="files" label="Files" Icon={FolderOpen} order={0}>
-          {bar.list}
-        </WholeScreenLeftTab>
-      ) : null}
       {wholeScreenActive && outline ? (
         <WholeScreenLeftTab id="outline" label="Outline" Icon={ListTree} order={1}>
           <FileOutlineRail
@@ -3137,7 +3143,6 @@ export function FileViewer({
           bar={fileBar}
           list={bar.list}
           listName="file tree"
-          listHosted={filesLeftHosted}
           aside={
             commentsPane && !commentsRightHosted ? (
               <div className="files-comments">

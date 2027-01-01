@@ -1,0 +1,49 @@
+@layer lens-features {
+  .ds-view.ds-pages {
+    container: ds-pages / inline-size; color: var(--lens-text-secondary);
+    & .nerve-deco-find { border: 0; border-radius: 99px; background: var(--ds-in); box-shadow: inset 0 0 0 1px var(--ds-edge); }
+    & .nerve-deco-btn { border-radius: 99px; &.is-primary { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+
+    & .ds-fan {
+      position: relative; aspect-ratio: 1180 / 600; inline-size: 100%; max-inline-size: 72rem; max-block-size: 37.5rem; margin: .5rem auto 1rem;
+      & > canvas { position: absolute; inset: 0 0 9%; inline-size: 100%; block-size: 91%; }
+    }
+    & :is(.ds-ribs, .ds-ribs-further) button {
+      display: grid; justify-items: center; padding: .375rem .875rem; border-radius: 16px; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); line-height: 1.25; text-align: center; cursor: pointer;
+      & > b { color: var(--lens-text-primary); font-size: 1.6875rem; font-weight: 540; letter-spacing: -.04em; }
+      & > span { max-inline-size: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      & > i { inline-size: .5rem; block-size: .5rem; margin-block-start: .25rem; border-radius: 50%; background: var(--lens-accent); }
+      &:hover { background: var(--ds-lit); color: var(--lens-text-primary); }
+      &:focus-visible { outline: 2px solid var(--lens-accent); }
+    }
+    & .ds-ribs > button { position: absolute; inset: var(--y) auto auto var(--x); translate: -50% -50%; }
+    & .ds-ribs-further { display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem; & > button { display: flex; align-items: baseline; gap: .4375rem; & > b { font-size: 1.0625rem; } & > i { align-self: center; margin: 0; } } }
+    & .ds-pearl {
+      position: absolute; inset: auto auto 0 50%; translate: -50% 0; display: grid; justify-items: center; gap: .5625rem; box-sizing: border-box; inline-size: min(27rem, 48%); padding: 1.125rem 1.5rem 1.375rem; text-align: center;
+      & > * { min-inline-size: 0; max-inline-size: 100%; }
+      & > h2 { font-size: 1.6875rem; & > button { display: -webkit-box; overflow: hidden; padding-block-end: .08em; color: inherit; font: inherit; letter-spacing: inherit; text-align: center; overflow-wrap: anywhere; cursor: pointer; -webkit-box-orient: vertical; -webkit-line-clamp: 2; &:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; } } }
+      & > p { display: -webkit-box; overflow: hidden; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+      & > div { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; margin-block-start: .25rem; }
+    }
+
+    /* What else is new drifts a little deeper each. */
+    & .ds-also > h2 { margin-block: 1.25rem .75rem; }
+    & .ds-drift {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: .875rem;
+      & > button { display: grid; gap: .25rem; min-inline-size: 0; padding: .9375rem 1.125rem 1rem; text-align: start; cursor: pointer;
+        & > small { display: flex; align-items: center; gap: .375rem; min-inline-size: 0; & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & > svg { flex: none; inline-size: 1rem; block-size: 1rem; border-radius: 4px; } }
+        & > b { display: -webkit-box; overflow: hidden; color: var(--lens-text-primary); font-size: var(--lens-text-lead); font-weight: 540; line-height: 1.25; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+        &:nth-child(3n + 2) { margin-block-start: 1rem; } &:nth-child(3n) { margin-block-start: 2rem; }
+        &:hover { background: var(--ds-lit); } &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 2px; } }
+    }
+    & .lens-view-few[data-all] > .ds-drift > button { margin-block-start: 0; }
+  }
+  @container ds-pages (max-width: 860px) {
+    .ds-view.ds-pages {
+      & .ds-fan { display: grid; aspect-ratio: auto; max-block-size: none; & > canvas { position: static; block-size: 16rem; } }
+      & .ds-ribs { order: -1; display: flex; flex-wrap: wrap; justify-content: center; gap: .25rem; & > button { position: static; translate: none; display: flex; align-items: baseline; gap: .4375rem; & > b { font-size: 1.0625rem; } & > i { align-self: center; margin: 0; } } }
+      & .ds-pearl { position: relative; inset: auto; translate: none; justify-self: center; inline-size: min(30rem, 100%); margin-block-start: -4.5rem; }
+      & .ds-drift { grid-template-columns: minmax(0, 1fr); & > button:nth-child(n) { margin: 0; } }
+    }
+  }
+}

@@ -6,7 +6,7 @@
  * `agentsPageModel`, and keeps commands apart in `agentsPageCommands`.
  */
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import {
   resolveJobRole,
   useJobRoles,
@@ -15,6 +15,7 @@ import {
   resolveAgentActivity,
   type AgentActivityStateId,
 } from "./agentActivity";
+import { phoneGatewayOffline } from "./components/StatusBanner";
 import { useAgentRamFact } from "./agentRamStore";
 import { agentKeyForMember } from "./agentsPageCommands";
 import {
@@ -76,6 +77,7 @@ function stateGroupFor(
 
 export type AgentsPageViewModel = Readonly<{
   offline: boolean;
+  phoneGatewayOff: boolean;
   loading: boolean;
   rosterError: string | null;
   viewMode: AgentsPageViewMode;
@@ -87,6 +89,8 @@ export type AgentsPageViewModel = Readonly<{
   activeAgentKey: string | null;
   activeHarnessSheet: string | null;
   ramSheetOpen: boolean;
+  /** Grows with every press that asks for a side, also for the one that is open. */
+  sideAsks: number;
   rows: readonly AgentRosterRowFact[];
   summary: AgentsPageSummary;
   ramSettings: ReturnType<typeof useAgentRamFact>["settings"];
@@ -111,7 +115,8 @@ export function useAgentsPage(
 ): AgentsPageViewModel {
   const narrow = Boolean(options?.narrow);
   const snapshot = useNexusSnapshot(ui.store);
-  const offline = Boolean(snapshot.gatewayOffline);
+  const phoneGatewayOff = phoneGatewayOffline(snapshot);
+  const offline = phoneGatewayOff || Boolean(snapshot.gatewayOffline);
   const jobRoles = useJobRoles();
   const ramSnapshot = useAgentRamFact(ui, { enabled: !offline });
 
@@ -143,11 +148,13 @@ export function useAgentsPage(
   const [activeAgentKey, setActiveAgentKeyState] = useState<string | null>(null);
   const [activeHarnessSheet, setActiveHarnessSheetState] = useState<string | null>(null);
   const [ramSheetOpen, setRamSheetOpenState] = useState(false);
+  const [sideAsks, countAsk] = useReducer((count: number) => count + 1, 0);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const setActiveAgentKey = useCallback((next: string | null) => {
     setActiveAgentKeyState(next);
     if (next) {
+      countAsk();
       setActiveHarnessSheetState(null);
       setRamSheetOpenState(false);
     }
@@ -156,6 +163,7 @@ export function useAgentsPage(
   const setActiveHarnessSheet = useCallback((next: string | null) => {
     setActiveHarnessSheetState(next);
     if (next) {
+      countAsk();
       setActiveAgentKeyState(null);
       setRamSheetOpenState(false);
     }
@@ -164,6 +172,7 @@ export function useAgentsPage(
   const setRamSheetOpen = useCallback((open: boolean) => {
     setRamSheetOpenState(open);
     if (open) {
+      countAsk();
       setActiveAgentKeyState(null);
       setActiveHarnessSheetState(null);
     }
@@ -211,7 +220,7 @@ export function useAgentsPage(
       const activeCompaction = compactionLive
         ? (laneStream?.compaction.active ?? null)
         : null;
-      const compacting = Boolean(activeCompaction);
+      const compacting = Boolean(activeCompaction || (member.compacting && exactRuntime?.active));
       const waitingCount =
         compacting && laneKey && laneStream && ui.sessionStream
           ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
@@ -260,6 +269,7 @@ export function useAgentsPage(
             : activity.laneState.label,
         currentWork: member.currentWork?.trim() || null,
         compacting,
+        compactingSince: member.compactingSince ?? activeCompaction?.startedAt,
         waitingCount,
         signInRequired,
         unreachable,
@@ -320,6 +330,7 @@ export function useAgentsPage(
 
   return {
     offline,
+    phoneGatewayOff,
     loading: Boolean(snapshot.loading),
     rosterError: snapshot.errors.members ?? null,
     viewMode,
@@ -331,6 +342,7 @@ export function useAgentsPage(
     activeAgentKey,
     activeHarnessSheet,
     ramSheetOpen,
+    sideAsks,
     rows,
     summary,
     ramSettings: ramSnapshot.settings,

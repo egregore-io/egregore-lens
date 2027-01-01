@@ -24,8 +24,8 @@ import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { isPhoneWorkbench, setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
-import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
-import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLayoutOnPress } from "@/stores/workbench/layout/layoutStore";
+import { useNavigationOnPress } from "@/stores/workbench/navigation/NavigationProvider";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
@@ -62,6 +62,7 @@ export {
   decodeGeneratedTrailingPunct,
   encodeGeneratedTrailingPunct,
   exactLocalFileCandidates,
+  growingLocalFilePaths,
   isLinkableLocalPath,
   linkifyBareLocalFilePaths,
   localizeMarkdownFileUrls,
@@ -112,7 +113,7 @@ function ProjectPageLinkChip({
   onAuxClick?: MarkdownAnchorProps["onAuxClick"];
   onMouseDown?: MarkdownAnchorProps["onMouseDown"];
 }) {
-  const navigation = useNavigationOptional();
+  const navigation = useNavigationOnPress();
   const canonical = formatProjectPageLink(projectPage);
   const isRawRef = /^lens:\/\//i.test(written) || RAW_RELATIVE_PROJECT_PAGE_RE.test(written);
   const authored = isRawRef ? undefined : written;
@@ -198,7 +199,7 @@ export function MarkdownPathLink({
   void node;
   const linkOptions = useContext(MarkdownLinkOptionsContext);
   const effectiveWebLinkTarget = propWebLinkTarget ?? linkOptions.webLinkTarget ?? "in-app";
-  const layout = useLayoutPortOptional();
+  const layout = useLayoutOnPress();
   const runtime = useLensRuntimeOptional();
   const [peekOpen, setPeekOpen] = useState(false);
   const [peekExpanded, setPeekExpanded] = useState(false);

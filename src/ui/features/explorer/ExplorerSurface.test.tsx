@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
@@ -24,6 +25,7 @@ const updatePane = vi.fn();
 let mockActiveFile: WorkspaceFileReadResult | null = null;
 let mockOpenPaths: string[] = [];
 const treeNavigations: unknown[] = [];
+const leaveGuard: { current: import("./FileViewer").FileViewerLeaveGuard | null } = { current: null };
 const { registerArtifactRoot, pickFilePath, info, doors } = vi.hoisted(() => ({
   doors: { createFile: vi.fn(), renameFile: vi.fn(), readFileRecords: vi.fn(), readTree: vi.fn() },
   registerArtifactRoot: vi.fn(),
@@ -149,6 +151,7 @@ vi.mock("./FileViewer", () => ({
     onNewTab,
     onSelectFile,
     openPaths,
+    leaveGuardRef,
   }: {
     treePane?: ReactNode;
     treeOpen: boolean;
@@ -158,7 +161,9 @@ vi.mock("./FileViewer", () => ({
     onNewTab: () => void;
     onSelectFile: (path: string) => void;
     openPaths: readonly string[];
+    leaveGuardRef?: { current: import("./FileViewer").FileViewerLeaveGuard | null };
   }) {
+    if (leaveGuardRef) leaveGuardRef.current = leaveGuard.current;
     return (
       <div>
         {filesRail ? (
@@ -176,6 +181,7 @@ vi.mock("./FileViewer", () => ({
             }}>{filesRail.bar ? (
               <ListPane pane={filesRail.bar.pane} bar={null} list={filesRail.bar.list} listName="file tree">{null}</ListPane>
             ) : null}</OpenFilesContext.Provider>
+            <button type="button" disabled={!filesRail.bar?.walk.back} onClick={() => filesRail.bar?.walk.back?.()}>Step back</button>
             <button type="button" onClick={() => filesRail.bar?.onNew?.()}>New from the bar</button>
             <form aria-label="Path" onSubmit={(event) => {
               event.preventDefault();
@@ -221,12 +227,13 @@ vi.mock("./ProjectFilesTree", () => ({
   },
 }));
 
-function FaceHarness() {
+function FaceHarness({ contract }: { contract?: Parameters<typeof ExplorerSurface>[0]["contract"] } = {}) {
   const [mode, setMode] = useState<WorkspaceFilesMode>("edit");
   return (
     <>
       <button type="button" onClick={() => setMode("browse")}>Rail Files shortcut</button>
       <ExplorerSurface
+        contract={contract}
         pane={{
           id: "the-shared-editor",
           kind: "files",
@@ -306,15 +313,20 @@ describe("ExplorerSurface file-owned opens", () => {
 
   afterEach(() => {
     openFolder.path = null;
+    leaveGuard.current = null;
     cleanup();
     delete document.documentElement.dataset.lensMobile;
     vi.unstubAllGlobals();
     requestExplorerFileOpenMock.mockReset();
   });
 
-  it("routes the tree's Open in right rail gesture to the registered Files contribution and does not enqueue an open when refused", () => {
+  it("routes the tree's Open in rail gesture to the registered Files contribution and does not enqueue an open when refused", () => {
     const activations: unknown[] = [];
-    const listen = (event: Event) => activations.push((event as CustomEvent).detail);
+    const listen = (event: Event) => {
+      const { detail } = event as CustomEvent;
+      activations.push(detail);
+      if (detail.prefers === "main") detail.__resolution.surfaceId = "editor";
+    };
     window.addEventListener("lens:activate-pane", listen);
     try {
       render(
@@ -329,7 +341,7 @@ describe("ExplorerSurface file-owned opens", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
       fireEvent.contextMenu(screen.getByRole("button", { name: "notes.md" }));
-      fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open in rail" }));
       // The dispatch carries a private reply slot in addition to its public request.
       expect(activations).toMatchObject([
         { paneId: FILES_SURFACE_ID, slot: "right", reveal: true, filesMode: "edit" },
@@ -337,6 +349,15 @@ describe("ExplorerSurface file-owned opens", () => {
       // No right-rail seat was admitted (no layout handler mounted), so no unaddressed
       // file open request may be queued onto the originating Files pane.
       expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
+      const file = screen.getByTitle("/repo/docs/notes.md");
+      fireEvent.contextMenu(file);
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open tab" }));
+      fireEvent.click(file, { ctrlKey: true });
+      fireEvent(file, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+      expect(requestExplorerFileOpenMock.mock.calls).toEqual(
+        Array(3).fill(["/repo/docs/notes.md", { targetSurfaceId: "editor" }]),
+      );
+      expect(openFile).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener("lens:activate-pane", listen);
     }
@@ -567,6 +588,38 @@ describe("ExplorerSurface file-owned opens", () => {
     expect(selectOpenFile).toHaveBeenCalledTimes(2);
   });
 
+  it("goes back past a file that is gone, and stays in place while the shown file is not to be left", async () => {
+    openNotes();
+    doors.readTree.mockImplementation(async (path: string) => {
+      if (path === "/gone.md") throw new Error("No such place");
+      return { path, root: { name: "x", path, is_dir: false } };
+    });
+    let snapshot: Record<string, unknown> = {
+      openPaths: [notesPath], activePath: notesPath, visited: ["/first.md", "/gone.md", notesPath, "/ahead.md"], visitedAt: 2,
+    };
+    const instanceState = {
+      get snapshot() { return snapshot; },
+      patch: (patch: Record<string, unknown>) => { snapshot = { ...snapshot, ...patch }; },
+      reset: () => {},
+    };
+    const contract = { instanceState, capabilities: { scaffold: { available: false }, workspace: { available: false } } };
+    render(<FaceHarness contract={contract as never} />);
+    const stepBack = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Step back" })); });
+
+    const asked = vi.fn();
+    leaveGuard.current = asked;
+    fireEvent.click(screen.getByRole("button", { name: "Hold editor confirmation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Settle editor confirmation" }));
+    await stepBack();
+    expect(asked).toHaveBeenCalledWith(expect.objectContaining({ targetPath: "/first.md" }));
+    expect(selectOpenFile).not.toHaveBeenCalled();
+    expect(snapshot).toMatchObject({ visited: ["/first.md", notesPath, "/ahead.md"], visitedAt: 1 });
+
+    await act(async () => { asked.mock.calls[0]![0].run(); });
+    expect(selectOpenFile).toHaveBeenCalledWith("/first.md");
+    expect(snapshot).toMatchObject({ visited: ["/first.md", notesPath, "/ahead.md"], visitedAt: 0 });
+  });
+
   it("opens the browser upload's host path through the existing Files pane only", async () => {
     info.kind = "remote";
     pickFilePath.mockResolvedValueOnce("/uploads/my notes.md");
@@ -577,6 +630,8 @@ describe("ExplorerSurface file-owned opens", () => {
   });
 
   it("does not let a late upload replace the file selected in the meantime", async () => {
+    // In the drawer the key stands in the list itself.
+    setPhoneFilesDrawer("the-shared-editor");
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     info.kind = "remote";
@@ -590,6 +645,7 @@ describe("ExplorerSurface file-owned opens", () => {
     complete("/uploads/stale.md");
     await Promise.resolve();
     expect(selectOpenFile).not.toHaveBeenCalled();
+    act(() => setPhoneFilesDrawer(null));
   });
 
   it("v5a: All files and an open file are sub-tabs of one Files pane that keeps its draft and title", () => {

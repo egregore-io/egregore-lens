@@ -239,7 +239,7 @@
         grid-template-columns: 1rem minmax(0,1fr);
         gap: .75rem;
         & input { width: 1rem; height: 1rem; margin: .4rem 0 0; accent-color: var(--lens-text-primary); cursor: pointer; }
-        &:has(:checked) > span { color: var(--soft); }
+        & input:checked ~ span { color: var(--soft); }
       }
       & li.nr-question {
         border-top: 1px solid var(--lens-border-default);

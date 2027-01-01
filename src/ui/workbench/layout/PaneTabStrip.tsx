@@ -35,16 +35,19 @@ import {
 } from "@/stores/workbench/layout/surfaceReveal";
 import type { SurfaceInstance, TileLeaf } from "@/ui/workbench/protocol/tiling";
 import { leafTabIds } from "@/ui/workbench/protocol/paneTabs";
-import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
-import { PaneTab } from "@/ui/workbench/frame/PaneTab";
+import { PaneTab, TabSignOf } from "@/ui/workbench/frame/PaneTab";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { surfaceForDisplay } from "@/ui/workbench/surfaces/surfaceForDisplay";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
-import { computeTabOverflow } from "./paneTabStripModel";
+import { computeTabOverflow, openAndLastTabs } from "./paneTabStripModel";
+import { useOtherTabs } from "./everyTab";
 import { TabMotion } from "@/ui/design/motion/TabMotion";
 import { drawTabsAlong } from "./edgeMoves";
 import { stepTab } from "./stepTab";
+import { TabHand } from "./TabHand";
+import { closedWidth, dealTabs } from "./tabHandShape";
+import { isChatSurface } from "./warmTabs";
 import "./paneTabs.css";
 
 /** Room kept for the "⋯ n more" button when tabs overflow. */
@@ -77,26 +80,26 @@ export function PaneTabStrip({
   const widths = useRef(new Map<string, number>());
   const tabRefs = useRef(new Map<string, HTMLElement>());
   const [available, setAvailable] = useState(0);
+  const [rem, setRem] = useState(16);
 
-  const activeIndex = tabs.findIndex((tab) => tab.id === visibleSurfaceId);
-  const tabWidths = tabs.map(
-    (tab) => widths.current.get(tab.id) ?? estimatedTabWidth(tab.title),
-  );
-  const { visible, hidden } = computeTabOverflow(
-    tabWidths,
-    activeIndex,
-    available,
-    MORE_BUTTON_WIDTH,
-  );
-  const shown = visible.map((index) => tabs[index]!);
-  const folded = hidden.map((index) => tabs[index]!);
+  const others = useOtherTabs();
+  // The chats lie together as one hand, which gives way like one tab. A theme that lays its tabs itself gets them one by one.
+  const dealt = dealTabs(tabs, (tab) => others === null && isChatSurface(tab));
+  const activeIndex = dealt.findIndex((one) => (one.hand ?? [one.tab]).some((tab) => tab.id === visibleSurfaceId));
+  const tabWidths = dealt.map((one) => one.hand ? closedWidth(one.hand.length) * rem
+    : widths.current.get(one.tab.id) ?? estimatedTabWidth(one.tab.title));
+  const { visible, hidden } = others === null
+    ? computeTabOverflow(tabWidths, activeIndex, available, MORE_BUTTON_WIDTH)
+    : openAndLastTabs(dealt.length, activeIndex, others);
+  const shown = visible.map((index) => dealt[index]!);
+  const folded = hidden.flatMap((index) => dealt[index]!.hand ?? [dealt[index]!.tab!]);
 
   // Measure the strip and the tabs on screen; re-run when either changes.
   // A single tab never folds into the overflow button, so skip synchronous
   // DOM reads until multiple tabs are present (avoids forced layout on chat
   // switches and desktop/phone breakpoint transitions).
-  const shownKey = shown.map((tab) => `${tab.id}:${tab.title}`).join("|");
-  const canOverflow = tabs.length > 1;
+  const shownKey = shown.flatMap((one) => one.hand ?? [one.tab]).map((tab) => `${tab.id}:${tab.title}`).join("|");
+  const canOverflow = tabs.length > 1 && others === null;
   useLayoutEffect(() => {
     if (!canOverflow) return undefined;
     // Measure before folding. The overflow button already consumes part of this budget.
@@ -112,6 +115,7 @@ export function PaneTabStrip({
       }
     };
     measureTabs();
+    setRem(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
     updateAvailable(strip.getBoundingClientRect().width);
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver((entries) => {
@@ -138,11 +142,44 @@ export function PaneTabStrip({
     [port],
   );
 
+  const tabOf = (surface: SurfaceInstance) => {
+    const active = surface.id === visibleSurfaceId;
+    const closable = surface.closePolicy !== "locked";
+    return (
+      <PaneTab
+        key={surface.id}
+        ref={(element: HTMLButtonElement | null) => {
+          if (element) tabRefs.current.set(surface.id, element);
+          else tabRefs.current.delete(surface.id);
+        }}
+        pane={surfaceToPane(surface, active)}
+        surface={surface}
+        port={port}
+        isActive={active}
+        onSelect={select}
+        onDoubleClick={active ? () => runSurfaceFrameAction(port, "expand", surface.id) : undefined}
+        onClose={(pane) => close(pane.surfaceId ?? pane.id)}
+        size="xs"
+        className="lens-pane-tab"
+        data-active={active ? "true" : "false"}
+        data-flash={flashing === surface.id ? "true" : undefined}
+        data-surface-tab={surface.id}
+        title={surface.title}
+        onAuxClick={(event) => {
+          if (event.button === 1 && closable) {
+            event.preventDefault();
+            close(surface.id);
+          }
+        }}
+      />
+    );
+  };
 
   return (
     <div
       ref={containerRef}
       className="lens-pane-tabs"
+      data-hand-strip=""
       data-pane-tabs={leaf.id}
       data-no-drag=""
     >
@@ -154,39 +191,12 @@ export function PaneTabStrip({
           aria-label="Tabs"
           {...paneTabStripShortcuts(visibleSurfaceId, close, (id, step) => stepTab(port, id, step))}
         >
-          {shown.map((surface) => {
-            const active = surface.id === visibleSurfaceId;
-            const closable = surface.closePolicy !== "locked";
-            return (
-              <PaneTab
-                key={surface.id}
-                ref={(element: HTMLButtonElement | null) => {
-                  if (element) tabRefs.current.set(surface.id, element);
-                  else tabRefs.current.delete(surface.id);
-                }}
-                pane={surfaceToPane(surface, active)}
-                surface={surface}
-                port={port}
-                isActive={active}
-                onSelect={select}
-                onDoubleClick={active ? () => runSurfaceFrameAction(port, "expand", surface.id) : undefined}
-                onClose={(pane) => close(pane.surfaceId ?? pane.id)}
-                size="xs"
-                className="lens-pane-tab"
-                data-active={active ? "true" : "false"}
-                data-flash={flashing === surface.id ? "true" : undefined}
-                data-surface-tab={surface.id}
-                title={surface.title}
-                onAuxClick={(event) => {
-                  if (event.button === 1 && closable) {
-                    event.preventDefault();
-                    close(surface.id);
-                  }
-                }}
-              />
-            );
-          })}
-          <TabMotion within={stripRef} stamp={shown.map((tab) => tab.id).join("\n")} after=".lens-pane-tabs-more" along={drawTabsAlong} />
+          {shown.map((one) => one.hand ? (
+            <TabHand key="hand" ids={one.hand.map((surface) => surface.id)} active={visibleSurfaceId} onSelect={select}>
+              {(id) => tabOf(one.hand.find((surface) => surface.id === id)!)}
+            </TabHand>
+          ) : tabOf(one.tab))}
+          <TabMotion within={stripRef} stamp={shown.map((one) => one.hand ? "@hand" : one.tab.id).join("\n")} after=".lens-pane-tabs-more" along={drawTabsAlong} />
         </div>
       </SurfaceTabStripMenu>
       {folded.length > 0 ? (
@@ -212,7 +222,7 @@ export function PaneTabStrip({
                 data-surface-tab={surface.id}
                 onSelect={() => select(surface.id)}
               >
-                <SurfaceMark surface={surface} />
+                <TabSignOf surface={surface} />
                 {surface.title}
               </DropdownMenuItem>
             ))}

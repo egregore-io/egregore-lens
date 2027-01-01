@@ -8,6 +8,7 @@ import type { LensChatViewModel } from "../lens-copilot/adapters/chatContractAda
 import { LensMessageView } from "../lens-copilot/components/LensMessageView";
 import { AssistantTextPreview } from "../AssistantTextPreview";
 import { ChatRowRevealContext, createChatRowReveal } from "../lens-copilot/revealChatRow";
+import { Step } from "./Steps";
 import { ChatRowActionsContext, INERT_CHAT_ROW_ACTIONS } from "../quotes/chatReplies";
 
 const openFile = vi.hoisted(() => vi.fn(() => true));
@@ -100,6 +101,8 @@ describe("Sleek", () => {
     await steps.findByText("It must come from the rail.");
     expect(steps.getAllByRole("listitem").map((row) => row.dataset.kind)).toEqual(["read", "edit", "thought", "shell"]);
     expect(steps.getByText("3 lines")).toBeTruthy();
+    // The picture in front says what kind of tool it was.
+    expect(steps.queryByText("shell")).toBeNull();
     // No output, and nothing more to open: only the file it names.
     expect(document.body.textContent).not.toContain("81 passed");
     expect([...document.querySelectorAll<HTMLElement>(".lens-chat-step-row button, button.lens-chat-step-row")].map((button) => button.title))
@@ -133,6 +136,15 @@ describe("Sleek", () => {
     const { container } = render(view([me("q"), did(call("r", "Read", { path: "/work/a.ts" }, undefined, { status: "running" }))], true));
     expect(container.querySelector("[data-live]")!.textContent).toBe("Reading a.ts");
   });
+  it("only changes the words of the line when the next step comes", async () => {
+    const at = (...calls: ToolCallChip[]) => view([me("question"), did(...calls)], true);
+    const first = call("one", "Read", { file_path: "/work/a.ts" });
+    const { rerender } = render(at({ ...first, status: "running" }));
+    const words = document.querySelector("[data-live]")!;
+    rerender(at(first, call("two", "Read", { file_path: "/work/b.ts" }, undefined, { status: "running" })));
+    await waitFor(() => expect(document.querySelector("[data-live]")!.textContent).toBe("Reading b.ts"));
+    expect(document.querySelector("[data-live]")).toBe(words);
+  });
   it("opens the line for a row that something leads to, and names its rows for the face in the margin", async () => {
     render(view(WORK));
     expect(document.querySelector<HTMLElement>("[data-chat-row-ids]")!.dataset.chatRowIds).toBe("thought");
@@ -149,6 +161,22 @@ describe("Sleek", () => {
     await waitFor(() => expect(document.querySelector("[data-live]")!.textContent).toBe("Reading b"));
     expect(document.querySelector('[data-chat-row-id="words"]')).toBe(words);
   });
+});
+
+it("what came of a step is there at once, not after a tick", () => {
+  const waits: number[] = [];
+  Element.prototype.animate = ((_frames: Keyframe[], timing: KeyframeAnimationOptions) => {
+    waits.push(timing.delay ?? 0);
+    return { cancel() {} };
+  }) as unknown as typeof Element.prototype.animate;
+  try {
+    const { rerender } = render(<ol><Step chip={call("run", "Bash", { command: "npm test" }, undefined, { status: "running" })} /></ol>);
+    rerender(<ol><Step chip={call("run", "Bash", { command: "npm test" }, "ok", { durationMs: 5000 })} /></ol>);
+    expect(screen.queryByText("running")).toBeNull();
+    expect(waits).toEqual([0]);
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "animate");
+  }
 });
 
 describe("Detailed", () => {

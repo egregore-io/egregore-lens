@@ -85,14 +85,14 @@ describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () =
     stream.recordNativeSubmissions(LANE, "s_worker", [{ commandId: "cmd_native", clientMessageId: "native", text }]);
     outgoing.observe(stream);
     const bubble = (id: string) => outgoing.project(LANE, [], "operator").find(row => row.clientMessageId === id);
-    expect(outgoing.hasRecordingDelay(LANE)).toBe(false);
+    expect(outgoing.lateRecordings(LANE)).toEqual([]);
     vi.advanceTimersByTime(31_000);
     for (const id of ["hook", "native"]) {
       expect(bubble(id)).toMatchObject({ outgoingStatus: "sent", outgoingRetryable: false });
       expect(bubble(id)?.outgoingReason).toBeUndefined();
     }
-    expect(outgoing.hasRecordingDelay(LANE)).toBe(true);
-    expect(outgoing.hasRecordingDelay("other")).toBe(false);
+    expect(outgoing.lateRecordings(LANE).sort()).toEqual(["hook", "native"]);
+    expect(outgoing.lateRecordings("other")).toEqual([]);
     expect(bubble("unproved")).toMatchObject({ outgoingStatus: "failed", outgoingRetryable: true });
     const checking = outgoing.retry(LANE, "outgoing:unproved");
     hook("unproved");
@@ -101,7 +101,7 @@ describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () =
     expect(retry).not.toHaveBeenCalled();
     expect(bubble("unproved")).toMatchObject({ outgoingStatus: "sent", outgoingRetryable: false });
     outgoing.observeBridgeTurnRecorded(LANE, { sessionId: "s_worker", clientMessageIds: ["hook", "native", "unproved"] });
-    expect(outgoing.hasRecordingDelay(LANE)).toBe(false);
+    expect(outgoing.lateRecordings(LANE)).toEqual([]);
   });
 
   it("keeps a native queued prompt before the next steer and two further sends until its own input arrives", () => {
@@ -669,4 +669,45 @@ describe("SessionOutgoingRows exact-ID and exchangeId delivery settlement", () =
 
     outgoing.clear();
   });
+});
+
+it("draws each starter and mid-turn input once across replay, reload and opposite arrival orders", () => {
+  const outgoing = new SessionOutgoingRows();
+  const make = (seq: number, saved: boolean) => {
+    const turn = saved ? "seen-turn-exchange" : "turn_runtime";
+    return {
+      key: `bridge:turn:${turn}:seq:${seq}:user_input`, author: "operator", authorKind: "human",
+      sessionId: "s_worker", mine: true, body: "repeat", when: seq,
+      bridgeTurnId: turn, bridgePieceSeq: seq, rowSource: saved ? "pact" as const : "live" as const,
+      clientMessageId: "lens:nexus:worker:input:" + seq,
+      messageId: saved ? "pact_u_" + seq + "_0" : null,
+    };
+  };
+  const live = [make(1, false), make(4, false)];
+  const saved = [make(1, true), make(4, true)];
+  const draw = (rows: Array<typeof live[number] & { helperId?: string; bridgeHelperId?: string }>) => outgoing.project(LANE, rows, "operator");
+  for (const row of live) outgoing.begin(LANE, {
+    clientMessageId: row.clientMessageId, gateway: GATEWAY, agentId: "a_worker", sessionId: "s_worker",
+    text: row.body, canonical: [], isCurrent: () => true,
+  });
+  try {
+    for (const row of live) outgoing.confirmTier(LANE, row.clientMessageId, "hook");
+    expect(draw([...live, ...saved])).toHaveLength(2);
+    const helper = { ...live[0]!, key: "helper", helperId: "h1" };
+    const other = { ...helper, key: "other", helperId: "h2" };
+    const recorded = { ...saved[0]!, key: "recorded", bridgeHelperId: "h1" };
+    expect(draw([helper, ...live, other, recorded])).toHaveLength(4);
+    outgoing.clear();
+    expect(draw([helper, ...live, other, recorded]).map(row => row.key).sort())
+      .toEqual([...live.map(row => row.key), "other", "recorded"].sort());
+    for (const rows of [[...saved, ...live], [...live, ...saved], saved]) {
+      expect(draw(rows).map(row => row.key)).toEqual(saved.map(row => row.key));
+    }
+    const replay = { ...live[0]!, clientMessageId: "", messageId: saved[0]!.messageId };
+    expect(draw([replay, ...saved])).toHaveLength(2);
+    expect(draw([{ ...replay, sessionId: "s_other" }, ...saved])).toHaveLength(3);
+    expect(draw([{ ...replay, messageId: null }, ...saved])).toHaveLength(3);
+  } finally {
+    outgoing.clear();
+  }
 });

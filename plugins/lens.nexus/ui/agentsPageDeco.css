@@ -947,6 +947,14 @@
     var(--lens-agents-sheet-shadow);
 }
 
+.lens-ws-right-slot > .lens-window-side > .nx-ag-sheet {
+  position: relative;
+  width: auto;
+  padding: 1.25rem 1.125rem;
+  background: none;
+  box-shadow: none;
+}
+
 .nx-ag-sheet-close {
   position: absolute;
   right: max(1.125rem, calc(var(--lens-corner-room, 0px) + 0.5rem));
@@ -1575,3 +1583,16 @@ button.nx-ag-line-row:focus-visible {
     transition: none;
   }
 }
+
+/* On the phone the page is the list of every phone page, and what one opens comes from below. */
+html[data-lens-phone] .nx-ag-page { container-type: normal; display: block; height: 100%; padding: 0; background: none; }
+html[data-lens-phone] .nx-ag-page .nx-ag-subtitle { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 0; font: inherit; color: inherit; }
+html[data-lens-phone] .nx-ag-page :is(.nx-ag-wait-btn, .nx-ag-pill-btn) { position: relative; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; font: inherit; &::after { content: ""; position: absolute; inset: -12px -6px; } }
+html[data-lens-phone] .nx-ag-sheet {
+  position: fixed; z-index: var(--lens-z-modal, 90); inset: auto 0 0; box-sizing: border-box; width: auto; max-width: none; height: auto; max-height: 86dvh; padding: 22px var(--phone-side) calc(20px + env(safe-area-inset-bottom)); overflow: auto;
+  border-radius: var(--phone-sheet-round) var(--phone-sheet-round) 0 0; background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 1px var(--lens-border-strong), 0 0 0 100vmax color-mix(in srgb, var(--lens-stage-base) 55%, transparent); font-size: var(--phone-read);
+  & .nx-ag-sheet-close { width: var(--phone-press); height: var(--phone-press); }
+  & .nx-ag-btn { min-height: var(--phone-press); border-radius: var(--lens-radius-full); padding-inline: 16px; background: none; box-shadow: inset 0 0 0 1px var(--lens-border-strong); font-size: 0.96875rem; &.is-key { background: var(--phone-key-face); box-shadow: none; color: var(--phone-key-ink); } }
+  & .nx-ag-sec { margin: var(--phone-group-above) 0 4px; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+}
+.phone-agent-face { display: block; width: var(--phone-face); height: var(--phone-face); border-radius: 20%; }

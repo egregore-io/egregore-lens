@@ -158,6 +158,28 @@ describe("shared Textarea and Input no-defaultValue sync", () => {
     expect(strict.value).toBe("");
   });
 
+  it("stays empty when the owner clears it while a phone keyboard still composes", () => {
+    let send!: () => void;
+    function Harness() {
+      const [v, setV] = useState("");
+      send = () => setV("");
+      return <Textarea aria-label="message" value={v} onChange={(e) => setV(e.target.value)} onValueReconcile={setV} />;
+    }
+
+    render(<Harness />);
+    const box = screen.getByLabelText("message") as HTMLTextAreaElement;
+    fireEvent.compositionStart(box);
+    fireEvent.change(box, { target: { value: "hello" } });
+    act(() => send());
+    expect(box.value).toBe("");
+    fireEvent.compositionEnd(box);
+    expect(box.value).toBe("");
+
+    fireEvent.compositionStart(box);
+    fireEvent.change(box, { target: { value: "next" } });
+    expect(box.value).toBe("next");
+  });
+
   it("reconciles rejected or normalized edits when controlled prop value stays identical", async () => {
     function Harness() {
       const [title, setTitle] = useState("Plan");

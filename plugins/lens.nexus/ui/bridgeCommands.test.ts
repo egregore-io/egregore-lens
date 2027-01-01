@@ -533,7 +533,7 @@ describe("messages that arrived over the direct way", () => {
     const settled: Record<string, string> = {};
     mock.setHandler(async (method, params) => method === "live.command"
       ? { ok: true, status: "checking", callId: params.callId }
-      : { found: true, outcome: { ok: settled[String(params.callId)] !== "rejected", status: settled[String(params.callId)] ?? "checking", callId: params.callId } });
+      : { ok: true, callId: params.callId, found: true, outcome: { ok: settled[String(params.callId)] !== "rejected", status: settled[String(params.callId)] ?? "checking", callId: params.callId } });
     const moved = async () => {
       mock.emit({ type: "event", event: "live.queue", data: { agentId: "a_other" } } as unknown as BridgeLiveHubEvent);
       for (let i = 0; i < 20; i += 1) await Promise.resolve();
@@ -828,4 +828,26 @@ it("checks a lost SDK reply before offering a deliberate resend with the origina
     toast.mockRestore();
     vi.unstubAllGlobals();
   }
+});
+
+it("accepts only matching wire receipts when checking a timed out command", async () => {
+  const mock = createMockBridgeHub();
+  mock.setAvailable(["live_wal", "send", "operator_proof"]);
+  const client = new BridgeCommandsClient(mock.hub, rosterFixture(mock.hub));
+  const done = { ok: true, callId: "request", status: "done", result: { started: true } };
+  const reply = { ok: true, found: true, callId: "request", outcome: done };
+  for (const bad of [
+    { ...reply, callId: "foreign", outcome: {} }, { ...reply, callId: "foreign" },
+    { ...reply, callId: undefined }, { ...reply, outcome: { ...done, callId: "foreign" } },
+    { ...reply, outcome: { ...done, callId: undefined } }, { ...reply, outcome: {} },
+    { ...reply, outcome: { ...done, status: "invalid" } }, { ...reply, outcome: { ...done, ok: false } },
+  ]) {
+    mock.setHandler(async () => bad);
+    expect(await client.commandStatus("request")).toMatchObject({ ok: false, status: "unknown" });
+  }
+  mock.setHandler(async () => ({ ...reply, outcome: { ...done, status: "running" } }));
+  expect(await client.commandStatus("request")).toMatchObject({ outcome: { status: "checking" } });
+  mock.setHandler(async () => reply);
+  expect(await client.commandStatus("request")).toMatchObject({ outcome: { status: "done" } });
+  expect(mock.requests.every(r => r.method === "live.command.status")).toBe(true);
 });

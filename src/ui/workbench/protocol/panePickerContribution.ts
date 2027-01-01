@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import { isChatPaneBinding } from "./chatPaneBinding";
+import type { PluginPanePickerDrawing, PluginPanePickerHue } from "@/plugin/schema/generated";
 import type { RegionId, SurfaceKind, SurfaceOpenInput } from "./tiling";
 import type {
   PaneContextBinding,
@@ -46,6 +47,14 @@ export type PanePickerContribution = Readonly<{
   icon?: string;
   Icon?: ComponentType<{ className?: string }>;
   category?: string;
+  /** Place among the entries before the person chose an order. Lower comes first. */
+  order?: number;
+  /** False: waits under "Not on this page" until the person adds it. */
+  atFirst?: boolean;
+  hue?: PluginPanePickerHue;
+  drawing?: PluginPanePickerDrawing;
+  /** Wakes the owner, which then registers what it says (`panePickerSource`). */
+  wake?: () => void;
   capabilities?: readonly string[];
   /** C16: gate this entry on the active pane context (generic exact-match). */
   requiresContext?: PaneContextRequirement;
@@ -84,6 +93,18 @@ export function isPanePickerEligible(
 }
 
 const contributions = new Map<string, PanePickerContribution>();
+const listeners = new Set<() => void>();
+let listed: readonly PanePickerContribution[] | null = null;
+
+function changed(): void {
+  listed = null;
+  for (const listener of [...listeners]) listener();
+}
+
+export function subscribePanePickerContributions(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
 
 export function registerPanePickerContribution(
   contribution: PanePickerContribution,
@@ -95,23 +116,27 @@ export function registerPanePickerContribution(
     );
   }
   contributions.set(contribution.id, contribution);
+  changed();
   return contribution;
 }
 
 export function listPanePickerContributions(): readonly PanePickerContribution[] {
-  return [...contributions.values()];
+  return (listed ??= [...contributions.values()]);
 }
 
 export function clearPanePickerContributionsForTest(): void {
   contributions.clear();
+  changed();
 }
 
 export function unregisterPanePickerContributionsByOwner(
   owner: PanePickerContribution["owner"],
 ): void {
+  let gone = false;
   for (const [id, contribution] of contributions) {
-    if (contribution.owner === owner) contributions.delete(id);
+    if (contribution.owner === owner) gone = contributions.delete(id) || gone;
   }
+  if (gone) changed();
 }
 
 export function panePickerOpenInput(
@@ -236,7 +261,7 @@ function materializeContextScopeBinding(
   return snapshot.contextScopeBinding;
 }
 
-function pluginOwnerId(owner: PanePickerContribution["owner"]): string | null {
+export function pluginOwnerId(owner: PanePickerContribution["owner"]): string | null {
   return owner.startsWith("plugin:") ? owner.slice("plugin:".length) : null;
 }
 

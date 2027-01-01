@@ -11,7 +11,7 @@ const shared = vi.hoisted(() => ({ port: null as unknown }));
 vi.mock("@/ports/comments/runtimeCommentsPort", async original => ({
   ...await original<typeof import("@/ports/comments/runtimeCommentsPort")>(), useRuntimeCommentsPort: () => shared.port }));
 vi.mock("@/stores/extensions/commentDelivery", () => ({ useProjectCommentDelivery: () => null }));
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => null, useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }) }));
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => null, useLayoutOnPress: () => null, useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }) }));
 vi.mock("@/stores/session/sessions", () => ({ useSessionStore: () => ({ sessionId: null, activeSessionMeta: null, toolCalls: [] }) }));
 afterEach(async () => { cleanup(); await closeDesks(); });
 const { createRequire } = await import("node:module");

@@ -85,10 +85,21 @@ function words(tokens: readonly Token[] | undefined, parts: string[], block: boo
   }
 }
 
+/** The full stop after an address belongs to the sentence. */
+const ADDRESS = /\blens:\/\/[^\s<>()[\]"']*[^\s<>()[\]"'.,;:]/g;
+
+/** An address inside Lens in words: a page by its name, anything without one as a link. */
+function addressInWords(address: string): string {
+  const last = address.replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").at(-1) ?? "";
+  return /^[A-Z]{1,3}-\d+$/.test(last) ? last
+    : /^[a-z][a-z0-9]*([-_][a-z0-9]+)*$/i.test(last) && !/^[0-9a-f]{7,}$/i.test(last) ? last[0].toUpperCase() + last.slice(1).replace(/[-_]/g, " ")
+    : "a link";
+}
+
 /** The description as one line of clean text (no Markdown marks), for the folded card face. */
 export function descriptionPreviewText(text: string): string {
   if (!text.trim()) return "";
   const parts: string[] = [];
   words(Lexer.lex(authoredLineBreaks(text), { gfm: true }), parts, true);
-  return parts.join("").replace(/\s+/g, " ").trim();
+  return parts.join("").replace(ADDRESS, addressInWords).replace(/\s+/g, " ").trim();
 }

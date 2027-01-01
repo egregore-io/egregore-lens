@@ -1,0 +1,75 @@
+/* Without a layer, as the pictures of the stages (picturePlaces.css): what lies in a layer could not reach over it. */
+.pp-board-head {
+  flex: none; display: flex; align-items: center; padding-block-start: .5rem;
+  & > h1 { --pp-c: var(--pp-2); flex: none; display: flex; align-items: center; gap: .8125rem; margin: 0; padding-inline-start: 1.375rem; color: var(--lens-text-primary); font-size: 2.5rem; font-weight: 560; letter-spacing: -.045em; line-height: 1.1; }
+  & > div { flex: 1; min-inline-size: 0; }
+}
+.lens-board-scroll.lens-board-scroll[data-look="paper"] {
+  & .board-deco-page[data-flows] { overflow: hidden auto; }
+  & .board-flow {
+    --pp-shut: 3.75rem;
+    display: flex; flex-wrap: wrap; align-content: flex-start; align-items: stretch; gap: 0 1.375rem; min-inline-size: 0; padding-block-start: .75rem;
+    /* The row of the folded ones begins on a line of its own. */
+    &::before { content: ""; order: 1; flex: 0 0 100%; }
+    &[data-folds][data-folds]::after { content: "Folded away"; order: 2; position: sticky; inset-block-end: 1.25rem; z-index: 3; align-self: center; margin-inline-end: -.5rem; color: var(--lens-text-muted); font-size: var(--lens-text-note); }
+
+    & .board-stage[data-open] {
+      flex: 1 1 13.75rem; display: flex; flex-direction: column; min-block-size: calc(100cqb - .75rem); border-radius: 0; --pp-pouch: var(--pp-1);
+      &[data-stage="backlog"] { --pp-pouch: var(--pp-0); } &[data-stage="todo"] { --pp-pouch: var(--pp-3); } &[data-stage="in_review"] { --pp-pouch: var(--pp-2); } &[data-stage="blocked"] { --pp-pouch: var(--pp-4); }
+      &[data-drag-over="true"] { background: none; box-shadow: none; & > .board-stage-head { translate: 0 -4px; } & > .board-stage-cards { translate: 0 4px; } }
+      /* What is written or asked in it stands above the slips. */
+      & > :is(div, form, p, button):not(.board-stage-cards) { flex: none; }
+      & > .board-stage-cards { position: relative; margin-block-start: auto; padding: 1.25rem .75rem 0; }
+    }
+    &[data-folds][data-folds] .board-stage[data-open] {
+      min-block-size: calc(100cqb - .75rem - var(--pp-shut));
+      /* The folded ones stay in sight below the pockets, and no slip shows between the two. */
+      & > .board-stage-head { inset-block-end: var(--pp-shut); &::after { content: ""; position: absolute; inset: 100% 0 auto; block-size: var(--pp-shut); background: linear-gradient(transparent, var(--pp-page) 5px); } }
+    }
+
+    /* The slips stand in the pocket, one behind the other. The nearer they are, the more one sees of their width. */
+    & .board-stage-cards > .board-stage-slot { padding-inline: 12px; &:nth-last-child(2) { padding-inline: 6px; } &:last-child { padding-inline: 0; } }
+    & .board-stage-slot { padding-block-end: 0; contain: none; }
+    & .board-card {
+      border-radius: 3px 12px 0 0; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 -5px 9px -5px var(--pp-near); transition: translate .2s ease;
+      &:is(:hover, [data-selected]) { background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 -5px 9px -5px var(--pp-near); translate: 0 -5px; }
+      &[data-selected] { box-shadow: 0 0 0 2px var(--lens-accent); z-index: 1; }
+      &:has(.board-line-you, .board-answer) { background: var(--pp-noted); }
+      & .board-card-words > b { font-size: var(--lens-text-base); font-weight: 540; line-height: 1.3; }
+      & .board-card-foot { padding-block-end: 1rem; }
+    }
+    & .board-stage-cards > .board-stage-slot:last-child .board-card-foot { padding-block-end: 1.75rem; }
+
+    /* The pocket: a cut in its rim, the photograph of the stage, and its name at the foot. It stays where it is while the slips go by. */
+    & .board-stage[data-open] > .board-stage-head {
+      order: 9; position: sticky; inset-block-end: 0; z-index: 2; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 .125rem; box-sizing: border-box; min-inline-size: 0; block-size: 11.375rem; margin: -1rem 0 0; padding: 1.625rem .75rem .5rem; overflow: visible; isolation: isolate;
+      border-radius: 3px 3px 14px 14px; background: var(--pp-pouch); box-shadow: 0 -5px 9px -4px var(--pp-near), 0 12px 16px -8px var(--pp-near), inset 0 0 0 1px var(--pp-edge); transition: translate .2s ease;
+      clip-path: polygon(-10% -10%, 36% -10%, 36% 0, 40% 13px, 60% 13px, 64% 0, 64% -10%, 110% -10%, 110% 150%, -10% 150%);
+      & > .lens-picture { position: relative; inset: auto; z-index: 0; flex: 0 0 100%; block-size: calc(100% - 2.75rem); border-radius: 2px; box-shadow: 0 0 0 1px var(--pp-edge), 0 5px 10px -3px var(--pp-near); &::after { content: none; } }
+      & :is(.board-stage-name, .board-stage-name > :is(.board-stage-words, svg:last-child), .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-text-primary); }
+    }
+    & .board-stage[data-open] .board-stage-name { flex: 1; block-size: 2.5rem; padding: 0 .25rem; gap: .4375rem; font-size: var(--lens-text-lead); font-weight: 400; & > b { font-size: 1.625rem; font-weight: 540; } & > svg:first-child { display: none; } &:hover:enabled { background: none; text-decoration: underline; text-underline-offset: 4px; } }
+
+    /* Folded away: flat, with its sign, its number and its name. It still takes a slip. */
+    & .board-stage:not([data-open]) {
+      order: 3; position: sticky; inset-block-end: .6875rem; z-index: 3; flex: 1 1 4rem; min-inline-size: 0; max-inline-size: max-content; align-self: center; min-block-size: 0; margin: .6875rem -.875rem .6875rem 0; border-radius: 3px 3px 9px 9px; background: var(--pp-1); box-shadow: 0 0 0 1px var(--pp-edge), 0 4px 6px -3px var(--pp-near), inset 0 6px 0 -4px var(--pp-line);
+      &[data-stage="backlog"] { background: var(--pp-0); } &[data-stage="todo"] { background: var(--pp-3); } &[data-stage="in_review"] { background: var(--pp-2); } &[data-stage="blocked"] { background: var(--pp-4); }
+      &:is(:hover, [data-drag-over="true"]) { box-shadow: 0 0 0 1.5px var(--lens-accent); }
+      & .board-stage-head { position: static; min-block-size: 0; margin: 0; & > .lens-picture { display: none; } }
+      /* All of them in one line, however many: the names give way, never the numbers. */
+      & .board-stage-name { flex-direction: row; align-items: center; inline-size: 100%; min-inline-size: 0; & > b, & > svg { flex: none; } block-size: 2.25rem; padding: 0 .9375rem; gap: .5rem; font-size: var(--lens-text-sm); & > b { font-size: inherit; font-weight: 540; letter-spacing: 0; } & > .board-stage-words { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lens-text-primary); font-weight: 400; writing-mode: horizontal-tb; } }
+      /* Folded for want of room, though something in it waits for the person. */
+      &[data-needs] .board-stage-name::after { content: ""; flex: none; inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--lens-warning-ink); }
+    }
+    & .board-stage-add { order: 4; align-self: center; padding: 0; }
+  }
+}
+@container (max-width: 40rem) {
+  .pp-board-head > h1 { display: none; }
+  .lens-board-scroll.lens-board-scroll[data-look="paper"] .board-flow {
+    &::after { display: none; }
+    & .board-stage:not([data-open]) { flex-basis: 2.375rem; & .board-stage-name { gap: .25rem; padding: 0 .4375rem; & > .board-stage-words { display: none; } } }
+  }
+}
+@media (max-height: 44rem) { .lens-board-scroll.lens-board-scroll[data-look="paper"] .board-flow .board-stage[data-open] > .board-stage-head { block-size: 7.5rem; } }
+@media (prefers-reduced-motion: reduce) { .lens-board-scroll[data-look="paper"] .board-flow :is(.board-card, .board-stage-head) { transition: none; } }

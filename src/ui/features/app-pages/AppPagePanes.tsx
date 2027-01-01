@@ -1,28 +1,29 @@
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 
+import { LibraryPage } from "./frame/LibraryPage";
 import { AgentsPage } from "./AgentsPage";
 import { ExtensionsPage } from "./ExtensionsPage";
 import { MarketplacePage } from "./MarketplacePage";
-import { SettingsContentPane, SettingsRailPane } from "./SettingsPage";
+import { SettingsPage, SettingsRailPane } from "./SettingsPage";
 
 export function ExtensionsPane(_props: PaneContributionRenderProps) {
   return <ExtensionsPage />;
 }
 
 export function AgentsPane(_props: PaneContributionRenderProps) {
-  return <AgentsPage />;
+  return <LibraryPage at="agents"><AgentsPage /></LibraryPage>;
 }
 
 export function ProfilesPane(_props: PaneContributionRenderProps) {
-  return <MarketplacePage initialTab="profiles" />;
+  return <LibraryPage at="profiles"><MarketplacePage initialTab="profiles" /></LibraryPage>;
 }
 
 export function ScaffoldsPane(_props: PaneContributionRenderProps) {
-  return <MarketplacePage initialTab="scaffolds" />;
+  return <LibraryPage at="scaffolds"><MarketplacePage initialTab="scaffolds" /></LibraryPage>;
 }
 
 export function SettingsPane(_props: PaneContributionRenderProps) {
-  return <SettingsContentPane />;
+  return <SettingsPage />;
 }
 
 export function SettingsNavPane(_props: PaneContributionRenderProps) {

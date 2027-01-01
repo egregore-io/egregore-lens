@@ -204,7 +204,7 @@ export function listItemRowProof(row: {
 
 /**
  * A row of an agent's own session lane: no byline and no bus metadata (a
- * session row carries neither), the lane's live projection, its exact
+ * session row carries neither), the lane's live projection or its recording, its exact
  * version affirmatively settled (its words no longer change), and its own
  * message id.
  */
@@ -213,7 +213,8 @@ function sessionRowProof(
   session: Record<string, unknown>,
 ): { messageId: string } | null {
   if ("author" in metadata || "nexus" in metadata) return null;
-  if (!text(metadata.laneOwner) || metadata.projection !== "live-aggregate" || metadata.markdownSettled !== true) {
+  const projected = metadata.projection === "live-aggregate" || (session.recorded === true && !("projection" in metadata));
+  if (!text(metadata.laneOwner) || !projected || metadata.markdownSettled !== true) {
     return null;
   }
   const messageId = text(session.messageId);

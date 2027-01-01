@@ -233,6 +233,7 @@ describe("unified PDF components", () => {
       <div ref={stageRef}>
         <div ref={scrollRef}><div data-pdf-page-number="1" /></div>
         <PdfMarkFloatingCard
+          picture={{ missing: false, with: async (files) => files }}
           path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}
@@ -445,6 +446,7 @@ describe("unified PDF components", () => {
           </div>
         </div>
         <PdfMarkFloatingCard
+          picture={{ missing: false, with: async (files) => files }}
           path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}
@@ -485,6 +487,7 @@ describe("unified PDF components", () => {
       <div ref={stageRef}>
         <div ref={scrollRef} />
         <PdfMarkFloatingCard
+          picture={{ missing: false, with: async (files) => files }}
           path="/tmp/doc.pdf"
           stageRef={stageRef}
           scrollRef={scrollRef}

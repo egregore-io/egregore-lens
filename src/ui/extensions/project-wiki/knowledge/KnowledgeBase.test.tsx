@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { GUIDES, guidesOf, isKnowledgePlace, knowledgePlace, knowledgeSection } from "./guides";
+import { GUIDES, guidesOf, hasDocumentation, isKnowledgePlace, knowledgePlace, knowledgeSection } from "./guides";
 import { setBridgeFeatureEnabled } from "../../../../../plugins/lens.nexus/ui/bridgeSwitches";
 import { KnowledgeBase } from "./KnowledgeBase";
 import { FIGURES } from "./figures";
@@ -65,7 +65,8 @@ describe("each project has its own guides", () => {
   const names = (project?: string) => guidesOf(project).map(guide => guide.name);
   it("tells them by the project's name", () => {
     expect(names("Lens")).toEqual(["Lens", "Inside Lens", "Video editor"]);
-    expect(names("Egregore Nexus")).toEqual(["Nexus", "Accounts", "Proxy"]);
+    expect(names("Egregore Nexus")).toEqual([]);
+    expect(["Egregore Nexus", "nexus", "Lens", "Harbour", undefined].filter(hasDocumentation)).toEqual(["Egregore Nexus", "nexus"]);
     expect(names("egregore-lens")).toEqual(names("Lens"));
     expect(names("Harbour")).toEqual([]);
     expect(names(undefined)).toEqual([]);
@@ -75,9 +76,9 @@ describe("each project has its own guides", () => {
     expect(knowledgePlace("knowledge-base/nexus/messages", LENS).guide).toBeNull();
   });
   it("shows the chapter when a saved address names a page of another guide, or none that exists", () => {
-    const { rerender } = render(<Opened key="nexus" at="knowledge-base/nexus/messages/create-a-theme" guides={guidesOf("Nexus")} />);
+    const { rerender } = render(<Opened key="pactree" at="knowledge-base/pactree/developers/create-a-theme" guides={guidesOf("Pactree")} />);
     expect(screen.queryByRole("heading", { name: "Create a theme" })).toBeNull();
-    expect(screen.getByRole("heading", { name: "Messages" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Developers" })).toBeTruthy();
     rerender(<Opened key="lens" at="knowledge-base/lens/themes/no-such-page" />);
     expect(screen.getByRole("button", { name: "Open Themes" })).toBeTruthy();
   });

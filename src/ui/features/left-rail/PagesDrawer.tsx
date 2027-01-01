@@ -144,7 +144,7 @@ export const PagesDrawer = memo(function PagesDrawer({ pages, folded, unfold, ag
 
   return (
     <section className="lens-lr-drawer" aria-label="Pages" data-up={view !== "shut" || undefined} ref={motion.drawer}>
-      <div className="lens-lr-lift" ref={motion.window} data-stands={motion.stands || undefined}>
+      <div className="lens-lr-lift" ref={motion.window} data-stands={motion.stands || undefined} data-drawn={motion.drawn || undefined}>
         <div ref={motion.panel} className="lens-lr-panel">
           {motion.drawn === "all" ? every() : motion.drawn === "names" ? names() : null}
         </div>

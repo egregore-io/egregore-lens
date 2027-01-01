@@ -19,7 +19,7 @@ const plugin: LensPlugin = {
 
     ctx.surfaces.bind(
       "video",
-      function ScopedEditor({ contextScopeBinding, params, surfaceInstanceId }) {
+      function ScopedEditor({ contextScopeBinding, params, surfaceInstanceId, handedFile }) {
         const ref = contextScopeBinding?.mode === "fixed" ? contextScopeBinding.target : contextScopeBinding?.scope;
         const paramProject = typeof params?.projectId === "string" ? params.projectId : "";
         const scope = ref?.kind === "lens.project" ? ref.id : paramProject;
@@ -34,6 +34,7 @@ const plugin: LensPlugin = {
           skills={curatedSkills()}
           paneId={surfaceInstanceId}
           projectScope={scope}
+          handedFile={handedFile}
         />;
       },
       {

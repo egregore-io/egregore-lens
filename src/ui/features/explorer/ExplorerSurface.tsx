@@ -1,5 +1,5 @@
 import { useOnScreen } from "@/ui/design/utils/useOnScreen";
-import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import { useWholeScreenActive, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 import {
   useWholeScreenLeftHosted,
   useWholeScreenRightControls,
@@ -17,9 +17,8 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Upload } from "lucide-react";
+import { FolderOpen, Upload } from "lucide-react";
 import {
-  requestExplorerFileOpen,
   useExplorerSurfaceState,
   useFileVersionRecovery,
 } from "@/stores/workbench/explorer";
@@ -31,8 +30,10 @@ import { ResizeHandle } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { usePhonePage } from "@/lib/phoneHistory";
+import { useSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
+import { PhoneFilesHead } from "./PhoneFilesHead";
 import { usePhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
-import { requestPaneActivation, setPanelDragActive } from "@/ui/workbench/routing";
+import { setPanelDragActive } from "@/ui/workbench/routing";
 import {
   useLensRuntime,
   type LensArtifactsRuntime,
@@ -59,13 +60,13 @@ import {
 import { contentTypeFor } from "./browserTabs";
 import {
   FILES_SCAFFOLD_KEY,
-  FILES_SURFACE_ID,
   FILES_SURFACE_TITLE,
   readWorkspaceFilesMode,
   workspaceFilesTitle,
   type WorkspaceFilesMode,
 } from "@/ui/features/files/filesSurface";
-import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { readFilesSurfaceState, sameSteps, visitedAs, visitedBeside } from "@/ui/features/files/filesSurfaceState";
+import type { PaneWalk } from "@/ui/workbench/listPane/PaneWalk";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -76,6 +77,9 @@ const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 272;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
 const COMMENTS_DEFAULT_WIDTH = "clamp(15rem, 40%, 24rem)";
+
+const FILES_TAB = { id: "files", label: "Files", Icon: FolderOpen, order: 0 };
+const PHONE_EDGE = { phoneEdge: true } as const;
 
 export function ExplorerSurface({
   contract,
@@ -233,6 +237,7 @@ export function ExplorerSurface({
   // With nothing open and little room, the list is the page itself.
   const listPane = useListPane({
     name: "files",
+    tab: FILES_TAB,
     root: bodyRef,
     list: listRef,
     enabled: desktop,
@@ -303,15 +308,6 @@ export function ExplorerSurface({
       });
     });
   };
-  const openInRightRail = (path: string) => {
-    const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, {
-      slot: "right",
-      reveal: true,
-      filesMode: "edit",
-    });
-    if (!targetSurfaceId) return;
-    requestExplorerFileOpen(path, { targetSurfaceId });
-  };
   const openDefaultPath = runtime.info.kind === "remote" ? undefined : (path: string) =>
     runtime.workspace.openDefaultApplication(path).then(() => undefined);
   const openPath = (path: string) => {
@@ -321,6 +317,40 @@ export function ExplorerSurface({
       projectRoot: projectRootForPath(path),
       registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
     });
+  };
+  const walkAsked = useRef(0);
+  const walkTo = async (side: "back" | "forward") => {
+    if (!contract) return;
+    const mine = ++walkAsked.current;
+    const { instanceState } = contract;
+    const from = readFilesSurfaceState(instanceState);
+    const gone = new Set<string>();
+    const stands = async (path: string) => openPaths.includes(path) ||
+      (!gone.has(path) && await runtime.workspace.readTree(path, { maxDepth: 0, maxItems: 1 }).then(({ root }) => Boolean(root), () => false));
+    let to: string | null = null;
+    for (const step of visitedBeside(from, side)) {
+      const path = from.visited[step]!;
+      if (await stands(path)) {
+        to = path;
+        break;
+      }
+      gone.add(path);
+    }
+    const now = readFilesSurfaceState(instanceState);
+    if (mine !== walkAsked.current || !sameSteps(now, from)) return;
+    if (gone.size) instanceState.patch(visitedAs(from, (path) => (gone.has(path) ? null : path)));
+    if (!to) return;
+    const path = to;
+    openFromBrowser(path, fileNameOf(path), () => {
+      const steps = readFilesSurfaceState(instanceState);
+      const at = visitedBeside(steps, side).find((step) => steps.visited[step] === path);
+      if (at !== undefined) instanceState.patch({ visitedAt: at });
+      openPath(path);
+    });
+  };
+  const walk: PaneWalk = {
+    back: filesSurfaceSnapshot && visitedBeside(filesSurfaceSnapshot, "back").length ? () => void walkTo("back") : null,
+    forward: filesSurfaceSnapshot && visitedBeside(filesSurfaceSnapshot, "forward").length ? () => void walkTo("forward") : null,
   };
   const routeTreeSelection = (path: string, open: () => boolean | void) => {
     listPane.leave();
@@ -587,7 +617,6 @@ export function ExplorerSurface({
       initialCollapsed={persistedCollapsedFolders}
       onCollapsedChange={handleCollapsedFoldersChange}
       onOpenFile={node => routeTreeSelection(node.path, () => openTreeFile(node))}
-      onOpenInRightRail={canChangeFace ? undefined : path => routeFileOpen(path, () => openInRightRail(path))}
       onOpenDefault={openDefaultPath}
       syncedPaths={syncedPaths}
       readingPaths={readingPaths}
@@ -613,9 +642,14 @@ export function ExplorerSurface({
   );
   const uploadButton = pickFilePath
     ? <UploadButton pending={upload.pending} failed={upload.failed} onUpload={() => void upload.start()} /> : null;
+  // On the phone the list of files is a page; in the drawer it stands below the head of that.
+  const phonePage = browsing && phone && drawer !== surfaceId;
   const allFilesPane = canChangeFace && !desktop && (browsing || browserVisited) ? (
-    <div className="explorer-browser-scroll">
-      {browsing && pickFilePath ? (
+    <div className="explorer-browser-scroll" data-phone-scroll={phonePage ? "" : undefined}>
+      {phonePage && <PhoneFilesHead openPaths={openPaths} goTo={submitFolderPath}
+        openFile={(path) => openFromBrowser(path, path, () => explorer.selectOpenFileTab(path))} upload={pickFilePath && (() => void upload.start())} />}
+      {phonePage && upload.failed ? <p role="alert" className="lens-phone-page lens-phone-none">Upload failed. Choose a file up to 20 MiB and try again.</p> : null}
+      {browsing && !phonePage && pickFilePath ? (
         <div className="files-upload">
           <Button type="button" variant="ghost" onClick={() => void upload.start()} disabled={upload.pending}>
             <Upload size={16} aria-hidden="true" />
@@ -682,19 +716,24 @@ export function ExplorerSurface({
         if (!listShown) showTree();
       } : undefined,
       onOpenPath: openProjectFile,
+      walk,
       upload: uploadButton,
     } : undefined,
   } : undefined;
 
+  const large = useWholeScreenActive();
+  useSurfaceHeader(phonePage ? PHONE_EDGE : null);
+
   return (
-    <section ref={seen} className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"}>
-      <CompanionContent kind="files">
+    <section ref={seen} className="explorer-surface" data-files-mode={browsing ? "browse" : "edit"} data-phone-page={phonePage || undefined}>
+      {/* While it is large the list of the pane itself is that tab. */}
+      {large ? null : <WindowList kind="files" label="Files">
         <div className="explorer-surface"><div className="explorer-browser-scroll">
           <ProjectFilesTree onOpenFile={openProjectFile} activePath={explorer.activePath}
             directOpenOnTap={phone} navigation={treeNavigation} />
           {explorer.tree ? workspaceTree : null}
         </div></div>
-      </CompanionContent>
+      </WindowList>}
       <div
         ref={bodyRef}
         className="explorer-body"
@@ -800,16 +839,18 @@ export function ExplorerSurface({
           }
           treePane={
             versions.panelPath ? (
-              <FileVersionRail
-                path={versions.panelPath}
-                catalog={versions.catalog}
-                selectedRecordId={versions.preview?.item.ref.record_id}
-                loading={versions.isLoadingPath(versions.panelPath)}
-                error={versions.error}
-                onClose={versions.closeVersions}
-                onSelect={(item) => void versions.selectVersion(item)}
-                onLoadOlder={() => void versions.loadOlder()}
-              />
+              <WindowSide id="versions" label="Versions">
+                <FileVersionRail
+                  path={versions.panelPath}
+                  catalog={versions.catalog}
+                  selectedRecordId={versions.preview?.item.ref.record_id}
+                  loading={versions.isLoadingPath(versions.panelPath)}
+                  error={versions.error}
+                  onClose={versions.closeVersions}
+                  onSelect={(item) => void versions.selectVersion(item)}
+                  onLoadOlder={() => void versions.loadOlder()}
+                />
+              </WindowSide>
             ) : legacyTreeOpen ? workspaceTree : null
           }
           commentsResizeHandle={

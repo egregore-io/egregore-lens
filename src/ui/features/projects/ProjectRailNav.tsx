@@ -8,6 +8,7 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { Button, IconButton } from "@/ui/design/primitives";
 import { buildRailNestingContract } from "@/ui/workbench/contracts";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
@@ -172,6 +173,7 @@ export function AgentsNavGroup({
   onOpenScaffolds: () => void;
   onToggle: () => void;
 }) {
+  if (!egregoreChatEnabled) return null;
   return (
     <div className="lens-rail-nav-group">
       <Button

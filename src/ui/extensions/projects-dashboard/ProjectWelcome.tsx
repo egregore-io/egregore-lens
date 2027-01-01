@@ -163,7 +163,7 @@ function SetupGuide({ projects, onOpenProject, suggestions, onExit }: Props & {
           ) : suggestions && <p>No supported tools found on this computer.</p>}
           {navigation && (harnesses
             ? <Button size="sm" variant="ghost" onClick={() => openTools()}>Manage agent tools</Button>
-            : <Button size="sm" variant="ghost" onClick={() => navigation.to({ kind: "takeover", viewDefId: "settings", params: {} })}>Open Lens settings</Button>)}
+            : <Button size="sm" variant="ghost" onClick={() => navigation.to({ kind: "settings" })}>Open Lens settings</Button>)}
         </section>
         <section>
           <h3>Explore your plugins</h3>

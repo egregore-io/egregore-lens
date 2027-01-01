@@ -1,3 +1,5 @@
+import { hasRecordedOperatorOrigin } from "./injectedSystemNotice";
+import { programWords } from "./programWords";
 // NexusUi — the plugin's shared runtime: store + navigation + identity +
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
@@ -31,10 +33,13 @@ import {
   bridgeRosterToFleet,
   canBridgeTakeOverLocalNode,
   isBridgeOnlyAuthority,
+  isLocalHttpGatewayUrl,
+  LOCAL_BRIDGE_AUTHORITY,
   parseBridgeAgentsRoster,
 } from "./bridgeAgents";
 import { registerLocalRuntimeWatchSource } from "./runtimeWatchHub";
 import { BridgeAccountsClient, registerBridgeAccountsForBackend } from "./bridgeAccounts";
+import { registerLocalSourceWaitForBackend } from "./nexusManagerApi";
 import {
   BridgeCommandsClient,
   type BridgeCommandOutcome,
@@ -65,6 +70,7 @@ import {
 } from "./bridgeAgentOps";
 import type { AgentActivityHistory } from "./components/AgentActivityBars";
 import type { RoleAgentAccessSummaryResult } from "@/stores/roles";
+import { humanErrorMessage } from "@/lib/humanErrors";
 import type {
   HarnessModels,
   LaunchableHarness,
@@ -129,6 +135,7 @@ import { phoneCacheActive, phoneRead, phoneWrite, subscribePhoneCacheReset } fro
 import {
   getMobileConnectionStatus,
   hasMobileBridge,
+  PHONE_GATEWAY_OFF,
   subscribeMobileConnection,
   type MobileConnectionStatus,
 } from "@/runtime/mobile";
@@ -141,7 +148,7 @@ import {
   type LocalChatCacheScope,
   type LocalChatCacheViewer,
 } from "./localChatCache";
-import { answersOnce } from "./answerOnce";
+import { answersOnce, inputsOnce } from "./answerOnce";
 import { oneRowPerItem } from "./oneRowPerItem";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { startRegistry } from "./modelRegistry";
@@ -149,6 +156,7 @@ import {
   NexusStore,
   isAgentAlreadyGoneError,
   isRosterCurrentForAuthority,
+  localAgentLink,
   isThreadsCurrentForAuthority,
   membershipThread,
   viewerAuthorityKey,
@@ -283,6 +291,7 @@ import {
   notifyPeerLinksChanged,
   peerLinksLookupScopeKey,
 } from "./linksApi";
+import type { PanePickerTarget } from "@lens/plugin";
 import { notifyDevicesChanged } from "./devicesStore";
 import {
   findExactRuntimeForMember,
@@ -354,6 +363,8 @@ function isLiveAnswer(row: NexusStreamRow | undefined): boolean {
 
 const CARRIED_QUEUE_STATES: ReadonlySet<string> = new Set(["saving", "queued", "claimed", "started"]);
 const CARRIED_QUEUE_TTL_MS = 30 * 60_000;
+
+export type LocalAgentSourceState = "pending" | "local" | "remote";
 
 export type NexusSessionLaneAuthority = Readonly<{
   agentId: string;
@@ -1413,6 +1424,7 @@ export class NexusUi {
   private peerQueuedDmListeners = new Set<() => void>();
   private peerQueuedDmVersion = 0;
   private static readonly PEER_QUEUED_DM_MAX = 256;
+  private readonly retryingQueueCommands = new Set<string>();
 
   subscribePeerQueuedDms = (listener: () => void): (() => void) => {
     this.peerQueuedDmListeners.add(listener);
@@ -1481,6 +1493,22 @@ export class NexusUi {
   private observedLanesListeners = new Set<() => void>();
   private observedLanesRev = 0;
   private observedBaselineActivityRevisions = new Map<string, number>();
+  // A subscription may be torn down and recreated while the same daemon
+  // replays its stream. Keep only positions here, never transcript content.
+  private providerCursors = new Map<string, { sid: string; bootId: string; liveSeq: number }>();
+
+  private advanceProviderCursor(lane: string, position: { sid: string; bootId: string; liveSeq: number }): boolean {
+    const prior = this.providerCursors.get(lane);
+    if (prior?.sid === position.sid && prior.bootId === position.bootId && prior.liveSeq >= position.liveSeq) return false;
+    this.providerCursors.delete(lane);
+    this.providerCursors.set(lane, position);
+    if (this.providerCursors.size > NexusUi.EVICTED_CLOSED_LANE_TRACK_MAX) {
+      const oldest = this.providerCursors.keys().next().value;
+      if (oldest !== undefined) this.providerCursors.delete(oldest);
+    }
+    return true;
+  }
+
   private sessionObserverRefs = new Map<
     string,
     {
@@ -1693,9 +1721,12 @@ export class NexusUi {
   }
 
   private async readLocalRoster() {
+    if (hasMobileBridge()) return window.lensElectron!.invoke("phoneChat.roster");
     if (!this.ctx.nexus) throw new Error("Local Nexus is unavailable.");
     const answer = await Agent.list(await this.ctx.nexus.connect());
-    if (answer.state !== "done") throw new Error("Could not read the agent list from Nexus.");
+    if (answer.state !== "done") {
+      throw Object.assign(new Error("Could not read the agent list from Nexus."), { state: answer.state });
+    }
     return answer.value;
   }
 
@@ -2102,20 +2133,150 @@ export class NexusUi {
       typeof gatewayUrl === "string" ? gatewayUrl.trim().replace(/\/+$/, "") : "";
     if (!normGw) return false;
     const normSelected = (status.gatewayUrl ?? "").trim().replace(/\/+$/, "");
-    if (!normSelected || normGw !== normSelected) return false;
-    if (isBridgeOnlyAuthority(normSelected)) {
-      return true;
+    if (!normSelected) return false;
+    const bridgeNode = this.bridgeAgents?.nodeId?.()?.trim() ?? "";
+    const statusNode = status.nodeId?.trim() ?? "";
+    const nodeMatches = Boolean(bridgeNode && statusNode && bridgeNode === statusNode);
+    const normLocalGw = (status.localGatewayUrl ?? "").trim().replace(/\/+$/, "");
+    if (normGw === normSelected) {
+      if (isBridgeOnlyAuthority(normSelected)) return true;
+      if (!nodeMatches) return false;
+      return (
+        status.recordingMode === "bridge" ||
+        (Boolean(normLocalGw) && normLocalGw === normSelected)
+      );
+    }
+    // A retained local address (the remembered HTTP address of this node) and
+    // the selected bridge authority name the same local source only when both
+    // are local/bridge addresses under the same proven node and the target is
+    // this node's remembered address. Never trust a loopback address alone: it
+    // can be a tunnel to another computer.
+    if (!isLocalOrBridgeGatewayUrl(normGw) || !isLocalOrBridgeGatewayUrl(normSelected)) {
+      return false;
+    }
+    if (!(isBridgeOnlyAuthority(normSelected) || isBridgeOnlyAuthority(normGw) ||
+      status.recordingMode === "bridge")) {
+      return false;
+    }
+    if (!nodeMatches) return false;
+    const known = this.store.knownLocalAddressForNode?.(statusNode) ?? normLocalGw;
+    const normKnown = known ? normalizeGatewayUrl(known).replace(/\/+$/, "") : "";
+    return Boolean(normKnown) && normGw === normKnown;
+  }
+
+  /** Whether it is already settled that `(gatewayUrl, agentId)` belongs to this
+   * computer: `pending` while startup status/roster or the local bridge is still
+   * being decided (never ask the Gateway then), else `local` (use the Agent SDK
+   * or local bridge) or `remote` (the Gateway path as today). */
+  localAgentSourceState(
+    gatewayUrl?: string | null,
+    agentId?: string | null,
+  ): LocalAgentSourceState {
+    if (
+      this.disposed ||
+      this.store.replacingPublishedAuthority ||
+      !isBridgeFeatureEnabled("agents")
+    ) {
+      return "remote";
+    }
+    const hasLocalPath = Boolean(
+      this.ctx?.nexus?.connect || this.bridgeAgents?.isActive() === true,
+    );
+    if (!hasLocalPath) return "remote";
+    const snap = this.store.getSnapshot();
+    const status = snap.status;
+    const selected = (status?.gatewayUrl ?? "").trim().replace(/\/+$/, "");
+    if (status?.connected === true && selected && !isLocalOrBridgeGatewayUrl(selected)) {
+      return "remote";
+    }
+    if (
+      !status ||
+      snap.statusRetryPending ||
+      snap.hydratedFromCache
+    ) {
+      return "pending";
+    }
+    if (status.connected !== true) {
+      const offline = ((status.offlineGatewayUrl ?? selected) || "").trim().replace(/\/+$/, "");
+      if (offline && !isLocalOrBridgeGatewayUrl(offline)) return "remote";
+      if (!offline && !status.gatewayUrl && !status.error && !status.configured) return "remote";
+      return "pending";
+    }
+    const cleanAgentId = typeof agentId === "string" ? agentId.trim() : "";
+    if (cleanAgentId) {
+      const member = snap.members.find((m) => m.agentId === cleanAgentId);
+      if (member && (member.remote || member.node?.trim())) return "remote";
+    }
+    // The local proof is the same one the local watch source uses to publish
+    // rows, so a retained address and the selected bridge authority cannot
+    // disagree about whether this target is local.
+    const normGw = typeof gatewayUrl === "string" ? gatewayUrl.trim().replace(/\/+$/, "") : "";
+    if (!normGw) {
+      return hasProvenLocalBridgeAuthority(
+        status,
+        this.bridgeAgents?.nodeId?.(),
+        undefined,
+      )
+        ? "local"
+        : "remote";
+    }
+    if (this.usesLocalAgentSdk(gatewayUrl, agentId)) return "local";
+    const bridgeStarted = Boolean(this.bridgeLive?.isStarted());
+    const bridgePending = bridgeStarted && !this.bridgeLive?.isAvailable();
+    if (normGw && normGw !== selected) {
+      if (!isLocalOrBridgeGatewayUrl(normGw) || !isLocalOrBridgeGatewayUrl(selected)) {
+        return "remote";
+      }
+      return bridgePending ? "pending" : "remote";
+    }
+    if (isBridgeOnlyAuthority(selected) || status.recordingMode === "bridge") {
+      return bridgePending ? "pending" : "remote";
     }
     const bridgeNode = this.bridgeAgents?.nodeId?.()?.trim() ?? "";
     const statusNode = status.nodeId?.trim() ?? "";
-    if (!bridgeNode || !statusNode || bridgeNode !== statusNode) {
-      return false;
-    }
+    if (bridgeNode && statusNode && bridgeNode !== statusNode) return "remote";
     const normLocalGw = (status.localGatewayUrl ?? "").trim().replace(/\/+$/, "");
-    return (
-      status.recordingMode === "bridge" ||
-      (Boolean(normLocalGw) && normLocalGw === normSelected)
-    );
+    if (normLocalGw && normLocalGw === selected) {
+      return bridgePending ? "pending" : "remote";
+    }
+    if (isLocalOrBridgeGatewayUrl(selected)) {
+      return bridgePending ? "pending" : "remote";
+    }
+    return "remote";
+  }
+
+  subscribeLocalAgentSource(listener: () => void): () => void {
+    const offStore = this.store.subscribe(listener);
+    const offBridge = this.bridgeLive?.onBridgeEvent(() => listener()) ?? (() => {});
+    return () => {
+      offStore();
+      offBridge();
+    };
+  }
+
+  /** Resolves once the local-source decision for this target is settled. */
+  waitForLocalAgentSource(
+    gatewayUrl?: string | null,
+    agentId?: string | null,
+  ): Promise<"local" | "remote"> {
+    const first = this.localAgentSourceState(gatewayUrl, agentId);
+    if (first !== "pending") return Promise.resolve(first);
+    return new Promise((resolve) => {
+      let done = false;
+      let off = () => {};
+      const finish = (value: "local" | "remote") => {
+        if (done) return;
+        done = true;
+        off();
+        resolve(value);
+      };
+      off = this.subscribeLocalAgentSource(() => {
+        const next = this.localAgentSourceState(gatewayUrl, agentId);
+        if (next !== "pending") finish(next);
+      });
+      const after = this.localAgentSourceState(gatewayUrl, agentId);
+      if (after !== "pending") finish(after);
+    });
   }
 
   async readAgentDoctor(input: {
@@ -2152,22 +2313,39 @@ export class NexusUi {
     includeStopped?: boolean;
     expectedGatewayUrl?: string | null;
   }): Promise<{ runtimes: NexusRuntime[] }> {
-    if (
-      this.isLocalBridgeAgentsReadReady() &&
-      this.hasProvenLocalBridgeAuthority(input.expectedGatewayUrl)
-    ) {
-      const raw = await this.bridgeCommands.readAgentRuntimes({
-        agentId: input.agentId,
-        name: input.name,
-        includeStopped: input.includeStopped,
-      });
-      const obj =
-        raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as { runtimes?: unknown })
-          : null;
-      return {
-        runtimes: Array.isArray(obj?.runtimes) ? (obj.runtimes as NexusRuntime[]) : [],
-      };
+    const targetGateway =
+      input.expectedGatewayUrl?.trim() ||
+      this.store.getSnapshot().status?.gatewayUrl?.trim() ||
+      null;
+    const agentId = input.agentId?.trim() || input.name?.trim() || "";
+    const location = await this.waitForLocalAgentSource(targetGateway, agentId);
+    if (location === "local") {
+      if (
+        this.isLocalBridgeAgentsReadReady() &&
+        this.hasProvenLocalBridgeAuthority(targetGateway)
+      ) {
+        const raw = await this.bridgeCommands.readAgentRuntimes({
+          agentId: input.agentId,
+          name: input.name,
+          includeStopped: input.includeStopped,
+        });
+        const obj =
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? (raw as { runtimes?: unknown })
+            : null;
+        return {
+          runtimes: Array.isArray(obj?.runtimes) ? (obj.runtimes as NexusRuntime[]) : [],
+        };
+      }
+      if (!input.includeStopped) {
+        const res = await this.ctx.backend.invoke<{ runtimes?: NexusRuntime[] }>(
+          "agent_runtimes",
+          { agentId, expectedGatewayUrl: LOCAL_BRIDGE_AUTHORITY },
+          { read: true },
+        );
+        return { runtimes: Array.isArray(res?.runtimes) ? res.runtimes : [] };
+      }
+      return { runtimes: [] };
     }
     if (input.includeStopped && input.agentId?.trim()) {
       const args: Record<string, unknown> = { endedForAgent: input.agentId.trim() };
@@ -2255,7 +2433,11 @@ export class NexusUi {
     if (this.store.replacingPublishedAuthority) {
       throw Object.assign(new Error("Nexus source is changing"), { kind: "not_sent" });
     }
-    if (this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
+    const location = await this.waitForLocalAgentSource(input.expectedGatewayUrl, null);
+    if (location === "local" && !(this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus)) {
+      return { times: {} };
+    }
+    if (location === "local" && this.isLocalBridgeMessagingReady(input.expectedGatewayUrl) && this.ctx.nexus) {
       const fence = this.captureLocalSourceFence(input.expectedGatewayUrl);
       if (!fence.valid) {
         throw Object.assign(new Error("Local Nexus source changed"), { kind: "not_sent" });
@@ -3433,6 +3615,10 @@ export class NexusUi {
       registerLocalRuntimeWatchSource(ctx, {
         isLocalTarget: (gatewayUrl, agentId) =>
           this.usesLocalAgentSdk(gatewayUrl, agentId),
+        localTargetState: (gatewayUrl, agentId) =>
+          this.localAgentSourceState(gatewayUrl, agentId),
+        subscribeLocalTargetState: (listener) =>
+          this.subscribeLocalAgentSource(listener),
         subscribe: (gatewayUrl, agentId, listener) => {
           let disposed = false;
           let wasDisconnected = false;
@@ -3615,7 +3801,7 @@ export class NexusUi {
           ...input,
         }),
     });
-    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () => this.captureAgentScope());
+    this.bridgeCommands = new BridgeCommandsClient(this.bridgeLive, ctx.nexus, () => this.captureAgentScope(), hasMobileBridge());
     this.bridgeCommands.gatewayNow = () => this.store.getSnapshot().status?.gatewayUrl ?? null;
     const localSdkOptions = {
       connectNexus:
@@ -3665,6 +3851,11 @@ export class NexusUi {
       localSdkOptions,
     );
     registerBridgeAccountsForBackend(this.ctx?.backend, this.bridgeAccounts);
+    this.eventUnsubscribers.push(
+      registerLocalSourceWaitForBackend(this.ctx?.backend, () =>
+        this.waitForLocalAgentSource(null, null),
+      ),
+    );
     this.store.attachBridgeAgents({
       isActive: () => this.bridgeAgents.isActive(),
       nodeId: () => this.bridgeAgents.nodeId(),
@@ -3717,6 +3908,14 @@ export class NexusUi {
                 : typeof inner.kind === "string"
                   ? inner.kind
                   : "";
+          const bootId = this.bridgeLive.daemonBootId();
+          const liveSeq = frame.liveSeq;
+          const position = bootId && bootId === frame.bootId &&
+            typeof liveSeq === "number" && Number.isSafeInteger(liveSeq) && liveSeq > 0
+            ? { sid, bootId, liveSeq } : undefined;
+          const backfill = frame.snapshotBackfill === true || inner.snapshotBackfill === true;
+          const answerText = !backfill && (pieceKind === "text" || pieceKind === "assistant_text") &&
+            [payload.text, payload.delta, payload.content].some(value => typeof value === "string" && value.trim());
           if (pieceKind === "delivery_status") {
             const delivery = {
               ...payload,
@@ -3727,11 +3926,17 @@ export class NexusUi {
               if (boundSid !== sid) continue;
               const member = this.memberForAgent(ref.target, ref.authority);
               const agentId = ref.authority?.agentId ?? member?.agentId;
+              if (agentId && frame.agentId && frame.agentId !== agentId) continue;
+              if (payload.kind === "proxy_error") {
+                if (backfill || (bootId && frame.bootId && bootId !== frame.bootId)) continue;
+                if (position && !this.advanceProviderCursor(laneKey, position)) continue;
+              }
               this.sessionStream.apply({
                 session: ref.target,
                 laneKey,
                 runtimeSessionId: sid,
                 ...(agentId ? { agentId } : {}),
+                bridgePosition: position,
                 op: "delivery_status",
                 delivery: delivery as never,
               });
@@ -3839,6 +4044,15 @@ export class NexusUi {
             const snap = this.sessionStream.getSnapshot(laneKey);
             const member = this.memberForAgent(ref.target, ref.authority);
             const agentId = ref.authority?.agentId ?? member?.agentId;
+            // Bridge text can arrive while already active, without an answered
+            // delivery. Keep a replay floor without publishing every token.
+            if (answerText && position && (!agentId || !frame.agentId || agentId === frame.agentId) &&
+                this.advanceProviderCursor(laneKey, position)) {
+              const failed = snap.providerTurnFailure?.bridgePosition;
+              if (failed?.bootId === position.bootId && position.liveSeq > failed.liveSeq) {
+                this.sessionStream.dismissProviderTurnFailure(laneKey);
+              }
+            }
             if (isTurnRecorded) {
               if (receiptComplete) {
                 const resolvedIds =
@@ -3943,11 +4157,18 @@ export class NexusUi {
       }),
     );
     this.hookRequests.setBridgeQuestionSource({
-      isActive: () => this.isLocalBridgeSendReady() && Boolean(this.ctx.nexus),
+      isActive: () => this.isLocalBridgeSendReady() && (Boolean(this.ctx.nexus) || hasMobileBridge()),
       readPending: async () => {
         const fence = this.captureLocalSourceFence();
         if (!fence.valid) {
           throw Object.assign(new Error("Local Nexus source is unavailable"), { kind: "not_sent" });
+        }
+        if (hasMobileBridge()) {
+          const items: unknown[] = await window.lensElectron!.invoke("phoneChat.questions");
+          if (!fence.isStillCurrent()) {
+            throw Object.assign(new Error("Local Nexus source changed during read"), { kind: "unknown" });
+          }
+          return items;
         }
         const binding = await this.connectLocalNexus();
         if (!fence.isStillCurrent()) {
@@ -3977,7 +4198,7 @@ export class NexusUi {
           gatewayUrl: row.gatewayUrl,
           ...(row.node ? { node: row.node } : {}),
         }) ||
-        !this.ctx.nexus
+        !(this.ctx.nexus || hasMobileBridge())
       ) {
         return null;
       }
@@ -4012,7 +4233,33 @@ export class NexusUi {
               candidate.streamIncarnation === row.streamIncarnation &&
               candidate.offerInstance === row.offerInstance,
           );
+      const settle = (answer: Awaited<ReturnType<Question["answer"]>>) => {
+        if (!fence.isStillCurrent()) {
+          throw Object.assign(new Error("Local Nexus source changed during question answer"), {
+            kind: "unknown",
+          });
+        }
+        if (answer.state === "done") {
+          return answer.value;
+        }
+        if (answer.state === "refused" && answer.reason === "already_settled") {
+          // Never invent resolvedBy/selectedOptionId/settledAtMs: refresh authoritative state.
+          void this.hookRequests.refreshPermissions();
+        }
+        const err = new Error(
+          (answer.state === "refused" && answer.reason) ||
+            `Question answer status: ${answer.state}`,
+        ) as Error & { kind?: string };
+        err.kind = answer.state === "not_reached" ? "not_sent" : answer.state;
+        throw err;
+      };
       return (async () => {
+        // The computer reads the open questions again itself before it passes the phone's answer on.
+        if (hasMobileBridge()) {
+          return settle(await window.lensElectron!.invoke("phoneChat.answer", {
+            callId, requestId: row.requestId, agentId: row.agentId, sessionId: row.sessionId, payload: wirePayload,
+          }));
+        }
         const binding = await this.connectLocalNexus();
         if (!fence.isStillCurrent() || !isCurrentOffer()) {
           throw Object.assign(new Error("Local Nexus source or request offer changed"), {
@@ -4052,25 +4299,7 @@ export class NexusUi {
           requestId: row.requestId,
           sessionId: row.sessionId,
         });
-        const answer = await question.answer(wirePayload, { callId });
-        if (!fence.isStillCurrent()) {
-          throw Object.assign(new Error("Local Nexus source changed during question answer"), {
-            kind: "unknown",
-          });
-        }
-        if (answer.state === "done") {
-          return answer.value;
-        }
-        if (answer.state === "refused" && answer.reason === "already_settled") {
-          // Never invent resolvedBy/selectedOptionId/settledAtMs: refresh authoritative state.
-          void this.hookRequests.refreshPermissions();
-        }
-        const err = new Error(
-          (answer.state === "refused" && answer.reason) ||
-            `Question answer status: ${answer.state}`,
-        ) as Error & { kind?: string };
-        err.kind = answer.state === "not_reached" ? "not_sent" : answer.state;
-        throw err;
+        return settle(await question.answer(wirePayload, { callId }));
       })();
     });
     if (typeof window !== "undefined" && ctx.nexus) {
@@ -4257,6 +4486,7 @@ export class NexusUi {
       }
     }
     this.sessionObserverRefs.clear();
+    this.providerCursors.clear();
     this.observedBaselineActivityRevisions.clear();
     if (hadObservedLanes) {
       this.notifyObservedLanes();
@@ -4788,6 +5018,14 @@ export class NexusUi {
     for (const listener of this.sessionHistoryListeners.get(laneKey) ?? []) {
       listener(error);
     }
+  }
+
+  sessionRecordingInterrupted(agentId: string | null, sessionId: string | null, gateway?: string | null): boolean {
+    if (!this.bridgeLive.recordingInterrupted(agentId, sessionId) || this.store.replacingPublishedAuthority) return false;
+    const status = this.store.getSnapshot().status;
+    const selected = status?.gatewayUrl || status?.offlineGatewayUrl;
+    return isLocalOrBridgeGatewayUrl(selected) && isLocalOrBridgeGatewayUrl(gateway) &&
+      (!gateway || gateway === "bridge://local" || gateway === selected || gateway === status?.localGatewayUrl);
   }
 
   sessionRecordingWarning(laneKey: string): string | null {
@@ -7966,6 +8204,8 @@ export class NexusUi {
               ...(exact ?? authority ? { authority: exact ?? authority } : {}),
               sourceEpoch: this.sessionSourceEpoch,
             });
+          } else {
+            this.logHistoryWait(key, "read_replaced", st?.status ?? null);
           }
         })
         .finally(() => {
@@ -8030,6 +8270,7 @@ export class NexusUi {
       (this.bridgeHistory.hasOpenSession(bridgeAgentId, bridgeSessionId) ||
         this.deferredBridgeHistoryLanes.has(key))
     ) {
+      this.logHistoryWait(key, "bridge_not_usable_yet", this.bridgeHistory.sessionState(bridgeAgentId, bridgeSessionId)?.status ?? null);
       return Promise.resolve();
     }
     if (exact && !this.laneSourceCurrent(exact)) {
@@ -8325,6 +8566,13 @@ export class NexusUi {
     this.warmModelCatalogFetches.clear();
     this.keptViewer = null;
     this.keptSessionLoads.clear();
+    if (this.pactAuthoritativeLanes.size > 0) {
+      emitChatStreamLog({
+        event: "chat.history.release_withdrawn", level: "info", outcome: "held",
+        summary: "The source of the open chats changed; each is released again by its next read",
+        data: { laneKeys: [...this.pactAuthoritativeLanes] },
+      });
+    }
     this.pactAuthoritativeLanes.clear();
     this.hydratedSessionLanes.clear();
     this.cachedOnlyLanes.clear();
@@ -11090,11 +11338,35 @@ export class NexusUi {
   }
 
   private publishBridgeHistoryReady(lane: string): void {
-    const hydrated = this.hydratedSessionLanes.has(lane);
+    const hydrated = this.hasSessionHydrated(lane, true) && this.hydratedSessionLanes.has(lane);
     this.hydratedSessionLanes.add(lane);
     this.pactAuthoritativeLanes.add(lane);
     if (!hydrated) this.notifySessionHydration(lane);
     this.publishSessionHistory(lane, null);
+  }
+
+  /** A first load that ends without a page says so: until something is read, the chat stands there held. */
+  private logHistoryWait(laneKey: string, reason: string, status: string | null): void {
+    emitChatStreamLog({
+      event: "chat.history.waiting", level: "info", outcome: "held",
+      summary: "The first load of a chat ended before its history was read", data: { laneKey, reason, status },
+    });
+  }
+
+  /** The history of an open chat can be read by another way than the bootstrap that waits for it: the bridge
+   * connects again in between, or the first read is replaced. What has been read then releases the chat. */
+  releaseReadBridgeHistory(lane: string, authority: NexusSessionLaneAuthority): void {
+    if (this.disposed || this.hasSessionHydrated(lane, true)) return;
+    const { agentId, sessionId } = authority;
+    const state = this.bridgeHistory.sessionState(agentId, sessionId);
+    if (state?.status !== "ready" || state.recordingSource !== "pact" || state.pactSourceUnavailable ||
+        !this.canUseBridgeHistory(agentId, sessionId, authority)) return;
+    const deferred = this.deferredBridgeHistoryLanes.delete(lane);
+    emitChatStreamLog({
+      event: "chat.history.released_after_read", level: "info", outcome: "ok",
+      summary: "A held chat was released by the history that had been read for it", data: { laneKey: lane, deferred },
+    });
+    this.publishBridgeHistoryReady(lane);
   }
 
   private hydrateOnHistoryRecovery(
@@ -11105,8 +11377,11 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): void {
     this.bridgeHistory.onReadRecovery(agentId, sessionId, lane, () => {
-      if (this.disposed || sourceEpoch !== this.sessionSourceEpoch ||
-          !this.canUseBridgeHistory(agentId, sessionId, authority)) return;
+      if (this.disposed) return;
+      if (sourceEpoch !== this.sessionSourceEpoch || !this.canUseBridgeHistory(agentId, sessionId, authority)) {
+        this.logHistoryWait(lane, "recovered_for_an_earlier_source", this.bridgeHistory.sessionState(agentId, sessionId)?.status ?? null);
+        return;
+      }
       this.deferredBridgeHistoryLanes.delete(lane);
       this.publishBridgeHistoryReady(lane);
     });
@@ -11306,11 +11581,14 @@ export class NexusUi {
     if (!isLocalOrBridgeGatewayUrl(authority?.gatewayUrl)) return false;
     if (!isBridgeFeatureEnabled("send") || !this.bridgeCommands.isAvailable()) return false;
     if (this.store.replacingPublishedAuthority) return false;
-    return hasProvenLocalBridgeAuthority(
-      this.store.getSnapshot().status,
-      this.bridgeAgents.nodeId(),
-      authority?.gatewayUrl,
-    );
+    const snapshot = this.store.getSnapshot();
+    const bridgeNode = this.bridgeAgents.nodeId()?.trim();
+    const expected = authority?.gatewayUrl;
+    if (hasProvenLocalBridgeAuthority(snapshot.status, bridgeNode, expected)) return true;
+    return !!expected && !!bridgeNode && bridgeNode === snapshot.status?.nodeId?.trim() &&
+      (!authority?.agentId || authority.agentId === agentId) &&
+      (!authority?.sessionId || authority.sessionId === sessionId) &&
+      localAgentLink(snapshot, expected, { agentId, sessionId });
   }
 
   bridgeCommandStatus(callId: string): Promise<BridgeCommandStatusResult> {
@@ -11325,11 +11603,18 @@ export class NexusUi {
     instructions?: string | null;
   }): Promise<
     | { ok: true; status: "done" }
+    | { ok: false; status: "pending"; clientCommandId: string }
     | { ok: false; status: "refused"; clientCommandId: string; error: string }
     | { ok: false; status: "uncertain"; clientCommandId: string; error: string }
   > {
     const outcome = await this.bridgeCommands.compactSession(input);
-    if (outcome.status === "done" || outcome.status === "checking") {
+    if (outcome.callId !== input.callId) {
+      return { ok: false, status: "uncertain", clientCommandId: input.callId, error: "Unexpected compaction receipt" };
+    }
+    if (outcome.status === "checking") {
+      return { ok: false, status: "pending", clientCommandId: input.callId };
+    }
+    if (outcome.status === "done") {
       return { ok: true, status: "done" };
     }
     if (outcome.status === "rejected" || outcome.status === "not_sent") {
@@ -11457,12 +11742,17 @@ export class NexusUi {
     clientMessageId: string,
   ): Record<string, unknown> {
     if (outcome.status === "done" || outcome.status === "checking") {
+      const receipt =
+        outcome.status === "done"
+          ? normalizeBridgeQueueReceipt(outcome.result, sessionId, clientMessageId)
+          : null;
       return {
         disposition: "accepted",
         accepted: true,
         sessionId,
         clientMessageId,
         status: outcome.status,
+        ...(receipt ? { receipt } : {}),
       };
     }
     if (outcome.status === "rejected" || outcome.status === "not_sent") {
@@ -11710,7 +12000,7 @@ export class NexusUi {
             me,
           }) as HistoryRow[])
         : null;
-    const result = answersOnce(
+    const result = inputsOnce(answersOnce(
       bridgeHistoryRows !== null
         ? (() => {
             const pendingLocal = legacyRows.filter(
@@ -11730,7 +12020,7 @@ export class NexusUi {
           : bridgeRows
             ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
             : legacyRows,
-    );
+    ));
     if (canMemoize) {
       this.activeLaneRowsMemo.set(key, {
         state,
@@ -12752,7 +13042,7 @@ export class NexusUi {
         if (!recorded && row.when <= 0) continue;
         const text = (row.tool
           ? commentStep(row.tool.name, { args: row.tool.args }, stepOutcome(row.tool))?.title ?? row.tool.name
-          : readableTurn(row.body)).trim().slice(0, 1200);
+          : !row.mine ? programWords(row.body, true) : hasRecordedOperatorOrigin(row) ? row.body : readableTurn(row.body)).trim().slice(0, 1200);
         if (!text) continue;
         const kind: RequestContextStep["kind"] = row.tool ? "tool" : row.mine ? "user" : "agent";
         const item = { step: { kind, text }, untimed: row.when <= 0 };
@@ -13254,7 +13544,9 @@ export class NexusUi {
         ...(command.sequence !== undefined
           ? { sequence: command.sequence }
           : {}),
-        ...(command.error ? { error: command.error } : {}),
+        ...(command.error
+          ? { error: humanErrorMessage(command.error, command.error) }
+          : {}),
         ...(queuedInHarness
           ? { deliveryEvidence: "native_queued" as const }
           : command.deliveryEvidence
@@ -13357,7 +13649,7 @@ export class NexusUi {
           ...(item.commandId ? { commandId: item.commandId } : {}),
           ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
           sessionId: nq.sessionId,
-          content: item.truncated && !item.preview.endsWith("…") && !item.preview.endsWith("...")
+          content: item.origin === "operator" ? item.preview : item.truncated && !item.preview.endsWith("…") && !item.preview.endsWith("...")
             ? `${readableTurn(item.preview)}…`
             : readableTurn(item.preview),
           timestamp: 0,
@@ -13399,7 +13691,7 @@ export class NexusUi {
           id: `native-overflow:${item.origin}:${item.id}`,
           ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
           sessionId: nq.sessionId,
-          content: item.preview,
+          content: item.origin === "operator" ? item.preview : readableTurn(item.preview),
           timestamp: item.createdAt,
           state: "queued",
           deliveryEvidence: "nexus_overflow",
@@ -13533,7 +13825,7 @@ export class NexusUi {
           id: `native-overflow:${item.origin}:${item.id}`,
           ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
           sessionId: sessionNativeQueue.sessionId,
-          content: item.preview,
+          content: item.origin === "operator" ? item.preview : readableTurn(item.preview),
           timestamp: item.createdAt,
           state: "queued",
           deliveryEvidence: "nexus_overflow",
@@ -13670,14 +13962,15 @@ export class NexusUi {
     };
     const activityState = (): "idle" | "busy" | "compacting" => {
       if (!isCurrent()) return "idle";
-      const presence = this.memberForAgent(target, authority)?.presence;
+      const member = this.memberForAgent(target, authority);
+      const presence = member?.presence;
       if (presence === "offline" || presence === "not_responding" || presence === "needs_setup") {
         return "idle";
       }
       const streamSnap = this.sessionStream.getSnapshot(lane);
       const compactReq = this.composerCompactRequest(lane);
       if (
-        streamSnap.compaction.active !== null ||
+        member?.compacting || streamSnap.compaction.active !== null ||
         (compactReq?.outcome.kind === "requested" && !compactReq.settled)
       ) {
         return "compacting";
@@ -14096,7 +14389,14 @@ export class NexusUi {
     const refused = this.refusedSteerOf(lane, row?.clientMessageId);
     if (refused) return this.sendRefusedAsPrompt(target, refused.text, refused.clientMessageId!, authority);
     if (row?.unrecorded && !row.restartedFromSessionId && !this.provedUnsent(lane, row.clientMessageId)) {
-      // It may have arrived. Under its own ID Nexus takes it once at most.
+      // It may have arrived. Under its own ID Nexus takes it once at most,
+      // but only while the agent is still in that same session.
+      const currentSession = this.sessionBackendArgs(target, authority)?.sessionId;
+      if (row.sessionId && currentSession && row.sessionId !== currentSession) {
+        throw new Error(
+          "We couldn't confirm whether this message arrived before the agent restarted. Send a new message if it still needs an answer.",
+        );
+      }
       const { text } = row;
       return this.sessionOutgoing.retry(lane, rowId, undefined, (id) =>
         this.send("session", target, text, { clientMessageId: id, sameAgain: true, sessionAuthority: authority }));
@@ -14270,17 +14570,18 @@ export class NexusUi {
     return "done";
   }
 
-  /** Retry a confirmed-failed durable prompt row using the exact same `clientMessageId`
-   * so daemon idempotency prevents duplicate deliveries. Uncertain (`-32011`) rows
-   * cannot be retried automatically. */
+  /** Retry a confirmed-failed durable prompt row. When the agent's session
+   * changed or local SDK `Agent.send` is used, mint a fresh `clientMessageId`
+   * so Nexus accepts the retry for the live session and replace the old failed
+   * row once submitted. Uncertain (`-32011` / unconfirmed) rows are never
+   * retried with a new idempotency key. */
   async retryQueuedMessage(
     target: string,
     commandId: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
-    const lane = this.captureQueueLane(target, authority);
-    const { key } = lane;
-    const snapshot = this.sessionStream.getSnapshot(key);
+    const lookupKey = this.sessionLaneKey(target, authority);
+    const snapshot = this.sessionStream.getSnapshot(lookupKey);
     const row =
       snapshot.queueCommands.get(commandId) ??
       [...snapshot.queueCommands.values()].find(
@@ -14290,173 +14591,293 @@ export class NexusUi {
       await this.retrySessionOutgoing(target, commandId, authority);
       return;
     }
-    if (this.sessionStream.isQueueCommandDismissed(key, row.commandId) ||
-        (!lane.args.node && this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority) &&
-          this.localDismissal(this.localDismissalScope(lane.args.agentId, lane.args.sessionId), row))) return;
     if (row.state !== "failed") {
       return;
     }
-    if (wasRefusedWithoutTurn(row) && row.clientMessageId && row.text) {
-      await this.sendRefusedAsPrompt(target, row.text, row.clientMessageId, authority);
+    const retryGuardKey = `${lookupKey}\0${row.commandId}`;
+    if (this.retryingQueueCommands.has(retryGuardKey)) {
       return;
     }
-    if (
-      this.deadLetterFor(row) &&
-      (await this.mutateDeadLetteredQueueRow(target, row.commandId, authority, "retry")) ===
-        "done"
-    ) {
-      return;
-    }
-    // No DLQ routes on this Gateway: the row is an ordinary failed prompt.
-    const uncertain =
-      row.errorCode === -32011 ||
-      row.deliveryEvidence === "ack_pending_uncertain" ||
-      row.deliveryEvidence === "terminal_uncertain" ||
-      row.deliveryEvidence === "reconciling";
-    if (uncertain) {
-      throw new Error(
-        "Delivery outcome for this message is unconfirmed; dismiss it rather than retrying to avoid duplicates.",
-      );
-    }
-    const clientMessageId = row.clientMessageId?.trim();
-    const text = row.text;
-    if (!clientMessageId || !text) {
-      throw new Error(
-        "Failed queue message is missing its clientMessageId or text and cannot be retried.",
-      );
-    }
-    const sourceEpoch = this.sessionSourceEpoch;
-    this.sessionStream.apply({
-      session: target,
-      laneKey: key,
-      runtimeSessionId: lane.args.sessionId,
-      op: "queue_transition",
-      command: {
-        ...row,
-        state: "saving",
-        error: undefined,
-        errorCode: undefined,
-        errorReason: undefined,
-        deliveryEvidence: undefined,
-      },
-      correlationCurrent: true,
-    });
-    let outcome: unknown;
+    this.retryingQueueCommands.add(retryGuardKey);
     try {
-      this.checkAgentSource();
-      if (this.localAgentTarget(authority?.gatewayUrl, authority?.node)) {
-        const bridgeOutcome = await this.bridgeCommands.promptChat({
-          clientMessageId,
-          text,
-          name: lane.args.name,
-          agentId: lane.args.agentId,
-          expectedSessionId: lane.args.sessionId,
-        });
-        outcome = this.mapBridgePromptOutcome(
-          bridgeOutcome,
-          lane.args.sessionId,
-          clientMessageId,
-        );
-      } else {
-        outcome = await this.ctx.backend.invoke<unknown>("prompt", {
-          ...lane.args,
-          message: text,
-          clientMessageId,
-          retry: true,
-        });
+      if (wasRefusedWithoutTurn(row) && row.clientMessageId && row.text) {
+        await this.sendRefusedAsPrompt(target, row.text, row.clientMessageId, authority);
+        return;
       }
-    } catch (error) {
-      outcome = {
-        disposition: "ack_pending_uncertain",
-        sessionId: lane.args.sessionId,
-        clientMessageId,
-        error:
-          error instanceof Error
-            ? error.message.slice(0, 1000)
-            : "Retry submission reply unavailable",
-      };
-    }
-    const wire =
-      outcome && typeof outcome === "object"
-        ? (outcome as Record<string, unknown>)
-        : {};
-    if (sourceEpoch !== this.sessionSourceEpoch) return;
-    if (
-      lane.isCurrent() &&
-      wire.disposition === "rejected_before_submission" &&
-      wire.clientMessageId === clientMessageId &&
-      wire.sessionId === lane.args.sessionId &&
-      typeof wire.error === "string"
-    ) {
-      const rejection = new Error(wire.error);
-      this.sessionStream.apply({
-        session: target,
-        laneKey: key,
-        runtimeSessionId: lane.args.sessionId,
-        op: "queue_transition",
-        command: {
-          ...row,
-          state: "failed",
-          error: rejection.message,
-        },
-        correlationCurrent: true,
-      });
-      throw rejection;
-    }
-    this.startSubmissionRecovery(target, authority, true);
-    const exact =
-      sourceEpoch === this.sessionSourceEpoch &&
-      lane.isCurrent() &&
-      (!this.sessionSourceGeneration ||
-        wire.sourceGeneration === this.sessionSourceGeneration) &&
-      wire.clientMessageId === clientMessageId &&
-      wire.sessionId === lane.args.sessionId;
-    const receipt =
-      exact &&
-      wire.disposition === "acknowledged" &&
-      isQueueReceipt(wire.receipt) &&
-      wire.receipt.clientMessageId === clientMessageId &&
-      wire.receipt.sessionId === lane.args.sessionId
-        ? wire.receipt
+      const uncertain =
+        row.errorCode === -32011 ||
+        row.deliveryEvidence === "ack_pending_uncertain" ||
+        row.deliveryEvidence === "terminal_uncertain" ||
+        row.deliveryEvidence === "reconciling";
+      if (uncertain) {
+        throw new Error(
+          "Delivery outcome for this message is unconfirmed; dismiss it rather than retrying to avoid duplicates.",
+        );
+      }
+      const lane = this.captureRetryQueueLane(target, authority, row.sessionId);
+      const { key } = lane;
+      if (this.sessionStream.isQueueCommandDismissed(key, row.commandId) ||
+          (!lane.args.node && this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority) &&
+            this.localDismissal(this.localDismissalScope(lane.args.agentId, lane.args.sessionId), row))) return;
+      const sessionChanged = Boolean(
+        !row.sessionId ||
+        (lane.args.sessionId && row.sessionId !== lane.args.sessionId),
+      );
+      this.checkAgentSource();
+      const useLocalAgentSdk = this.localAgentTarget(
+        lane.args.expectedGatewayUrl,
+        lane.args.node,
+      );
+      if (
+        !sessionChanged &&
+        !useLocalAgentSdk &&
+        this.deadLetterFor(row) &&
+        (await this.mutateDeadLetteredQueueRow(target, row.commandId, authority, "retry")) ===
+          "done"
+      ) {
+        return;
+      }
+      const oldClientMessageId = row.clientMessageId?.trim();
+      const text = row.text;
+      if (!oldClientMessageId || !text) {
+        throw new Error(
+          "Failed queue message is missing its clientMessageId or text and cannot be retried.",
+        );
+      }
+      const sendAsNew = sessionChanged || useLocalAgentSdk;
+      const clientMessageId = sendAsNew
+        ? this.createSessionMessageId(target)
+        : oldClientMessageId;
+      const sourceEpoch = this.sessionSourceEpoch;
+      const rowStreamSessionId =
+        row.sessionId ?? snapshot.runtimeSessionId ?? lane.args.sessionId;
+      // A replacement can rebind the lane. Keep the failed row's original viewer and session.
+      const replacedScope = useLocalAgentSdk
+        ? this.localDismissalScope(lane.args.agentId, rowStreamSessionId)
         : null;
-    if (receipt) {
+      this.sessionStream.setQueueActionError(key, row.commandId, undefined);
       this.sessionStream.apply({
         session: target,
         laneKey: key,
-        runtimeSessionId: receipt.sessionId ?? lane.args.sessionId,
-        op: "queue_transition",
-        command: {
-          commandId: receipt.commandId,
-          clientMessageId: receipt.clientMessageId ?? clientMessageId,
-          sessionId: receipt.sessionId ?? lane.args.sessionId,
-          text,
-          state: receipt.state,
-          ...(receipt.state === "failed" ? { error: row.error || NOT_SENT } : {}),
-          createdAt: Date.now(),
-          revision: receipt.revision,
-          sequence: receipt.seq,
-          correlationOwned: true,
-        },
-        queueRevision: receipt.revision,
-        queueSequence: receipt.seq,
-        correlationCurrent: true,
-      });
-      return;
-    }
-    if (lane.isCurrent()) {
-      this.sessionStream.apply({
-        session: target,
-        laneKey: key,
-        runtimeSessionId: lane.args.sessionId,
+        runtimeSessionId: rowStreamSessionId,
         op: "queue_transition",
         command: {
           ...row,
           state: "saving",
-          deliveryEvidence: "ack_pending_uncertain",
-          ...(typeof wire.error === "string" ? { error: wire.error } : {}),
+          error: undefined,
+          errorCode: undefined,
+          errorReason: undefined,
+          deliveryEvidence: undefined,
         },
         correlationCurrent: true,
       });
+      let outcome: unknown;
+      try {
+        if (useLocalAgentSdk) {
+          const bridgeOutcome = await this.bridgeCommands.promptChat({
+            clientMessageId,
+            text,
+            name: lane.args.name,
+            agentId: lane.args.agentId,
+            expectedSessionId: lane.args.sessionId,
+          });
+          outcome = this.mapBridgePromptOutcome(
+            bridgeOutcome,
+            lane.args.sessionId,
+            clientMessageId,
+          );
+        } else {
+          outcome = await this.ctx.backend.invoke<unknown>("prompt", {
+            ...lane.args,
+            message: text,
+            clientMessageId,
+            ...(sendAsNew ? {} : { retry: true }),
+          });
+        }
+      } catch (error) {
+        outcome = {
+          disposition: "ack_pending_uncertain",
+          sessionId: lane.args.sessionId,
+          clientMessageId,
+          error:
+            error instanceof Error
+              ? error.message.slice(0, 1000)
+              : "Retry submission reply unavailable",
+        };
+      }
+      const wire =
+        outcome && typeof outcome === "object"
+          ? (outcome as Record<string, unknown>)
+          : {};
+      if (sourceEpoch !== this.sessionSourceEpoch) return;
+      if (
+        wire.disposition === "rejected_before_submission" &&
+        wire.clientMessageId === clientMessageId &&
+        wire.sessionId === lane.args.sessionId &&
+        typeof wire.error === "string"
+      ) {
+        const plainMessage = humanErrorMessage(
+          wire.error,
+          "Could not resend this message.",
+        );
+        const rejection = new Error(plainMessage);
+        if (lane.isCurrent()) {
+          this.sessionStream.apply({
+            session: target,
+            laneKey: key,
+            runtimeSessionId: rowStreamSessionId,
+            op: "queue_transition",
+            command: {
+              ...row,
+              state: "failed",
+              error: plainMessage,
+            },
+            correlationCurrent: true,
+          });
+          this.sessionStream.setQueueActionError(key, row.commandId, plainMessage);
+        }
+        throw rejection;
+      }
+      const recoveryLane = {
+        key: lane.targetKey,
+        args: { ...lane.args },
+        isCurrent: () => lane.isCurrent(),
+      };
+      this.startSubmissionRecovery(
+        target,
+        lane.effectiveAuthority,
+        true,
+        recoveryLane,
+      );
+      const exact =
+        sourceEpoch === this.sessionSourceEpoch &&
+        lane.isCurrent() &&
+        (!this.sessionSourceGeneration ||
+          wire.sourceGeneration === undefined ||
+          wire.sourceGeneration === this.sessionSourceGeneration) &&
+        wire.clientMessageId === clientMessageId &&
+        wire.sessionId === lane.args.sessionId;
+      const receipt =
+        exact &&
+        (wire.disposition === "acknowledged" || wire.disposition === "accepted") &&
+        isQueueReceipt(wire.receipt) &&
+        wire.receipt.clientMessageId === clientMessageId &&
+        wire.receipt.sessionId === lane.args.sessionId
+          ? wire.receipt
+          : null;
+      const acceptedWithoutReceipt =
+        exact && !receipt && wire.disposition === "accepted";
+      const targetKey = lane.targetKey;
+      const bindTargetSessionForNewCommand = (targetSid: string) => {
+        if (targetKey !== key) {
+          this.sessionStream.dismissQueueCommand(key, row.commandId);
+          if (this.sessionStream.getSnapshot(targetKey).runtimeSessionId !== targetSid) {
+            this.sessionStream.bindRuntimeSession(targetKey, targetSid);
+          }
+          return;
+        }
+        const prevSid = this.sessionStream.getSnapshot(key).runtimeSessionId;
+        if (prevSid !== targetSid) {
+          if (prevSid) {
+            this.sessionOutgoing.markRuntimeRestarted(key, {
+              previousSessionId: prevSid,
+            });
+          }
+          this.sessionStream.bindRuntimeSession(key, targetSid);
+          if (authority === undefined) {
+            this.sessionBindings.set(target, targetSid);
+          }
+        } else {
+          this.sessionStream.dismissQueueCommand(key, row.commandId);
+        }
+      };
+      if (receipt || acceptedWithoutReceipt) {
+        const targetSid = receipt?.sessionId ?? lane.args.sessionId;
+        const applyKey = sendAsNew ? targetKey : key;
+        if (sendAsNew) {
+          bindTargetSessionForNewCommand(targetSid);
+        }
+        const nextCommandId =
+          receipt?.commandId ?? (sendAsNew ? clientMessageId : row.commandId);
+        const nextState =
+          receipt?.state ?? (wire.status === "checking" ? "saving" : "queued");
+        this.sessionStream.apply({
+          session: target,
+          laneKey: applyKey,
+          runtimeSessionId: targetSid,
+          op: "queue_transition",
+          command: {
+            commandId: nextCommandId,
+            clientMessageId: receipt?.clientMessageId ?? clientMessageId,
+            sessionId: targetSid,
+            text,
+            state: nextState,
+            ...(nextState === "failed"
+              ? { error: humanErrorMessage(row.error || NOT_SENT, NOT_SENT) }
+              : {}),
+            ...(!receipt && wire.status === "checking"
+              ? { deliveryEvidence: "reconciling" as const }
+              : {}),
+            createdAt: Date.now(),
+            ...(receipt ? { revision: receipt.revision, sequence: receipt.seq } : {}),
+            correlationOwned: true,
+          },
+          ...(receipt
+            ? { queueRevision: receipt.revision, queueSequence: receipt.seq }
+            : {}),
+          correlationCurrent: true,
+        });
+        if (replacedScope) {
+          const marker: NexusQueueDismissal = {
+            commandId: row.commandId, clientMessageId: oldClientMessageId, evidence: "other",
+          };
+          await this.ctx.storage.set(replacedScope + row.commandId, marker);
+        }
+        return;
+      }
+      if (lane.isCurrent()) {
+        const plainWireError =
+          typeof wire.error === "string"
+            ? humanErrorMessage(wire.error, wire.error)
+            : undefined;
+        if (sendAsNew) {
+          bindTargetSessionForNewCommand(lane.args.sessionId);
+          this.sessionStream.apply({
+            session: target,
+            laneKey: targetKey,
+            runtimeSessionId: lane.args.sessionId,
+            op: "queue_transition",
+            command: {
+              commandId: clientMessageId,
+              clientMessageId,
+              sessionId: lane.args.sessionId,
+              text,
+              state: "saving",
+              deliveryEvidence: "ack_pending_uncertain",
+              ...(plainWireError ? { error: plainWireError } : {}),
+              createdAt: Date.now(),
+              correlationOwned: true,
+            },
+            correlationCurrent: true,
+          });
+        } else {
+          this.sessionStream.apply({
+            session: target,
+            laneKey: key,
+            runtimeSessionId: rowStreamSessionId,
+            op: "queue_transition",
+            command: {
+              ...row,
+              state: "saving",
+              deliveryEvidence: "ack_pending_uncertain",
+              ...(plainWireError ? { error: plainWireError } : {}),
+            },
+            correlationCurrent: true,
+          });
+        }
+      }
+    } finally {
+      this.retryingQueueCommands.delete(retryGuardKey);
     }
   }
 
@@ -14487,6 +14908,210 @@ export class NexusUi {
         error: error instanceof Error ? error.message : String(error),
       },
     });
+  }
+
+  /** Resolve the exact live session for a retry, or the unique live successor of the
+   * same agent/node/Gateway when the captured session is stopped, offline, or gone. */
+  private resolveRetryQueueMember(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): { member: NexusMember; effectiveAuthority?: NexusSessionLaneAuthority } | null {
+    const snapshot = this.store.getSnapshot();
+    const runtimes = snapshot.runtimes;
+    if (authority === undefined) {
+      const member = this.memberForAgent(target);
+      if (
+        !member ||
+        (!isLivePresence(member.presence) && !isStartingPresence(member.presence)) ||
+        isExactMemberRuntimeStopped(member, runtimes)
+      ) {
+        return null;
+      }
+      return { member };
+    }
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (!exact) return null;
+    if (
+      exact.gatewayUrl &&
+      snapshot.status?.gatewayUrl &&
+      snapshot.status.gatewayUrl !== exact.gatewayUrl
+    ) {
+      return null;
+    }
+    const exactMember = this.memberForAgent(target, exact);
+    const exactLive = Boolean(
+      exactMember &&
+        (isLivePresence(exactMember.presence) || isStartingPresence(exactMember.presence)) &&
+        !isExactMemberRuntimeStopped(exactMember, runtimes),
+    );
+    const member = exactLive
+      ? exactMember
+      : this.liveSuccessorMemberForAgent(target, exact);
+    if (!member) return null;
+    const expectedNode = exact.node ?? null;
+    if (
+      member.agentId !== exact.agentId ||
+      (remoteNodeOf(member) ?? null) !== expectedNode ||
+      isRemoteMember(member) !== (expectedNode !== null)
+    ) {
+      return null;
+    }
+    if (
+      member.sessionId !== exact.sessionId &&
+      (!isLivePresence(member.presence) || isExactMemberRuntimeStopped(member, runtimes))
+    ) {
+      return null;
+    }
+    const node = remoteNodeOf(member);
+    return {
+      member,
+      effectiveAuthority: {
+        agentId: exact.agentId,
+        sessionId: member.sessionId,
+        ...(exact.gatewayUrl ? { gatewayUrl: exact.gatewayUrl } : {}),
+        ...(node ? { node } : {}),
+      },
+    };
+  }
+
+  /** Before a name-only retry crosses to another session, prove the failed row's old
+   * session belonged to the same agent/node/locality as the unique live member now
+   * carrying that name. A recycled display name alone is never enough. */
+  private nameOnlyRetryIdentityProven(
+    target: string,
+    previousSessionId: string,
+    current: NexusMember,
+  ): boolean {
+    const snapshot = this.store.getSnapshot();
+    const runtimes = snapshot.runtimes;
+    const currentNode = remoteNodeOf(current) ?? null;
+    const currentRemote = isRemoteMember(current);
+    const sameIdentity = (
+      agentId: string | null | undefined,
+      node: string | null,
+      remote: boolean,
+    ) => agentId === current.agentId && node === currentNode && remote === currentRemote;
+    const previousMembers = snapshot.members.filter(
+      (member) => member.sessionId === previousSessionId && member.name === target,
+    );
+    if (previousMembers.length === 1) {
+      const previous = previousMembers[0]!;
+      if (
+        (!isLivePresence(previous.presence) || isExactMemberRuntimeStopped(previous, runtimes)) &&
+        sameIdentity(previous.agentId, remoteNodeOf(previous) ?? null, isRemoteMember(previous))
+      ) {
+        return true;
+      }
+    }
+    const previousRuntimes = runtimes.filter(
+      (runtime) =>
+        runtime.runtimeId === previousSessionId &&
+        (!runtime.name || runtime.name === target),
+    );
+    if (previousRuntimes.length === 1) {
+      const runtime = previousRuntimes[0]!;
+      if (
+        (runtime.active !== true || runtime.stoppedAt != null) &&
+        sameIdentity(
+          runtime.agentId ?? null,
+          runtime.node?.trim().toLowerCase() || null,
+          Boolean(runtime.remote),
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Capture the same agent's current active session for retrying a confirmed-failed queue row,
+   * even after the agent restarted onto a new runtime session ID. Never crosses Gateways, nodes, or agents. */
+  private captureRetryQueueLane(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+    previousSessionId?: string | null,
+  ) {
+    this.assertGatewayOnline();
+    if (!this.laneSourceCurrent(authority)) {
+      throw new Error("This conversation is linked on another Gateway; reconnect to that Gateway to use it");
+    }
+    const resolved = this.resolveRetryQueueMember(target, authority);
+    if (!resolved) {
+      throw new Error(
+        authority === undefined
+          ? "The agent is offline or its session stopped; this message was not resent."
+          : "Session mutation requires a unique captured gateway, agent and runtime session binding",
+      );
+    }
+    const { member, effectiveAuthority } = resolved;
+    const previous = previousSessionId?.trim() || "";
+    if (authority === undefined) {
+      const unproven =
+        !previous ||
+        (previous !== member.sessionId &&
+          !this.nameOnlyRetryIdentityProven(target, previous, member));
+      if (unproven) {
+        throw new Error(
+          "The agent's session changed and this message can't be matched to the same agent; it was not resent.",
+        );
+      }
+    }
+    const gateway = this.laneGateway(authority);
+    const agentId = member.agentId;
+    const sessionId = member.sessionId;
+    if (!agentId?.trim() || !sessionId?.trim() || !gateway?.trim()) {
+      throw new Error(
+        "Session mutation requires a unique captured gateway, agent and runtime session binding",
+      );
+    }
+    const node = remoteNodeOf(member) ?? undefined;
+    const exactAuthority =
+      authority === undefined ? null : normalizeSessionLaneAuthority(authority);
+    const key = this.sessionLaneKey(target, authority);
+    const targetKey =
+      exactAuthority && exactAuthority.sessionId !== sessionId
+        ? this.sessionLaneKey(target, { ...exactAuthority, sessionId })
+        : key;
+    const epoch = this.store.getSnapshot().sourceEpoch;
+    const initialStreamSessionId =
+      this.sessionStream.getSnapshot(key).runtimeSessionId;
+    const selectedNode = remoteNodeOf(member) ?? null;
+    const selectedRemote = isRemoteMember(member);
+    return {
+      key,
+      targetKey,
+      args: {
+        name: target,
+        agentId,
+        sessionId,
+        expectedGatewayUrl: gateway,
+        ...(node ? { node } : {}),
+      },
+      effectiveAuthority,
+      isCurrent: () => {
+        const snap = this.store.getSnapshot();
+        const streamSid = this.sessionStream.getSnapshot(key).runtimeSessionId;
+        if (
+          snap.sourceEpoch !== epoch ||
+          snap.status?.gatewayUrl !== gateway ||
+          key !== this.sessionLaneKey(target, authority)
+        ) {
+          return false;
+        }
+        const current = this.resolveRetryQueueMember(target, authority);
+        if (!current) return false;
+        const now = current.member;
+        if (
+          now.agentId !== agentId ||
+          now.sessionId !== sessionId ||
+          (remoteNodeOf(now) ?? null) !== selectedNode ||
+          isRemoteMember(now) !== selectedRemote
+        ) {
+          return false;
+        }
+        return streamSid === initialStreamSessionId || streamSid === sessionId;
+      },
+    };
   }
 
   private captureQueueLane(
@@ -14845,9 +15470,14 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
     newSubmission = false,
+    watched?: {
+      key: string;
+      args: ReturnType<NexusUi["captureQueueLane"]>["args"];
+      isCurrent: () => boolean;
+    },
   ): void {
     if (this.disposed || this.isSessionUnretained(target, authority)) return;
-    const key = this.sessionLaneKey(target, authority);
+    const key = watched?.key ?? this.sessionLaneKey(target, authority);
     const existing = this.submissionRecoveryWatches.get(key);
     if (existing?.isCurrent()) {
       if (newSubmission) existing.submitted();
@@ -14855,10 +15485,14 @@ export class NexusUi {
     }
     this.submissionRecovery.stop(key);
     let lane: ReturnType<NexusUi["captureQueueLane"]>;
-    try {
-      lane = this.captureQueueLane(target, authority);
-    } catch {
-      return;
+    if (watched) {
+      lane = watched;
+    } else {
+      try {
+        lane = this.captureQueueLane(target, authority);
+      } catch {
+        return;
+      }
     }
     if (lane.args.node) return;
     if (this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, authority)) {
@@ -15075,7 +15709,7 @@ export class NexusUi {
     const followUnheard = () => { if (!this.disposed && lane.isCurrent() && unfinished().length) wake(); };
     this.submissionRecoveryWatches.set(key, {
       isCurrent: lane.isCurrent,
-      renew: () => this.startSubmissionRecovery(target, authority, false),
+      renew: () => this.startSubmissionRecovery(target, authority, false, watched),
       // Its row says only a moment later whether its arrival is known.
       submitted: wake,
       wake: () => { if (hasOpen()) wake(); },
@@ -15697,15 +16331,7 @@ export class NexusUi {
     options?: { asTab?: boolean },
   ): void {
     if (!target) return;
-    const { target: openTarget, exact, isRemote } =
-      resolveIntentionalAgentOpenTarget(this, target, authority);
-    const openNode =
-      exact?.node ?? remoteNodeOf(this.memberForAgent(openTarget, exact)) ?? null;
-    const openMode =
-      !isRemote || resolveUiOwnerRemoteNode(this, openNode) ? "session" : "dm";
-    if (openMode === "session" && exact) {
-      this.markDraftTransferForSession(exact);
-    }
+    const { openMode, openTarget, exact } = agentChatToOpen(this, target, authority);
     this.openConversation(openMode, openTarget, exact, {
       moveToRegion: true,
       ...(options?.asTab ? { asTab: true } : {}),
@@ -15724,20 +16350,61 @@ export class NexusUi {
       this.openAgentSession(target, authority);
       return;
     }
-    const { target: openTarget, exact, isRemote } =
-      resolveIntentionalAgentOpenTarget(this, target, authority);
-    const openNode =
-      exact?.node ?? remoteNodeOf(this.memberForAgent(openTarget, exact)) ?? null;
-    const openMode =
-      !isRemote || resolveUiOwnerRemoteNode(this, openNode) ? "session" : "dm";
-    if (openMode === "session" && exact) {
-      this.markDraftTransferForSession(exact);
-    }
+    const { openMode, openTarget, exact } = agentChatToOpen(this, target, authority);
     this.openSideChat(openMode, openTarget, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
       ...(placement === "float" ? { floating: true } : {}),
     });
+  }
+
+  /** Beside what is open: the chat with whoever wrote. `me`: as whom a DM is read.
+   * A name that is not on the list has no session here, only its DM. */
+  openSenderInRail(name: string | undefined, me?: string): void {
+    if (!name) return;
+    const member = this.memberForAgent(name);
+    if (!member || agentChatMode(this, member) === "dm") this.openSideChat("dm", name, me);
+    else this.openAgentSessionInRail(name);
+  }
+
+  /** The chat of an agent, for a pane that turns itself into it. */
+  chatOfAgent(target: string, authority?: NexusSessionLaneAuthority): PanePickerTarget {
+    const { openMode, openTarget, exact } = agentChatToOpen(this, target, authority);
+    return this.chatToTurnInto(openMode, openTarget, exact);
+  }
+
+  /** The chat of a channel, for a pane that turns itself into it. */
+  chatOfChannel(name: string): PanePickerTarget {
+    return this.chatToTurnInto("thread", name);
+  }
+
+  private chatToTurnInto(
+    mode: ConversationMode,
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): PanePickerTarget {
+    const { params, chatBinding } = this.buildConversationOpenSpec(mode, target.trim(), { authority });
+    if (mode === "dm") {
+      this.markDraftTransferForDm({
+        gatewayUrl: params.gatewayUrl,
+        target: params.target,
+        agentId: params.agentId,
+        node: params.node,
+        me: params.me,
+      });
+    } else if (mode === "thread") {
+      this.markDraftTransferForThread({
+        gatewayUrl: params.gatewayUrl,
+        threadId: params.threadId,
+        target: params.target,
+      });
+    }
+    return {
+      surfaceId: NEXUS_CONVERSATION_SURFACE_ID,
+      title: conversationTitle(mode, target.trim()),
+      params,
+      chatBinding,
+    };
   }
 
   private readonly pendingDraftTransfers = new Map<
@@ -17382,6 +18049,7 @@ export class NexusUi {
     { owner: CommandCatalogOwner; catalog: NexusCommandCatalog | null }
   >();
   private commandCatalogFetches = new Map<string, CommandCatalogOwner>();
+  private commandCatalogWaiting = new Set<string>();
   private commandCatalogListeners = new Set<() => void>();
   private sessionSkills = new Map<
     string,
@@ -17626,6 +18294,21 @@ export class NexusUi {
     const request = this.commandCatalogRequest(target, authority);
     if (!request) return;
     const { key, args } = request;
+    const targetGateway =
+      args.expectedGatewayUrl?.trim() ||
+      this.laneGateway(authority) ||
+      this.store.getSnapshot().status?.gatewayUrl?.trim() ||
+      null;
+    const location = this.localAgentSourceState(targetGateway, request.agentId);
+    if (location === "pending") {
+      if (this.commandCatalogWaiting.has(key)) return;
+      this.commandCatalogWaiting.add(key);
+      void this.waitForLocalAgentSource(targetGateway, request.agentId).then(() => {
+        this.commandCatalogWaiting.delete(key);
+        if (!this.disposed) this.ensureCommandCatalog(target, authority);
+      });
+      return;
+    }
     const cached = this.commandCatalogs.get(key);
     if (cached && this.commandCatalogLive(cached.owner)) return;
     const pending = this.commandCatalogFetches.get(key);
@@ -17651,24 +18334,21 @@ export class NexusUi {
       this.commandCatalogs.set(key, { owner, catalog });
       for (const listener of this.commandCatalogListeners) listener();
     };
-    if (!args.node && this.isLocalBridgeAgentOpsReadReady()) {
-      void readCommandCatalogOverBridge(this.bridgeCommands, {
-        agentId: request.agentId,
-        sessionId: request.sessionId,
-        name: args.name,
-      })
-        .then(accept, () => accept(null))
-        .finally(() => {
-          if (this.commandCatalogFetches.get(key) === owner) {
-            this.commandCatalogFetches.delete(key);
-          }
-        });
-      return;
-    }
-    if (
-      this.canUseBridgeSend(request.agentId, request.sessionId, authority) &&
-      this.store.getSnapshot().status?.recordingMode === "bridge"
-    ) {
+    if (location === "local") {
+      if (!args.node && this.isLocalBridgeAgentOpsReadReady()) {
+        void readCommandCatalogOverBridge(this.bridgeCommands, {
+          agentId: request.agentId,
+          sessionId: request.sessionId,
+          name: args.name,
+        })
+          .then(accept, () => accept(null))
+          .finally(() => {
+            if (this.commandCatalogFetches.get(key) === owner) {
+              this.commandCatalogFetches.delete(key);
+            }
+          });
+        return;
+      }
       accept(null);
       if (this.commandCatalogFetches.get(key) === owner) {
         this.commandCatalogFetches.delete(key);
@@ -18410,6 +19090,7 @@ export class NexusUi {
     const initial = this.sessionStream.getSnapshot(key);
     const request = this.composerCompactRequest(key);
     if (
+      this.memberForAgent(target, bound)?.compacting ||
       this.unresolvedCompactReservations.has(key) ||
       (request?.outcome.kind === "requested" && !request.settled) ||
       request?.outcome.kind === "uncertain"
@@ -18514,6 +19195,11 @@ export class NexusUi {
           compactLane(this, target, bound, bound.gatewayUrl, dispatched, {
             signal: abortController.signal,
             isActive: () => !this.disposed && this.composerCompactRequests.get(key) === entry,
+            onBridgeRunning: since => {
+              if (this.composerCompactRequests.get(key) !== entry || entry.request.bridgeStartedAt) return;
+              entry.request = { ...entry.request, bridgeStartedAt: since };
+              this.notifyComposerCompact();
+            },
             replacePreDispatchId: id,
             reservationMeta: {
               text: entry.request.text,
@@ -18583,7 +19269,10 @@ export class NexusUi {
           entry.request = {
             ...entry.request,
             episode,
-            settled: terminal !== undefined || (support === "no-note" && !episode),
+            // The local dispatch is settled. Native progress is owned by the
+            // session status and its recorded episode, never by this receipt.
+            settled: terminal !== undefined || (!episode && (support === "no-note" ||
+              (canBridgeCompactPre && normalizeHarnessName(this.memberForAgent(target, bound)?.agent) === "agy"))),
             outcome: terminal ?? outcome,
           };
         }
@@ -18630,6 +19319,16 @@ export class NexusUi {
     return binding
       ? this.sessionModels.getSnapshot(binding)
       : EMPTY_SESSION_MODEL_SNAPSHOT;
+  }
+
+  replaceHeldSessionChoice(
+    target: string,
+    authority: NexusSessionLaneAuthority | undefined,
+    expected: SessionModelSnapshot,
+    choice?: SessionModelSnapshot["heldChoice"],
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(target, undefined, authority);
+    return !!binding && this.sessionModels.replaceHeldChoice(binding, expected, choice);
   }
 
   dismissSelectionError(target: string, id: number, authority?: NexusSessionLaneAuthority): void {
@@ -18807,7 +19506,8 @@ export class NexusUi {
           ? "session/set_config_option"
           : "_nexus/session/queue_model_switch";
         const bridgeOutcome = await this.bridgeCommands.setAgentModel({
-          callId: String(request.id),
+          // Nexus retains command receipts across window reloads. The picker counter restarts.
+          callId: makeClientCommandId("model"),
           name: target,
           agentId: binding.agentId,
           expectedSessionId: binding.sessionId,
@@ -18864,12 +19564,13 @@ export class NexusUi {
           modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
         });
       }
-    } catch {
+    } catch (error) {
       if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
-      this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
+      const gatewayOff = error instanceof Error && error.message === PHONE_GATEWAY_OFF;
+      this.sessionModels.settleNativeSwitch(binding, request.id, "unknown", gatewayOff ? "gateway_off" : undefined);
       throw new NativeModelSwitchOutcomeError(this.sessionModels.getSnapshot(binding).nativeSwitch?.status);
     }
     if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
@@ -19132,17 +19833,32 @@ export class NexusUi {
     idempotencyKey: string;
     gatewayUrl: string;
   }): Promise<unknown> {
-    this.assertGatewayOnline();
+    try { this.assertGatewayOnline(); }
+    catch { return { status: "refused", reason: "Nexus is offline or reconnecting." }; }
     // an Action Board comment goes as the operator's DM, marked in
     // metadata as the board relaying it; the body agents act on is unchanged.
     const relay = actionBoardRelayMetadata(input.message, () => this.identityName());
     const voice = input.voiceContext ? { origin: "voice" as const, voiceContext: input.voiceContext } : null;
     const metadata = voice || relay ? { ...voice, ...relay } : null;
-    if (
-      !input.node &&
-      this.isLocalBridgeSendReady() &&
-      this.hasProvenLocalBridgeAuthority(input.gatewayUrl)
-    ) {
+    // A reload can retain this node's selected address after discovery stops.
+    // Only the current local roster can authorize that exact recipient.
+    const { status } = this.store.getSnapshot();
+    const retained = !input.node && status?.recordingMode === "bridge" &&
+      !status.localGatewayUrl && status.gatewayUrl === input.gatewayUrl &&
+      isLocalHttpGatewayUrl(input.gatewayUrl);
+    const node = status?.nodeId?.trim();
+    const currentRecipient = () => {
+      const snapshot = this.store.getSnapshot();
+      return !!node && this.bridgeAgents.isActive() && this.bridgeAgents.nodeId()?.trim() === node &&
+        snapshot.status?.nodeId?.trim() === node && snapshot.status?.gatewayUrl === input.gatewayUrl &&
+        localAgentLink(snapshot, input.gatewayUrl, input);
+    };
+    const ready = !input.node && this.isLocalBridgeSendReady();
+    if (retained && (!ready || !currentRecipient())) {
+      return { status: "refused", reason: "The local agent is not available. Check the agent list and try again." };
+    }
+    if (ready && (retained || this.hasProvenLocalBridgeAuthority(input.gatewayUrl))) {
+      const fence = this.captureLocalSourceFence(retained ? undefined : input.gatewayUrl);
       const outcome = await this.bridgeCommands.sendChat({
         clientMessageId: input.idempotencyKey,
         agentId: input.agentId,
@@ -19150,7 +19866,7 @@ export class NexusUi {
         text: input.message,
         fromChat: false,
         ...(metadata ? { metadata } : {}),
-      });
+      }, () => fence.isStillCurrent() && (!retained || currentRecipient()));
       if (outcome.status === "done") {
         const res =
           outcome.result && typeof outcome.result === "object"
@@ -19164,13 +19880,10 @@ export class NexusUi {
               : input.idempotencyKey,
         };
       }
-      const message =
-        "message" in outcome && outcome.message
-          ? outcome.message
-          : `DM send did not complete (${outcome.status})`;
-      const error = new Error(message) as Error & { kind?: string };
-      error.kind = outcome.status;
-      throw error;
+      if (outcome.status === "not_sent" || outcome.status === "rejected") {
+        return { status: "refused", reason: outcome.message };
+      }
+      return { status: "unknown", reason: "Nexus has not confirmed delivery." };
     }
     return this.ctx.backend.invoke("dm_agent", {
       agentId: input.agentId,
@@ -19781,7 +20494,9 @@ export class NexusUi {
       try {
         options.onCompactDispatch?.();
         this.checkAgentSource();
-        if (this.localAgentTarget(options.sessionAuthority?.gatewayUrl, options.sessionAuthority?.node)) {
+        if (hasMobileBridge()
+          ? this.canUseBridgeSend(lane.args.agentId, lane.args.sessionId, options.sessionAuthority)
+          : this.localAgentTarget(options.sessionAuthority?.gatewayUrl, options.sessionAuthority?.node)) {
           const bridgeOutcome = await this.bridgeCommands.promptChat({
             clientMessageId,
             text: body,
@@ -20935,6 +21650,29 @@ function resolveIntentionalAgentOpenTarget(
   };
 }
 
+/** People, and agents on somebody else's computer, are written to by DM. Every other agent has its one session. */
+export function agentChatMode(
+  ui: Partial<NexusUi>,
+  member: NexusMember | null,
+  node: string | null = remoteNodeOf(member),
+): "session" | "dm" {
+  if (isHumanMember(member)) return "dm";
+  const remote = Boolean(node) || isRemoteMember(member);
+  return !remote || resolveUiOwnerRemoteNode(ui, node) ? "session" : "dm";
+}
+
+/** Which chat an agent opens now. A draft for it comes along from where it is open. */
+function agentChatToOpen(ui: NexusUi, target: string, authority?: NexusSessionLaneAuthority) {
+  const { target: openTarget, exact } =
+    resolveIntentionalAgentOpenTarget(ui, target, authority);
+  const member = ui.memberForAgent(openTarget, exact);
+  const openMode = agentChatMode(ui, member, exact?.node ?? remoteNodeOf(member));
+  if (openMode === "session" && exact) {
+    ui.markDraftTransferForSession(exact);
+  }
+  return { openMode, openTarget, exact };
+}
+
 function resolveAgentOpenSpec(
   member: NexusMember | null,
   authority?: NexusSessionLaneAuthority,
@@ -21732,6 +22470,61 @@ function isQueueState(value: unknown): value is NexusQueueState {
     value === "failed" ||
     value === "cancelled"
   );
+}
+
+function normalizeBridgeQueueReceipt(
+  value: unknown,
+  fallbackSessionId: string,
+  fallbackClientMessageId: string,
+): NexusQueueReceipt | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const commandId =
+    typeof raw.commandId === "string" && raw.commandId.trim()
+      ? raw.commandId.trim()
+      : null;
+  if (!commandId) return null;
+  const rawState =
+    typeof raw.state === "string"
+      ? raw.state
+      : typeof raw.status === "string"
+        ? raw.status
+        : "";
+  const stateMap: Record<string, NexusQueueReceipt["state"]> = {
+    pending: "queued",
+    queued: "queued",
+    claimed: "claimed",
+    running: "started",
+    started: "started",
+    done: "completed",
+    completed: "completed",
+    error: "failed",
+    failed: "failed",
+    cancelled: "cancelled",
+  };
+  const state = stateMap[rawState];
+  if (!state) return null;
+  const revision =
+    typeof raw.revision === "number" &&
+    Number.isSafeInteger(raw.revision) &&
+    raw.revision >= 0
+      ? raw.revision
+      : 0;
+  const seq =
+    typeof raw.seq === "number" &&
+    Number.isSafeInteger(raw.seq) &&
+    raw.seq >= 0
+      ? raw.seq
+      : 0;
+  const sessionId =
+    typeof raw.sessionId === "string" && raw.sessionId.trim()
+      ? raw.sessionId.trim()
+      : fallbackSessionId;
+  const clientMessageId =
+    typeof raw.clientMessageId === "string" && raw.clientMessageId.trim()
+      ? raw.clientMessageId.trim()
+      : fallbackClientMessageId;
+  return { commandId, clientMessageId, sessionId, state, revision, seq };
 }
 
 function isQueueReceipt(value: unknown): value is NexusQueueReceipt {

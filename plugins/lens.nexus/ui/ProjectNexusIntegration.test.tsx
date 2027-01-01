@@ -147,7 +147,7 @@ describe("Fleet row hover", () => {
     const card = await screen.findByRole("region", { name: "Sender details" }, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
     // preview: name, status pill, current work, harness.
-    expect(card.textContent).toMatch(/Sender.*Idle.*Codex/);
+    expect(card.textContent).toMatch(/Sender.*Quiet.*Codex/);
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith(link.id);
   });
@@ -1149,7 +1149,7 @@ describe("Nexus project integration: compact rows", () => {
     fireEvent.pointerMove(projectAgentButton, { pointerType: "mouse" });
     const card = await screen.findByRole("region", { name: "inspector details" }, { timeout: 2000 });
     expect(card.querySelector(".nx-adp-state")?.getAttribute("data-state")).toBe("online");
-    expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Idle");
+    expect(card.querySelector(".nx-adp-state")?.textContent).toBe("Quiet");
     const relayer = screen.getByRole("button", { name: "relayer, offline" });
     expect(relayer.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
     expect(visibleText(relayer)).toBe("relayer");
@@ -1207,7 +1207,7 @@ describe("project agent launch", () => {
     const invoke = vi.fn().mockResolvedValue({ name: "Sender", sessionId: "s_sender" });
     const addThreadMember = vi.fn().mockResolvedValue(undefined);
     const actions = fakeActions();
-    const ui = { ...store.ui, ctx: { backend: { invoke } }, addThreadMember };
+    const ui = { ...store.ui, readHarnessAvailability: async () => null, ctx: { backend: { invoke } }, addThreadMember };
     const props = { mode: "expanded" as const, ui, agentLaunch: fromThread, runtimeLinkActions: actions };
     const host = render(view(props));
     return { store, invoke, addThreadMember, actions, props, host };
@@ -1219,7 +1219,7 @@ describe("project agent launch", () => {
     const store = mutableUi({ members: [member({ name: "Implementer", agentId: "a_implementer", sessionId: "s_implementer" })] });
     const onConsumed = vi.fn();
     const invoke = vi.fn();
-    const ui = { ...store.ui, ctx: { backend: { invoke } } };
+    const ui = { ...store.ui, readHarnessAvailability: async () => null, ctx: { backend: { invoke } } };
     const props = { mode: "expanded" as const, ui, runtimeLinkActions: fakeActions() };
     const host = render(view({ ...props, agentLaunch: { ...fromThread, dialogOnly: true, onConsumed } }));
     const dialog = await screen.findByRole("dialog");

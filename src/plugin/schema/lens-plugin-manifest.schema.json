@@ -519,7 +519,8 @@
     "fileEditor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "title", "extensions", "binaryCapable", "maxEditBytes"],
+      "required": ["id", "title", "extensions", "binaryCapable"],
+      "anyOf": [{ "required": ["maxEditBytes"] }, { "required": ["surface"] }],
       "description": "A file editor / viewer contributed by this plugin for the Files fileEditors seat.",
       "properties": {
         "id": { "type": "string", "minLength": 1 },
@@ -531,7 +532,17 @@
           "items": { "type": "string", "pattern": "^\\.[a-z0-9][a-z0-9._-]{0,31}$" }
         },
         "binaryCapable": { "type": "boolean" },
-        "maxEditBytes": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+        "maxEditBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1073741824,
+          "description": "The largest file it takes. An editor with a surface of its own may leave it out and say itself what it cannot take."
+        },
+        "surface": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The file is only shown when it is opened. A button beside it opens this surface of the plugin, which is handed the file. Without it the editor takes the place of the viewer."
+        },
         "wholeScreen": { "$ref": "#/$defs/fileEditorWholeScreen" }
       }
     },
@@ -550,6 +561,11 @@
     },
     "panePickerRegion": { "type": "string", "enum": ["main", "right", "floating"] },
     "panePickerPlacement": { "type": "string", "enum": ["tab", "split"] },
+    "panePickerHue": { "type": "string", "enum": ["blue", "violet", "amber", "indigo", "green", "orange", "rose"] },
+    "panePickerDrawing": {
+      "type": "string",
+      "enum": ["waves", "hexagons", "sheets", "globe", "steps", "ribbons", "layers", "rings", "rays", "dial", "strands", "frames"]
+    },
     "panePicker": {
       "type": "object",
       "additionalProperties": false,
@@ -560,6 +576,11 @@
         "description": { "type": "string" },
         "icon": { "type": "string" },
         "category": { "type": "string" },
+        "order": { "type": "integer", "description": "Place among the entries before the person chose an order. Lower comes first." },
+        "atFirst": { "type": "boolean", "default": true, "description": "False: the entry waits under \"Not on this page\" until the person adds it." },
+        "hue": { "$ref": "#/$defs/panePickerHue" },
+        "drawing": { "$ref": "#/$defs/panePickerDrawing" },
+        "live": { "type": "boolean", "default": false, "description": "The plugin binds a source of rows with ctx.panePicker.bind." },
         "capabilities": {
           "type": "array",
           "items": { "type": "string" },

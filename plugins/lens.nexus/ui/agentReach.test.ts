@@ -268,3 +268,21 @@ it("notifies right when a message sent behind a running turn is answered, dismis
   expect(reach.notices.getSnapshot()).toMatchObject([{ kind: "answer", name: "mason", text: "answered you" }]);
   reach.dispose();
 });
+
+it("opens the chat from an entry that names this computer by another address, and nothing for another Gateway", () => {
+  const member = { name: "mason", agentId: "a_mason", sessionId: "s_mason", presence: "online", agent: "claude", kind: "agent" };
+  let here = "bridge://local";
+  const openAgentSession = vi.fn();
+  const reach = createAgentReach({
+    answersElsewhere: new AwaitedAnswers(), onWritten: () => () => {}, openAgentSession,
+    store: { getSnapshot: () => ({ status: { connected: true, gatewayUrl: here }, errors: {}, avatars: new Map(), members: [member], gatewayOffline: false, sourceEpoch: 2, rosterEpoch: 2 }) },
+  } as unknown as NexusUi);
+  expect(reach.openChat("a_mason", "http://127.0.0.1:4100")).toBe(true);
+  expect(openAgentSession).toHaveBeenCalledWith("mason", expect.objectContaining({ sessionId: "s_mason" }));
+  here = "http://127.0.0.1:4100";
+  expect(reach.openChat("a_mason", "bridge://local")).toBe(true);
+  expect(reach.openChat("a_mason", "http://127.0.0.1:4200")).toBe(false);
+  here = "bridge://local";
+  expect(reach.openChat("a_mason", "https://elsewhere.example")).toBe(false);
+  reach.dispose();
+});

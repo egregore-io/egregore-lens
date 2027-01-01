@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { Button } from "@/ui/design/primitives";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { TaskDiscussionSummaries, useHeldControlPressGuard } from "@/ui/extensions/host";
 import { AgentRequestCard, AgentsWithoutInputCard, NeedsYouCard, type NeedReceipt } from "./NeedsYouCard";
 import { healthMatters } from "./projectsHomeCounts";
@@ -34,6 +35,7 @@ export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inP
   few?: boolean;
 }) {
   const [shown, setShown] = useState(few ? 3 : PAGE);
+  const phone = usePhoneLayout();
   const [turned, setTurned] = useState<Readonly<Record<string, boolean>>>({});
   const receiptOf = new Map(receipts.map(receipt => [receipt.row.key, receipt]));
   const here = new Map(rows.map(row => [row.key, row]));
@@ -45,7 +47,8 @@ export function ProjectMatters({ rows, receipts = [], requests, alerts = [], inP
   const fold = (key: string) => {
     const open = turned[key] ?? key === first;
     // The one that was open as the first stays open when another comes before it.
-    return { open, toggle: () => setTurned(now => ({ [first]: true, ...now, [key]: !open })) };
+    // On the phone the line for own words stands at the foot of the page, so one of them is open at a time.
+    return { open, toggle: () => setTurned(now => phone ? { [first]: false, [key]: !open } : ({ [first]: true, ...now, [key]: !open })) };
   };
   const all = [
     ...asked.map(request => <AgentRequestCard key={request.key} {...{ request, inProject, now, pressGuard }} {...fold(request.key)} />),

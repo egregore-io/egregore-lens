@@ -27,6 +27,7 @@ import type {
   ChatPlaneContract,
   SessionReads,
 } from "./chat-plane";
+import type { HandedFile } from "./handedFiles";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ScopedReferenceProvider } from "@/ui/features/references/references";
@@ -39,6 +40,7 @@ import type { ProjectIntegrationBinding } from "@/ports";
 import type { PluginInteropAPI } from "./interopTypes";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import type { PaletteItemSource } from "@/ports/palette";
+import type { PanePickerSource } from "@/ui/workbench/protocol/panePickerSource";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -75,6 +77,8 @@ export interface SurfaceRenderProps {
    * their internal layout when their contextual left rail is active.
    */
   inMain?: boolean;
+  /** A file the person opened in this surface (`contributes.fileEditors` with a `surface`). `take` gives it once. */
+  handedFile?: HandedFile;
 }
 
 /** Props every rail-section renderer receives (revision 1 minimal). */
@@ -207,6 +211,14 @@ export interface PluginContext {
   /** Contribute dynamic searchable items (people, channels, etc.) to Ctrl/Cmd+K. */
   paletteItems?: {
     bind(source: PaletteItemSource): void;
+  };
+
+  /**
+   * What an entry of `contributes.panePicker` with `"live": true` says on the
+   * page "New pane": its first rows, a number, and what it finds for a text.
+   */
+  panePicker?: {
+    bind(id: string, source: PanePickerSource): void;
   };
 
   /** House failure channel — the ONLY sanctioned error surface. */

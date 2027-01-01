@@ -110,7 +110,7 @@ const mockLayoutPort = {
 vi.mock("@/stores/workbench/layout/layoutStore", () => ({
   useLayout: () => mockLayoutPort,
   useLayoutPort: () => mockLayoutPort,
-  useLayoutPortOptional: () => mockLayoutPort,
+  useLayoutPortOptional: () => mockLayoutPort, useLayoutOnPress: () => mockLayoutPort,
 }));
 
 afterEach(() => {

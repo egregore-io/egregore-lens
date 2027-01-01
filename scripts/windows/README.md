@@ -83,7 +83,8 @@ Note: durable agent verification reads `(agent_id, name)` rows directly from `%U
 
 ## 4. Lock Checksums, Tag, Publish & Rollback
 
-1. Update `win32X64Release` in `nexus-version-lock.json` on `main` (and mirror to public `main`): move the previous entry into `acceptedReleases`, set `lensVersion`, public `sourceCommit`, `checksumsSha256`, `acpChecksumsSha256`, `acpManifestSha256`, `installerSha256`, `pactreePythonAbi`, `pactreeContentsSha256`, and `binarySha256`. Run `node --test scripts/setup-dev.test.mjs`.
-2. Tag `v<ver>-canary.1` on the exact public Lens commit only after proof is green and approved.
-3. Upload `Egregore_Lens-<ver>-win32-x64-setup.exe` and its basename-only `.sha256` (`<sha256>  <filename>`) with release notes listing both exact public commits, installer SHA-256, and known caveats (e.g., unsigned SmartScreen prompt).
-4. Rollback: keep the prior `acceptedReleases` entry valid in `nexus-version-lock.json`, mark or remove the bad release asset, and reinstall the previous setup executable (user data in `%USERPROFILE%\.nexus\nexus.db` stays intact).
+1. Update `win32X64Release` in `nexus-version-lock.json` on `nightly` / `main`: move the previous entry into `acceptedReleases`, set `lensVersion`, public `sourceCommit`, `checksumsSha256`, `acpChecksumsSha256`, `acpManifestSha256`, `pactreePythonAbi`, `pactreeContentsSha256`, and `binarySha256`. Before the Windows installer is built, set `"installerSha256": null` (never carry over a previous release's installer hash). Nothing is published while `installerSha256` is `null`. Run `node --test scripts/setup-dev.test.mjs`.
+2. After building and verifying `Egregore_Lens-<ver>-win32-x64-setup.exe`, record its real `installerSha256` in `nexus-version-lock.json` in a small follow-up pull request of its own.
+3. Tag `v<ver>-canary.1` on the exact public Lens commit only after proof is green and approved (and `installerSha256` is populated).
+4. Upload `Egregore_Lens-<ver>-win32-x64-setup.exe` and its basename-only `.sha256` (`<sha256>  <filename>`) with release notes listing both exact public commits, installer SHA-256, and known caveats (e.g., unsigned SmartScreen prompt).
+5. Rollback: keep the prior `acceptedReleases` entry valid in `nexus-version-lock.json`, mark or remove the bad release asset, and reinstall the previous setup executable (user data in `%USERPROFILE%\.nexus\nexus.db` stays intact).

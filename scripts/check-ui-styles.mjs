@@ -20,6 +20,13 @@ const TOKEN_WRITE_PATTERN = new RegExp(
 
 const LITERAL_STYLE_PATTERNS = [
   {
+    // One such rule makes the browser look at everything in there again for every element that is added.
+    // Let the frame be told instead: useFrameHolds, or an attribute set where it is drawn.
+    label: ":has() on the frame of the window, of a pane, of the left rail or of the board",
+    pattern:
+      /\.lens-(?:app-shell|tiled-(?:root|content|content-row|main|side)|surface-frame(?:-body)?|lr(?:-roll|-lift)?|board-scroll)(?:\[[^\]]*\]|:not\([^)]*\)|\.[\w-]+)*:has\(/,
+  },
+  {
     label: "literal color",
     pattern: /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/,
   },

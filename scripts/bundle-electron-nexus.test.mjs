@@ -4,8 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertBundledPluginsComplete,
   assertGatewayLibsqlBundled,
   assertKnownBundledDigestsBundled,
+  assertNoBundledClaudeBinary,
+  assertPackagedCompleteness,
+  assertRequiredRuntimeBinaries,
   gatewayLibsqlPackageFor,
   matchesLinuxSourceCommit,
   parseSha256Sums,
@@ -114,4 +118,97 @@ test("parseSha256Sums strips one leading ./ and rejects duplicate or malformed e
   assert.throws(() => parseSha256Sums(`${d1}  ./SOURCE-COMMIT\n${d1}  ./SOURCE-COMMIT\n`), /Duplicate SHA256SUMS entry: SOURCE-COMMIT/);
   assert.throws(() => parseSha256Sums(`${d1}  ./\n`), /Malformed SHA256SUMS entry name/);
   assert.throws(() => parseSha256Sums(`bad  ./SOURCE-COMMIT\n`), /Malformed SHA256SUMS line/);
+});
+
+async function makeCompleteStubRuntime(root, pluginIds) {
+  const mkExec = async (rel, content = "#!/bin/sh\nexit 0\n") => {
+    const full = path.join(root, rel);
+    await fs.mkdir(path.dirname(full), { recursive: true });
+    await fs.writeFile(full, content, { mode: 0o755 });
+    await fs.chmod(full, 0o755);
+  };
+  await mkExec("bin/nexus-mcp-hub");
+  await mkExec("plugins/proxy/bin/nexus-proxy");
+  await mkExec("plugins/proxy/bin/nexus-proxy.mjs");
+  await mkExec("plugins/mcp-hub/bin/nexus-mcp-hub");
+  await mkExec("plugins/pact-recorder/bin/nexus-pact-recorder");
+  await mkExec("acp/bin/claude-agent-acp.mjs");
+  await fs.writeFile(path.join(root, "acp/LICENSE-@anthropic-ai-claude-agent-sdk"), "MIT\n");
+  await fs.writeFile(path.join(root, "acp/manifest.json"), "{}\n");
+  for (const id of pluginIds) {
+    const binRel =
+      id === "proxy"
+        ? "bin/nexus-proxy"
+        : id === "mcp-hub"
+          ? "bin/nexus-mcp-hub"
+          : id === "pact-recorder"
+            ? "bin/nexus-pact-recorder"
+            : `bin/nexus-${id}`;
+    await mkExec(`plugins/${id}/${binRel}`);
+    await fs.writeFile(
+      path.join(root, `plugins/${id}/nexus-plugin.json`),
+      JSON.stringify({ id, binary: binRel }),
+    );
+  }
+}
+
+test("assertPackagedCompleteness requires Rust proxy, mcp-hub, pact-recorder, plugins, and rejects Claude binary", async () => {
+  const plugins = ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder", "pact"];
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "lens-complete-gate-"));
+  try {
+    await makeCompleteStubRuntime(tmp, plugins);
+    await assertPackagedCompleteness(tmp, { requiredPlugins: plugins, platform: "linux" });
+
+    // Missing Rust nexus-proxy even when nexus-proxy.mjs exists
+    await fs.rm(path.join(tmp, "plugins/proxy/bin/nexus-proxy"));
+    await assert.rejects(
+      () => assertRequiredRuntimeBinaries(tmp, { platform: "linux" }),
+      /plugins\/proxy\/bin\/nexus-proxy/,
+    );
+    await fs.writeFile(path.join(tmp, "plugins/proxy/bin/nexus-proxy"), "#!/bin/sh\n", { mode: 0o755 });
+    await fs.chmod(path.join(tmp, "plugins/proxy/bin/nexus-proxy"), 0o755);
+
+    // Missing tools hub binary
+    await fs.rm(path.join(tmp, "bin/nexus-mcp-hub"));
+    await assert.rejects(
+      () => assertRequiredRuntimeBinaries(tmp, { platform: "linux" }),
+      /bin\/nexus-mcp-hub/,
+    );
+    await fs.writeFile(path.join(tmp, "bin/nexus-mcp-hub"), "#!/bin/sh\n", { mode: 0o755 });
+    await fs.chmod(path.join(tmp, "bin/nexus-mcp-hub"), 0o755);
+
+    // Missing pact-recorder binary
+    await fs.rm(path.join(tmp, "plugins/pact-recorder/bin/nexus-pact-recorder"));
+    await assert.rejects(
+      () => assertRequiredRuntimeBinaries(tmp, { platform: "linux" }),
+      /plugins\/pact-recorder\/bin\/nexus-pact-recorder/,
+    );
+    await fs.writeFile(path.join(tmp, "plugins/pact-recorder/bin/nexus-pact-recorder"), "#!/bin/sh\n", { mode: 0o755 });
+    await fs.chmod(path.join(tmp, "plugins/pact-recorder/bin/nexus-pact-recorder"), 0o755);
+
+    // Missing plugin manifest
+    await fs.rm(path.join(tmp, "plugins/accounts/nexus-plugin.json"));
+    await assert.rejects(
+      () => assertBundledPluginsComplete(tmp, { requiredPlugins: plugins, platform: "linux" }),
+      /Bundled plugin accounts/,
+    );
+    await fs.writeFile(
+      path.join(tmp, "plugins/accounts/nexus-plugin.json"),
+      JSON.stringify({ id: "accounts", binary: "bin/nexus-accounts" }),
+    );
+
+    // Forbidden Claude binary
+    await fs.writeFile(path.join(tmp, "claude"), "forbidden", { mode: 0o755 });
+    await assert.rejects(() => assertNoBundledClaudeBinary(tmp), /Forbidden Claude program/);
+    await fs.rm(path.join(tmp, "claude"));
+
+    await fs.writeFile(path.join(tmp, "acp/bin/claude-code"), "forbidden", { mode: 0o755 });
+    await assert.rejects(() => assertNoBundledClaudeBinary(tmp), /Forbidden Claude program/);
+    await fs.rm(path.join(tmp, "acp/bin/claude-code"));
+
+    // Passes again cleanly with claude-agent-acp.mjs and SDK license still present
+    await assertPackagedCompleteness(tmp, { requiredPlugins: plugins, platform: "linux" });
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
 });

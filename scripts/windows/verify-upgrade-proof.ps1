@@ -113,6 +113,105 @@ function Invoke-Session1Task([string]$Name, [string]$Cmd, [string]$ArgLine) {
   Assert-ExitOk $LASTEXITCODE "schtasks /Run $Name"
 }
 
+function Wait-ForSetup([string]$Name) {
+  # The task is unique to this run. /Run only acknowledges scheduling it.
+  for ($i = 0; $i -lt 180; $i++) {
+    $info = Get-ScheduledTaskInfo -TaskPath '\' -TaskName $Name
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName $Name
+    if ($info.LastRunTime.Year -gt 2000 -and $task.State -eq 'Ready') {
+      Assert-ExitOk $info.LastTaskResult "Setup $Name"
+      return
+    }
+    Start-Sleep 1
+  }
+  throw "Setup task $Name did not complete"
+}
+
+function Get-InteractiveShell {
+  if (-not ('LensUpgrade.InteractiveShell' -as [type])) {
+    Add-Type -Namespace LensUpgrade -Name InteractiveShell -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+private static extern System.IntPtr GetShellWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+private static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint processId);
+public static uint ProcessId() {
+    var window = GetShellWindow();
+    uint id;
+    if (window == System.IntPtr.Zero || GetWindowThreadProcessId(window, out id) == 0)
+        throw new System.InvalidOperationException("No interactive shell window");
+    return id;
+}
+'@
+  }
+  $desktopShellPid = [LensUpgrade.InteractiveShell]::ProcessId()
+  if (-not $desktopShellPid) { throw "No interactive shell process" }
+  $shell = Get-Process -Id $desktopShellPid -ErrorAction Stop
+  if ($shell.SessionId -ne $sessionId -or $shell.Path -ne (Join-Path $env:WINDIR "explorer.exe")) {
+    throw "The desktop shell is not Explorer in the current session"
+  }
+  # Keep the process handle open so HasExited refers to this generation.
+  $null = $shell.Handle
+  if ($shell.HasExited) { throw "Interactive shell exited" }
+  return $shell
+}
+
+function Assert-LensParent($Launch) {
+  $shell = Get-InteractiveShell
+  $row = Get-CimInstance Win32_Process -Filter "ProcessId = $($Launch.Lens.Id)"
+  if ($shell.Id -ne $Launch.Shell.Id -or $shell.StartTime.ToUniversalTime().Ticks -ne $Launch.ShellTicks -or
+      -not $row -or $row.ParentProcessId -ne $shell.Id -or $Launch.Lens.StartTime.ToUniversalTime().Ticks -le $Launch.ShellTicks -or
+      $Launch.Shell.HasExited -or $Launch.Lens.HasExited -or $shell.HasExited) {
+    throw "Lens no longer has the original live desktop shell as its parent"
+  }
+}
+
+function Start-LensFromMenu {
+  $exe = Join-Path $lensInstallRoot "egregore-lens.exe"
+  $link = Join-Path ([Environment]::GetFolderPath('Programs')) "Egregore Lens.lnk"
+  if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing shortcut: $link" }
+  $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+  if ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments) { throw "Unexpected Lens shortcut" }
+  Wait-ForLensExit 20
+  $explorer = Join-Path $env:WINDIR "explorer.exe"
+  $shell = Get-InteractiveShell
+  $shellTicks = $shell.StartTime.ToUniversalTime().Ticks
+  Start-Process -FilePath $explorer -ArgumentList ('"{0}"' -f $link)
+  for ($i = 0; $i -lt 30; $i++) {
+    foreach ($proc in (Get-ExactSessionProcesses "egregore-lens" $exe)) {
+      $row = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)"
+      if ($row -and $row.ParentProcessId -eq $shell.Id) {
+        $null = $proc.Handle
+        $launch = [pscustomobject]@{ Lens = $proc; Shell = $shell; ShellTicks = $shellTicks }
+        Assert-LensParent $launch
+        Write-Host "START_MENU_LENS_PID=$($proc.Id) EXPLORER_PID=$($row.ParentProcessId)"
+        return $launch
+      }
+    }
+    Start-Sleep 1
+  }
+  throw "Start menu shortcut did not open Lens under the interactive shell"
+}
+
+function Wait-ForActiveRuntime($Launch) {
+  $current = Join-Path $runtimeRoot "current.json"
+  for ($i = 0; $i -lt 120; $i++) {
+    if ($Launch.Lens.HasExited -or $Launch.Shell.HasExited) { throw "Lens or the shell exited during upgrade" }
+    if (Test-Path -LiteralPath $current) {
+      $record = Get-Content -LiteralPath $current -Raw | ConvertFrom-Json
+      if ($record.activeVersion -ceq $expectedActive -and
+          $record.activeBinaryPath -eq $newNexus -and $record.activeLauncherPath -eq $newLauncher -and
+          @(Get-ExactSessionProcesses "nexus" $newNexus).Count -gt 0 -and
+          @(Get-ExactSessionProcesses "nexus-tray" $newLauncher).Count -gt 0) {
+        Assert-LensParent $Launch
+        Write-Host "ACTIVE_RUNTIME=$expectedActive"
+        return
+      }
+    }
+    Start-Sleep 2
+  }
+  throw "Expected active runtime $expectedActive with matching daemon and tray"
+}
+
 function Get-DurableAgentPairs([string]$HomeDir) {
   $py = Join-Path $lensInstallRoot "resources\python\python.exe"
   $db = Join-Path $HomeDir "nexus.db"
@@ -260,18 +359,19 @@ try {
 
     Write-Host "=== 2. Live upgrade while previous Lens runs ==="
     Invoke-Session1Task "LensProof-$runId-InstallNew" $newSetupFull "/S"
-    $curPath = Join-Path $runtimeRoot "current.json"
-    for ($i = 0; $i -lt 120; $i++) {
-      if ((Test-Path -LiteralPath $curPath) -and
-          (Get-OwnedSessionProcesses -Names @("nexus-tray") -AllowedPrefixes @($runtimeRoot)).Count -gt 0 -and
-          (Get-OwnedSessionProcesses -Names @("nexus") -AllowedPrefixes @($runtimeRoot)).Count -gt 0) { break }
-      Start-Sleep 2
+    Wait-ForSetup "LensProof-$runId-InstallNew"
+    $manifestPath = Join-Path $lensInstallRoot "resources\nexus\nexus-bundle-manifest.json"
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $expectedActive = Invoke-Guard "runtime" @{
+      expectedVersion = $ExpectedNewVersion
+      nexusVersion = $manifest.nexusVersion
+      sourceCommit = $manifest.sourceCommit
     }
-    if (-not (Test-Path -LiteralPath $curPath)) { throw "Missing $curPath after upgrade" }
-    $cur = Get-Content -LiteralPath $curPath -Raw | ConvertFrom-Json
-    $newNexus = "$($cur.activeBinaryPath)".Trim()
-    $newLauncher = "$($cur.activeLauncherPath)".Trim()
-    if (-not $newNexus -or -not $newLauncher) { throw "current.json missing activeBinaryPath or activeLauncherPath" }
+    $binDir = Join-Path $runtimeRoot "versions\$expectedActive\bin"
+    $newNexus = Join-Path $binDir "nexus.exe"
+    $newLauncher = Join-Path $binDir "nexus-tray.exe"
+    $startedLens = Start-LensFromMenu
+    Wait-ForActiveRuntime $startedLens
 
     $newReady = $false
     for ($i = 0; $i -lt 45; $i++) {
@@ -480,7 +580,8 @@ try {
     }
     if (-not $oldPid) { throw "Failed starting standalone previous-version daemon" }
 
-    Invoke-Session1Task "LensProof-$runId-LaunchNewOverOld" (Join-Path $lensInstallRoot "egregore-lens.exe") ""
+    $startedLens = Start-LensFromMenu
+    Wait-ForActiveRuntime $startedLens
     $upgraded = $false
     for ($i = 0; $i -lt 45; $i++) {
       $p = Get-ExactSessionProcesses -Name "nexus" -ExactPath $newNexus | Select-Object -First 1

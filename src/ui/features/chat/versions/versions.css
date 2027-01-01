@@ -67,7 +67,7 @@
     flex: none;
     inline-size: 13px;
     block-size: 13px;
-    transition: rotate 0.24s var(--chat-go), opacity 0.16s;
+    transition: rotate 0.18s var(--chat-go), opacity 0.16s;
 
     [aria-expanded="true"] > & { rotate: 90deg; }
   }
@@ -175,8 +175,8 @@
     flex: none;
     min-inline-size: 46px;
     margin-inline-start: 12px;
-    font: 500 0.75em/1 var(--lens-font-code);
-    letter-spacing: 0.07em;
+    font: 500 var(--lens-text-note)/1 var(--lens-font-code);
+    letter-spacing: 0.05em;
     text-align: end;
     text-transform: uppercase;
     color: color-mix(in srgb, var(--step-tint) var(--chat-tint-part), var(--chat-tint));
@@ -238,6 +238,7 @@
 
     > .lens-chat-removed { color: var(--lens-text-faint); }
   }
+  .lens-chat-event-text { font: inherit; line-height: 1.55; }
   .lens-chat-output-command { color: var(--lens-text-secondary); }
   .lens-chat-output .lens-raw-code { max-block-size: 320px; }
   .lens-chat-quiet-button {
@@ -370,9 +371,9 @@
     :is(.lens-chat-work-line, .lens-chat-step-row):is(:hover, :focus-visible, [aria-expanded="true"]) .lens-chat-chevron { opacity: 1; }
     &[data-failed] > .lens-chat-event-row > .lens-chat-work-line { color: var(--chat-ask); }
     div.lens-chat-work-line { cursor: default; &:hover { background: none; color: var(--lens-text-faint); } }
-    > .lens-chat-steps { margin-inline-start: 7px; padding: 0 0 3px 9px; border-inline-start: 1px solid var(--chat-line); }
-    > .lens-chat-steps > .lens-chat-step::before { content: none; }
-    > .lens-chat-event-more { margin-inline-start: 14px; }
+    .lens-chat-steps { margin-inline-start: 7px; padding: 0 0 3px 9px; border-inline-start: 1px solid var(--chat-line); }
+    .lens-chat-steps > .lens-chat-step::before { content: none; }
+    > .lens-tool-disclosure > div > .lens-chat-event-more { margin-inline-start: 14px; }
   }
   .lens-chat-event-row {
     display: flex;
@@ -384,6 +385,7 @@
     > .lens-chat-step-row { flex: 1; }
     > .lens-chat-step-row > b { max-inline-size: none; flex: 0 1 auto; min-inline-size: 0; }
     > .lens-chat-step-row > em { flex: none; margin-inline-start: auto; font-style: normal; font-size: 0.9em; color: var(--lens-text-faint); }
+    > .lens-chat-step-row > .lens-chat-event-says + .lens-chat-chevron { margin-inline-start: auto; }
     .lens-chat-chevron { flex: none; }
   }
   .lens-chat-event-says {

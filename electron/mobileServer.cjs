@@ -396,7 +396,10 @@ async function listenUnixSocket(server, socketPath, options = {}) {
 
 async function startMobileServer(options) {
   const env = options.env ?? process.env;
-  if (env.LENS_MOBILE_ENABLED !== "1") {
+  // The private listener must exist before the first paired request. The
+  // Gateway checks remote access and owner authorization before forwarding.
+  const automatic = process.platform === "linux" && options.phoneChat && options.verifyPeer;
+  if (env.LENS_MOBILE_ENABLED === "0" || (!automatic && env.LENS_MOBILE_ENABLED !== "1")) {
     syncAndroidAppLink(env, false);
     return null;
   }
@@ -422,8 +425,21 @@ async function startMobileServer(options) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME, perMessageDeflate: false });
   const peers = new Map();
   const budget = { count: 0, bytes: 0 };
-  server.on("upgrade", (req, socket, head) => {
-    if (!isGateway(req) || req.url !== "/lens/socket" || peers.size >= 8) return socket.destroy();
+  const pendingPeers = new Set();
+  server.on("upgrade", async (req, socket, head) => {
+    if (!isGateway(req) || req.url !== "/lens/socket" || peers.size + pendingPeers.size >= 8) return socket.destroy();
+    pendingPeers.add(socket);
+    socket.on("error", () => socket.destroy());
+    try {
+      const current = await options.verifyPeer(socket);
+      if (!current() || socket.destroyed || !server.listening) return socket.destroy();
+      const watch = setInterval(() => { if (!current()) socket.destroy(); }, 500);
+      socket.once("close", () => clearInterval(watch));
+    } catch {
+      return socket.destroy();
+    } finally {
+      pendingPeers.delete(socket);
+    }
     socket.setTimeout(0);
     sockets.handleUpgrade(req, socket, head, ws => {
       peers.set(ws, createMobilePeer(ws, options, budget, options.phoneDiscussions));
@@ -454,6 +470,7 @@ async function startMobileServer(options) {
       if (!server.listening) return;
       server.close();
       server.closeAllConnections();
+      for (const socket of pendingPeers) socket.destroy();
       for (const [ws, peer] of peers) {
         peer.close();
         ws.terminate();

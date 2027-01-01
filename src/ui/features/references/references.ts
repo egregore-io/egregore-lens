@@ -697,7 +697,7 @@ type ScopedBehaviour = {
   activation: number;
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
-  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
+  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry, destination?: "main" | "rail"): boolean | void;
 };
 
 const scoped = new Map<string, ScopedBehaviour>();
@@ -778,7 +778,7 @@ export function registerScopedReferenceKind(input: {
   id: string;
   grammar: ReferenceGrammar;
   provider: ScopedReferenceProvider;
-  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry): boolean | void;
+  open(params: Readonly<Record<string, unknown>>, entry: ScopedReferenceEntry, destination?: "main" | "rail"): boolean | void;
 }): () => void {
   const { id, grammar, provider, open } = input;
   if (grammar.type === "sigil-name" ? grammar.sigil !== "@" && grammar.sigil !== "#" : !PREFIX.test(grammar.prefix)) {
@@ -875,7 +875,7 @@ export function resolveScopedReference(ref: Reference, scope: ReferenceScope | n
  * identity in the same scope, and the owner must confirm it; then the owner's
  * declared surface opens with the confirmed params. Never retargeted.
  */
-export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry, scope: ReferenceScope | null): boolean {
+export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry, scope: ReferenceScope | null, destination?: "main" | "rail"): boolean {
   const behaviour = scoped.get(ref.kind);
   if (!behaviour || !scope) return false;
   const now = resolveScopedReference(ref, scope);
@@ -886,7 +886,8 @@ export function openScopedReference(ref: Reference, entry: ScopedReferenceEntry,
   } catch {
     return false;
   }
-  return params ? behaviour.open(params, now) !== false : false;
+  if (!params) return false;
+  return (destination ? behaviour.open(params, now, destination) : behaviour.open(params, now)) !== false;
 }
 
 /** How a plugin kind is drawn: an `@name` is a person or agent, a `#name`/`&name` a channel, an id a quiet Nexus link. */

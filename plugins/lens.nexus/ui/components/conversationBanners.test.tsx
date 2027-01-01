@@ -368,6 +368,23 @@ describe("mounted Nexus Conversation banners", () => {
     harness: "claude", transport: "acp", presence: "online",
   };
 
+  it("watches the bound headless queue even without a native send-now key", async () => {
+    const local = vi.spyOn(NexusUi.prototype, "usesBridgeQueue").mockReturnValue(true);
+    const stop = vi.fn();
+    const watch = vi.spyOn(NexusUi.prototype, "watchBridgeQueue").mockReturnValue(stop);
+    try {
+      const { view } = await mountConversation({ busy: true, runtime: { ...acp, harness: "opencode" } });
+      expect(watch).toHaveBeenCalledWith("one", expect.objectContaining({
+        agentId: authority.agentId, sessionId: authority.sessionId,
+      }), expect.any(Function));
+      view.unmount();
+      expect(stop).toHaveBeenCalledTimes(watch.mock.calls.length);
+    } finally {
+      watch.mockRestore();
+      local.mockRestore();
+    }
+  });
+
   it("keeps the fallback provenance without labeling a live session as a recording", async () => {
     const { ui } = await mountConversation({
       runtime: acp, historyError: "Gateway saved history unavailable", recordingFallback: true,

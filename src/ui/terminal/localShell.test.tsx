@@ -175,11 +175,18 @@ function deferredProjectRead() {
   return (paths: string[]) => act(async () => release({ resources: paths.map((p) => folder(p)) }));
 }
 
+const terminalFolder = () => screen.getByRole<HTMLButtonElement>("button", { name: "Terminal" });
+/** To the front, unless it is there already, and open. */
+const pressTerminal = () => {
+  if (terminalFolder().getAttribute("aria-expanded") === "false") fireEvent.click(terminalFolder());
+  fireEvent.click(terminalFolder());
+};
+
 async function clickShellCard(): Promise<SurfaceOpenInput> {
   render(<NewPanePicker {...pickerProps()} />);
-  const card = screen.getByTestId("newpane-terminal");
-  await waitFor(() => expect((card as HTMLButtonElement).disabled).toBe(false));
-  fireEvent.click(card);
+  const card = terminalFolder();
+  await waitFor(() => expect(card.disabled).toBe(false));
+  pressTerminal();
   expect(mocks.convertSurface).toHaveBeenCalledTimes(1);
   const [sourceId, input] = mocks.convertSurface.mock.calls[0] as [string, SurfaceOpenInput];
   expect(sourceId).toBe("surface-picker");
@@ -349,18 +356,18 @@ describe("Shell tab is a live PTY", () => {
     const { bridge } = installBridge();
     const release = deferredProjectRead();
     render(<NewPanePicker {...pickerProps()} />);
-    const card = screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    const card = terminalFolder();
     await waitFor(() => expect(mocks.getProject).toHaveBeenCalledWith("p1"));
 
     // Pending is not "no project": the card waits instead of opening a home shell.
     expect(card.disabled).toBe(true);
     expect(card.getAttribute("title")).toBe("Finding the project folder…");
-    fireEvent.click(card);
+    pressTerminal();
     expect(mocks.convertSurface).not.toHaveBeenCalled();
 
     await release(["/home/u/Projects/acme"]);
     await waitFor(() => expect(card.disabled).toBe(false));
-    fireEvent.click(card);
+    pressTerminal();
     const input = mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput;
     expect(input.terminalBinding?.endpoint.endpointId).toBe("local-shell:/home/u/Projects/acme");
 
@@ -413,9 +420,9 @@ describe("Shell tab is a live PTY", () => {
     mocks.getProject.mockReset();
     mocks.getProject.mockResolvedValueOnce({ resources: [folder("/home/u/Projects/old")] });
     render(<NewPanePicker {...pickerProps()} />);
-    const card = screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    const card = terminalFolder();
     await waitFor(() => expect(card.disabled).toBe(false));
-    fireEvent.click(card);
+    pressTerminal();
     expect((mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput).terminalBinding?.endpoint.endpointId)
       .toBe("local-shell:/home/u/Projects/old");
 
@@ -429,7 +436,7 @@ describe("Shell tab is a live PTY", () => {
     expect(card.disabled).toBe(true);
     await release(["/home/u/Projects/new"]);
     await waitFor(() => expect(card.disabled).toBe(false));
-    fireEvent.click(card);
+    pressTerminal();
     expect((mocks.convertSurface.mock.calls[1]![1] as SurfaceOpenInput).terminalBinding?.endpoint)
       .toMatchObject({ endpointId: "local-shell:/home/u/Projects/new", metadata: { cwd: "/home/u/Projects/new" } });
   });
@@ -440,7 +447,7 @@ describe("Shell tab is a live PTY", () => {
     mocks.getProject.mockReset();
     mocks.getProject.mockResolvedValueOnce({ resources: [folder("/home/u/Projects/a-old")] });
     const view = render(<NewPanePicker {...pickerProps()} />);
-    const card = () => screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    const card = () => terminalFolder();
     await waitFor(() => expect(card().disabled).toBe(false));
 
     // To B, whose read stays pending; A's folders change while B is shown.
@@ -456,14 +463,14 @@ describe("Shell tab is a live PTY", () => {
     mocks.layoutState = layoutState(PROJECT_LANE);
     view.rerender(<NewPanePicker {...pickerProps()} />);
     expect(card().disabled).toBe(true);
-    fireEvent.click(card());
+    pressTerminal();
     await waitFor(() => expect(mocks.getProject).toHaveBeenCalledTimes(3));
-    fireEvent.click(card());
+    pressTerminal();
     expect(mocks.convertSurface).not.toHaveBeenCalled();
 
     await releaseA(["/home/u/Projects/a-new"]);
     await waitFor(() => expect(card().disabled).toBe(false));
-    fireEvent.click(card());
+    pressTerminal();
     expect(mocks.convertSurface).toHaveBeenCalledTimes(1);
     const input = mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput;
     expect(input.terminalBinding?.endpoint).toMatchObject({

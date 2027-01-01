@@ -4,7 +4,7 @@ import {
   Clock3,
   GripVertical,
   Maximize2,
-  Minimize2,
+  Minimize2, PanelRight,
   RotateCcw,
   Trash2,
   X,
@@ -39,6 +39,8 @@ interface CardProps {
   autoFocusMinimizedPin?: boolean;
   onAutoFocusMinimizedPinHandled?: () => void;
   onMinimize?: () => void;
+  /** Puts it into the column beside the page. */
+  onDock?: () => void;
   onRestore?: () => void;
   onClose: () => void;
   /** Something is written, or no longer. */
@@ -78,6 +80,7 @@ export function ReviewNoteCard({
   autoFocusMinimizedPin = false,
   onAutoFocusMinimizedPinHandled,
   onMinimize,
+  onDock,
   onRestore,
   onClose,
   onReplyDraft,
@@ -279,6 +282,14 @@ export function ReviewNoteCard({
           }}
           icon={Trash2}
         />
+        {!inline && onDock && (
+          <ReviewButton
+            label="Dock"
+            title="Beside the page, with the other comments"
+            onClick={onDock}
+            icon={PanelRight}
+          />
+        )}
         {!inline && onMinimize && (
           <ReviewButton
             label="Minimize"

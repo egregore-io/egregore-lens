@@ -86,6 +86,7 @@ type Props = {
   layerStack?: LayerStack;
   media?: Media;
   url?: string;
+  urlError?: string;
   sequence: Sequence;
   initialLoop: boolean;
   frame: number;
@@ -120,6 +121,7 @@ export function PictureStage({
   layerStack,
   media,
   url,
+  urlError,
   sequence,
   initialLoop,
   frame,
@@ -387,7 +389,7 @@ export function PictureStage({
     <section className="lv-mid" aria-label="Picture">
       <div className="lv-stage">
         {media && !url ? (
-          <p role="status">{error || "Opening video…"}</p>
+          <p role="status">{error || urlError || "Opening video…"}</p>
         ) : (
           <div
             ref={filmRef}

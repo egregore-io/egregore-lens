@@ -64,7 +64,10 @@ function selectFile(image: boolean): Promise<File | null> {
 
 /** Keep the existing image, desktop and C18 terminal consumers on one adapter.
  * No file:// paths, native dialogs or guest webviews exist in this renderer. */
-export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | "invokeEnvelope" | "on"> {
+export function mobileDesktop(
+  request: DesktopRequest,
+  whileConnected: <T>(save: () => Promise<T>) => Promise<T> = save => save(),
+): Omit<Bridge, "invoke" | "invokeEnvelope" | "on"> {
   async function upload(
     image: boolean,
     input: LensFileAttachmentWriteInput | LensImageAttachmentWriteInput,
@@ -126,7 +129,7 @@ export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | 
     if (file.size > MAX_MOBILE_UPLOAD_BYTES) {
       throw new Error(tooLargeMessage(file.name, file.size));
     }
-    return upload(image, { file, name: file.name, mimeType: file.type });
+    return whileConnected(() => upload(image, { file, name: file.name, mimeType: file.type }));
   }
 
   return {
@@ -148,9 +151,9 @@ export function mobileDesktop(request: DesktopRequest): Omit<Bridge, "invoke" | 
     getPathForFile: () => "",
     convertFileSrc: () => "",
     getUserHomePath: () => request("getUserHomePath", {}),
-    writeImageAttachment: async (input) => upload(true, input),
+    writeImageAttachment: async (input) => whileConnected(() => upload(true, input)),
     supportsChunkedFileUpload: true,
-    writeFileAttachment: async (input) => upload(false, input),
+    writeFileAttachment: async (input) => whileConnected(() => upload(false, input)),
     readImageDataUrl: (filePath, mimeType) => request("readImageDataUrl", { filePath, mimeType }),
     readWorkspaceImageDataUrl: (filePath) => request("readWorkspaceImageDataUrl", { filePath }),
     readToolImageThumbnail: (filePath, expectedPath, projectId) =>

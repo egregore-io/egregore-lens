@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import type { LineDrawingName } from "@/ui/design/primitives/display/LineDrawing";
 import type { RowWords } from "@/ui/design/patterns/settingRows";
 import type { SettingsContribution, SettingsRowDef } from "./settingsContribution";
@@ -21,7 +22,11 @@ type PageWords = Readonly<{
 
 const syncRow = (what: string): Row => ({
   label: `Keep ${what} on`, hint: "For all projects.",
-  options: { local_only: "This computer only", egregore_sync: "Egregore Sync", self_hosted: "Your own server" },
+  options: {
+    local_only: "This computer only",
+    ...(egregoreChatEnabled ? { egregore_sync: "Hosted" } : {}),
+    self_hosted: "Your own server",
+  },
 });
 
 /** What the settings pages say in the quiet look, by page and row. The registered names stay findable. */

@@ -1,6 +1,8 @@
+import { deliberateMainTabActive } from "@/stores/workbench/layout/deliberateMainTab";
 import { createContext } from "react";
 import { toast } from "@/stores/toasts";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { openMediaInGallery } from "@/ui/features/chat/attachments/chatGalleryImages";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { routeFileOpen } from "@/ui/workbench/routing/routeFileOpen";
@@ -27,17 +29,34 @@ export function chatRowSourceAgent(role: string, metadata: Record<string, unknow
   return typeof lane === "string" && lane.trim() ? lane.trim() : null;
 }
 
-/** Open a file in the window's one Files tab ('s shared Editor): focused
+/** A picture or video opens in the gallery unless a place for it is named. Open any other file in the window's one Files tab ('s shared Editor): focused
  * where it already is (where the user put it), else opened in the right rail
  * (railfix). The open addresses that exact Editor surface. */
 export function openChatFileInRail(
   path: string,
-  options?: { commentThreadRef?: string; sourceAgent?: string | null; line?: number },
+  options?: {
+    commentThreadRef?: string;
+    sourceAgent?: string | null;
+    line?: number;
+    destination?: "main" | "right";
+    /** Files itself was asked for, also for a picture or video. */
+    inFiles?: boolean;
+  },
 ): boolean {
+  const named = options?.destination || options?.inFiles || options?.commentThreadRef;
+  if (!named && openMediaInGallery(path, options?.sourceAgent ?? null)) return true;
+  const replaceMain = options?.destination === "main" && !deliberateMainTabActive();
   return routeFileOpen(path, () => {
     // (story 4): open only in another window's Files tab: that window comes forward.
     if (!options?.commentThreadRef && openFileInOtherWindow(path)) return true;
-    const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
+    const targetSurfaceId = requestPaneActivation(FILES_SURFACE_ID, {
+      reveal: true,
+      filesMode: "edit",
+      ...(replaceMain && { replaceMain: true }),
+      ...(options?.destination === "right"
+        ? { slot: "right" as const }
+        : options?.destination === "main" && { prefers: "main" as const }),
+    });
     if (!targetSurfaceId) {
       toast({ kind: "error", message: "Could not open the file." });
       return false;

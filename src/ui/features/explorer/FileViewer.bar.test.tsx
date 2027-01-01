@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { useContext, type ComponentProps } from "react";
 import { FileViewer, type FilesBarControls, type FilesRailControls } from "./FileViewer";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { NO_WALK } from "@/ui/workbench/listPane/PaneWalk";
 import { USUAL_WIDTHS, type ListPaneState } from "@/ui/workbench/listPane/useListPane";
 import { ReviewNoteDraftContext, type ReviewNoteDraftStore } from "./review/reviewDraftContext";
 import type { WorkspaceFileReadResult } from "@/lib/types";
@@ -13,13 +14,13 @@ const read = (path: string): WorkspaceFileReadResult => ({
   path, contents: "# Notes\n", lines: 2, tokens: 3, size_bytes: 8, truncated: false, binary: false,
 });
 const pane = (wide: boolean): ListPaneState => ({
-  wide, place: "shut", shown: false, visited: false, widths: USUAL_WIDTHS,
+  wide, place: "shut", tab: { id: "files", label: "Files" }, hosted: false, shown: false, visited: false, widths: USUAL_WIDTHS,
   setWidth: vi.fn(), show: vi.fn(), hide: vi.fn(), leave: vi.fn(), toggle: vi.fn(),
 });
 const controls = (bar: Partial<FilesBarControls> = {}): FilesRailControls => ({
   browsing: false, allFilesPane: null, onShowAllFiles: vi.fn(), onUp: vi.fn(), upDisabled: false,
   upLabel: "Show this file in All files", folderPath: "/repo", onSubmitFolderPath: vi.fn(),
-  bar: { pane: pane(false), list: null, onFind: vi.fn(), onNew: vi.fn(), onRename: vi.fn(), onOpenPath: vi.fn(), ...bar },
+  bar: { pane: pane(false), list: null, onFind: vi.fn(), onNew: vi.fn(), onRename: vi.fn(), onOpenPath: vi.fn(), walk: NO_WALK, ...bar },
 });
 type Props = ComponentProps<typeof FileViewer>;
 // Any text file: a Markdown file is written in at once, see markdown/writing.test.tsx.
@@ -178,6 +179,25 @@ describe("the bar of the Files pane", () => {
     expect(within(container).queryByRole("textbox", { name: "Full path" })).toBeNull();
   });
 
+  it("walks with its own buttons and Alt with the arrows, never while a path is typed", () => {
+    const back = vi.fn();
+    const { container } = render(
+      <SurfaceFrame frameKey="files" placement="split" title="Files" policy={() => ({ placement: "split", title: "Files", handlers: {} })}>
+        <FileViewer {...viewerProps({ filesRail: controls({ walk: { back, forward: null } }) })} />
+      </SurfaceFrame>,
+    );
+    expect(bar().getByRole<HTMLButtonElement>("button", { name: "Forward" }).disabled).toBe(true);
+    fireEvent.click(bar().getByRole("button", { name: "Back" }));
+    const name = bar().getByTitle(file.path);
+    fireEvent.keyDown(name, { key: "ArrowLeft", altKey: true });
+    expect(back).toHaveBeenCalledTimes(2);
+    // With no step left the key is still not for the window around it.
+    expect(fireEvent.keyDown(name, { key: "ArrowRight", altKey: true })).toBe(false);
+    fireEvent.click(bar().getByRole("button", { name: "Full path" }));
+    fireEvent.keyDown(within(container).getByRole("textbox", { name: "Full path" }), { key: "ArrowLeft", altKey: true });
+    expect(back).toHaveBeenCalledTimes(2);
+  });
+
   it.each([["small", false], ["large", true]])("shows the full path from its button and from the empty part of the bar: %s", (_size, wide) => {
     const rail = controls({ pane: pane(wide) });
     const { container } = show({ filesRail: rail, onToggleComments: vi.fn() });
@@ -313,14 +333,14 @@ describe("the bar of the Files pane", () => {
       show(seen("/repo/handbook.pdf"));
       await screen.findByRole("toolbar", { name: "Tools for the PDF" }, { timeout: 5000 });
       const tools = dock("Tools for the PDF");
-      for (const name of ["Select", "Highlight", "Note", "Text", "Draw", "Sign", "Ask an agent about this PDF", "Smaller", "Larger"]) {
+      for (const name of ["Select", "Select text", "Select an area", "Highlight", "Add text", "Draw", "Sign", "Smaller", "Larger"]) {
         expect(tools.getByRole("button", { name })).toBeTruthy();
       }
       expect(bar().queryByRole("button", { name: "PDF tools" })).toBeNull();
       const more = tools.getByRole("button", { name: "PDF tools", expanded: false });
       fireEvent.click(more);
       const all = dock("PDF editing tools");
-      for (const name of ["Pages", "Whiteout", "Comment", "Undo", "Redo", /^History/, "More PDF edit tools", "Pin PDF tools"]) {
+      for (const name of ["Pages", "Whiteout", "Undo", "Redo", /^History/, "More PDF edit tools", "Pin PDF tools"]) {
         expect(all.getByRole("button", { name })).toBeTruthy();
       }
       expect(all.getByRole("searchbox", { name: "Find in PDF" })).toBeTruthy();

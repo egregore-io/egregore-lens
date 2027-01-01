@@ -128,7 +128,7 @@ export function PdfHistoryDrawer({
           {/* Top Section: Unified Undo Stack */}
           <section className="pdf-history-sec" aria-label="Unified undo stack">
             <div className="pdf-history-sec-head">
-              <span>Unified Undo (⌘Z / ⇧⌘Z)</span>
+              <span>Unified Undo (Ctrl Z / Ctrl Shift Z)</span>
               <div className="pdf-history-undo-btns">
                 <button
                   type="button"
@@ -184,7 +184,7 @@ export function PdfHistoryDrawer({
                       <span
                         className={`pdf-kind-badge${isAi ? " is-ai" : ""}`}
                       >
-                        {idx === 0 ? "Next ⌘Z" : undoKindLabel(entry.kind)}
+                        {idx === 0 ? "Next Ctrl Z" : undoKindLabel(entry.kind)}
                       </span>
                     </div>
                   );

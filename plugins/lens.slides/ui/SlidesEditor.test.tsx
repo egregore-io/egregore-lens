@@ -122,10 +122,10 @@ describe("SlidesEditor operational states", () => {
     expect(banner.textContent).toContain("Legacy binary .ppt format");
     fireEvent.click(within(banner).getByRole("button", { name: "Open in app" }));
     expect(props.onOpenDefault).toHaveBeenCalledTimes(1);
-    expect(props.onEditCapabilityChange).toHaveBeenLastCalledWith({
+    await waitFor(() => expect(props.onEditCapabilityChange).toHaveBeenLastCalledWith({
       editable: false,
       disabledReason: "Legacy .ppt is read-only — save as .pptx to edit",
-    });
+    }));
   });
 
   it("renders oversize > 50 MiB read-only banner and disables Edit capability", async () => {

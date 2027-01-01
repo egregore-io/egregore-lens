@@ -330,6 +330,10 @@ test("a paired owner uses the same commands and gets pushes until the phone disc
   const { discussions, began, host, python, calls } = lens({ marker: ON });
   await began;
   const live = discussions.host();
+  live.comments.deliver = async (entry, input) => {
+    calls.push([entry, input]);
+    return { recipients: input.recipients.map(({ recipient }) => ({ recipient, state: "sent" })) };
+  };
   const owner = "h_" + "b".repeat(32);
   live.ownerId = async () => owner;
   live.asPhoneOwner = async (id, run) => {
@@ -364,6 +368,12 @@ test("a paired owner uses the same commands and gets pushes until the phone disc
   const input = { operation: "listThreads", args: [{}], owner: "forged" };
   assert.deepEqual(await invoke("comments.discussion", input), { ok: true, value: { threads: [] } });
   assert.deepEqual(calls, [[{}]]);
+  const recipient = { project_id: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", target_id: "a_worker" };
+  const args = ["entry", { recipients: [{ agent_id: "a_worker", label: "Worker", recipient }] }];
+  assert.deepEqual(await invoke("comments.discussion", { operation: "deliver", args }), {
+    ok: true, value: { recipients: [{ recipient, state: "sent" }] },
+  });
+  assert.deepEqual(calls.slice(1), [args]);
   assert.equal((await invoke("comments.discussion", { operation: "append", args: [] })).kind, "conflict");
   assert.equal((await invoke("comments.discussion", { operation: "constructor", args: [] })).kind, "unsupported");
   assert.equal((await invoke("comments.discussion", { operation: "review.content", args: [] })).bytes, "AQ==");

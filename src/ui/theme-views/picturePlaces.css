@@ -26,7 +26,8 @@
     & .board-stage-head > .lens-picture { position: absolute; inset: 0; z-index: -1; }
     & .board-stage-head > .lens-picture::after { content: ""; position: absolute; inset: 0; background: var(--lens-picture-foot); }
     & .board-stage-head :is(.board-stage-name, .board-stage-name > span, .board-stage-name > svg:last-child, .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-picture-ink); }
-    & .board-stage:not([data-open]) .board-stage-head { overflow: hidden; border-radius: inherit; isolation: isolate; & > .lens-picture { opacity: .6; } }
+    & .board-stage:not([data-open]) .board-stage-head { overflow: hidden; border-radius: inherit; isolation: isolate; & > .lens-picture { opacity: .6; } /* The plate shines through here, so the words take the ink of the plate. */
+      & :is(.board-stage-name, .board-stage-name > span, .board-stage-name > svg:last-child) { color: var(--lens-text-primary); } }
   }
   /* The list: the place stands where the ribbon falls otherwise. */
   & .lens-abl[data-falling] .board-fall-head > .lens-picture {

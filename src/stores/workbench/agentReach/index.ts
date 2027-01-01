@@ -16,7 +16,7 @@ export type ReachableAgent = Readonly<{
   seed: string;
   working: boolean;
   offline: boolean;
-  /** "Working", "Idle", "Offline" and the like. */
+  /** "Working", "Quiet", "Offline" and the like. */
   state: string;
 }>;
 
@@ -63,6 +63,8 @@ export type AgentReach = Readonly<{
   useAgents(wanted: boolean): Readonly<{ agents: readonly ReachableAgent[]; recent: readonly string[] }>;
   /** False: this agent, or this Gateway, is not known here. */
   openChat(key: string, gatewayUrl?: string | null): boolean;
+  /** The same for one of whom only the name is known. False too when two have that name. */
+  openChatNamed(name: string, gatewayUrl?: string | null): boolean;
   /** The one way to dock a chat: the layout decides which right rail it goes to. The draft stays with its conversation. */
   dockChat(key: string): boolean;
   renderDockedChat?(props: DockedChatProps): ReactNode;
@@ -94,9 +96,10 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
-/** The chat with an agent known by its id, where the plugin that runs it has one. */
-export function openReachableChat({ agentId, node, gatewayUrl }: { agentId?: string | null; node?: string | null; gatewayUrl?: string | null }): boolean {
-  if (!reach || !agentId) return false;
+/** The chat with an agent known by its id, or only by its name, where the plugin that runs it has one. */
+export function openReachableChat({ name, agentId, node, gatewayUrl }: { name?: string | null; agentId?: string | null; node?: string | null; gatewayUrl?: string | null }): boolean {
+  if (!reach) return false;
+  if (!agentId) return Boolean(name) && reach.openChatNamed(name!, gatewayUrl);
   const at = node?.trim().toLowerCase();
   return reach.openChat(at ? `${agentId}@${at}` : agentId, gatewayUrl);
 }

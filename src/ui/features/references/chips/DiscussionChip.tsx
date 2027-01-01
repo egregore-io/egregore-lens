@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
-import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { useLayoutOnPress } from "@/stores/workbench/layout";
 import { discussionOwner } from "../discussionOwners";
 import { openDiscussionReference } from "../openDiscussionReference";
 import { shownDiscussion } from "../references";
@@ -20,7 +20,7 @@ import { useReferenceData } from "./referenceData";
 
 /** A discussion is clickable only after its own subject and alias are confirmed in this runtime. */
 export function DiscussionChip({ written, children }: { written: string; children: ReactNode }) {
-  const layout = useLayoutPortOptional();
+  const layout = useLayoutOnPress();
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const activation = useChipActivation();

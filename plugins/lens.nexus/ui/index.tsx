@@ -1,7 +1,8 @@
 // lens.nexus — the plugin UI entry (contract §2: one default export, one
 // activate(ctx); the manifest declares EXISTENCE, this module binds
 // BEHAVIOR).
-import { lazy, Suspense, type ComponentType } from "react";
+import { memberBinding } from "./components/AgentActionsMenu";
+import { lazy, Suspense, useMemo, type ComponentType } from "react";
 import type { SurfaceRenderProps } from "./plugin-api";
 import { inspectGestureDetail, mainInspectLane } from "./inspectGesture";
 import "./nexus.css";
@@ -100,6 +101,9 @@ import {
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
   NEXUS_SETTINGS_PAGE_ID,
 } from "./nexusSettingsCommands";
+import { AgentChatBeside } from "./agentChatBeside";
+import { openAgentChatBeside } from "./agentsPageCommands";
+import { createAgentRows, createChannelRows } from "./paneRows";
 import { createPaletteItemSource } from "./paletteItems";
 import { registerAgentReach } from "@/stores/workbench/agentReach";
 import { createAgentReach } from "./agentReach";
@@ -333,7 +337,10 @@ const plugin: LensPlugin = {
       describeSlashCommand,
     );
     unregisterSignalTile?.();
-    const openChat = (mode: "thread" | "session" | "dm", target: string, me?: string) => ui.openSideChat(mode, target, me);
+    const openChat = (mode: "thread" | "session" | "dm", target: string, me?: string) => {
+      if (mode === "dm") ui.openSenderInRail(target, me);
+      else ui.openSideChat(mode, target, me);
+    };
     const openTask = (taskRef: string, threadRef: string) => {
       try {
         ctx.nav.openSurface("lens.action-board:action-board-task", { taskRef, threadRef });
@@ -374,7 +381,8 @@ const plugin: LensPlugin = {
       const placement =
         event.detail?.placement === "split" ? "split" : undefined;
       if (typeof target === "string" && target) {
-        ui.openSideChat(
+        if (mode === "dm") ui.openSenderInRail(target, me);
+        else ui.openSideChat(
           mode,
           target,
           me,
@@ -481,8 +489,19 @@ const plugin: LensPlugin = {
     ));
     ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
       const { AgentsView } = await import("./components/AgentDirectory");
-      return () => <AgentsView ui={ui} />;
+      return function AgentsWindow({ inMain = true, close }: SurfaceRenderProps) {
+        const beside = useMemo(() => (inMain ? null : (agentKey: string) => {
+          openAgentChatBeside(ui, agentKey);
+          close?.();
+        }), [inMain, close]);
+        return <AgentChatBeside.Provider value={beside}><AgentsView ui={ui} /></AgentChatBeside.Provider>;
+      };
     }));
+    ctx.surfaces.bind("nexus-channels", deferredSurface(
+      async () => (await import("./components/ChannelsPage")).makeChannelsPage(ui),
+    ));
+    ctx.panePicker?.bind("channels", createChannelRows(ui));
+    ctx.panePicker?.bind("agents", createAgentRows(ui));
     ctx.surfaces.bind("nexus-jobs", deferredSurface(async () => {
       const { JobsSurfaceView } = await import("./JobsPageDeco");
       return ({ params }) => (
@@ -647,9 +666,10 @@ const plugin: LensPlugin = {
                 (sessionId && m.sessionId === sessionId) ||
                 (name && m.name === name),
             );
-            const targetName = match?.name || name;
-            if (targetName) {
-              ui.openConversation("dm", targetName);
+            if (match) {
+              ui.openAgentSession(match.name, match.agentId ? memberBinding(match) : undefined);
+            } else if (name) {
+              ui.openConversation("dm", name);
             } else {
               ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
             }

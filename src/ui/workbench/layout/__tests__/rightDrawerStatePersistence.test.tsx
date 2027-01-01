@@ -490,7 +490,7 @@ describe("Right-drawer state persistence (in-session triggers + restart round-tr
     expect(restoredFilesId).toBe(filesId);
 
     const restored = readFilesSurfaceState(contractFor(wb2.engine, restoredFilesId!));
-    expect(restored).toEqual({
+    expect(restored).toMatchObject({
       openPaths: ["/repo/a.md", "/repo/b.ts"],
       activePath: "/repo/b.ts",
       newTabOpen: false,

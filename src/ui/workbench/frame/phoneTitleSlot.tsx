@@ -4,9 +4,10 @@ import type { HeaderSwipe } from "../chrome/phoneHeaderSwipe";
 
 type Title = { title: string; mark?: ReactNode; onBrief?: () => void;
   agent?: {
-    open(): void; close(): void; target: HTMLElement | null;
+    /** What was pressed: the card opens out of it. */
+    open(event?: { currentTarget: Element }): void; close(): void; target: HTMLElement | null;
     /** the header's tap and swipe up open the agent switcher. */
-    switcher?: { open(): void; swipe: HeaderSwipe };
+    switcher?: { open(event?: { currentTarget: Element }): void; swipe: HeaderSwipe };
   };
 };
 export type PhoneTitle = Title & { target: HTMLElement };

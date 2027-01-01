@@ -318,7 +318,9 @@ describe("NewAgentModal returnWhenStarting gating and immediate open", () => {
     fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
 
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("nova"));
-    const body = invoke.mock.calls[0]?.[1] as Record<string, unknown>;
+    const launches = invoke.mock.calls.filter(([verb]) => verb === "agent_launch");
+    expect(launches).toHaveLength(1);
+    const body = launches[0]![1] as Record<string, unknown>;
     expect(body.headless).toBe(true);
     expect("returnWhenStarting" in body).toBe(false);
   });
@@ -416,9 +418,8 @@ describe("ProjectAgentLauncher returnWhenStarting gating and immediate open", ()
     fireEvent.change(screen.getByPlaceholderText("e.g. Rowan"), {
       target: { value: "Rowan" },
     });
-    fireEvent.change(screen.getByLabelText("Mode"), {
-      target: { value: "headless" },
-    });
+    const mode = screen.getByRole("group", { name: "Mode" });
+    fireEvent.click(within(mode).getByRole("button", { name: "Headless" }));
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Review launch" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Launch agent" }));

@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import {
   useCallback,
   useEffect,
@@ -10,7 +11,6 @@ import {
 } from "react";
 import {
   ArrowUp,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -64,7 +64,7 @@ function clock(when: number | null | undefined): string {
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "";
   if (Date.now() - ms > 24 * 60 * 60 * 1000) return formatRelativeTime(ms);
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return timeOfDay(date);
 }
 
 type VisualState = {
@@ -96,7 +96,7 @@ function resolveVisualState(
     return { kind: "online", label: "Online", tone: "good" };
   }
   if (normalized === "idle") {
-    return { kind: "idle", label: "Idle", tone: "idle" };
+    return { kind: "idle", label: "Quiet", tone: "idle" };
   }
   if (normalized === "away") {
     return { kind: "offline", label: "Away", tone: "off" };
@@ -473,7 +473,7 @@ export function AgentPeekCard({
           {data.work}
         </div>
       ) : (
-        <div className="lens-peek-snip">Idle</div>
+        <div className="lens-peek-snip">Quiet</div>
       )}
     </>,
     Tools: <div className="lens-agent-peek-ctl">
@@ -490,15 +490,15 @@ export function AgentPeekCard({
           {peekPin.pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
         </button>
       ) : null}
-      {onOpenMain ? (
+      {onOpenMain && !phone ? (
         <button
           type="button"
           className="lens-agent-peek-icb"
-          aria-label={phone ? "Open chat" : "Open in main area"}
-          title={phone ? "Open chat" : "Open in main area"}
+          aria-label="Open in main area"
+          title="Open in main area"
           onClick={triggerOpenMain}
         >
-          {phone ? <ArrowUpRight aria-hidden="true" /> : <SquareArrowOutUpRight aria-hidden="true" />}
+          <SquareArrowOutUpRight aria-hidden="true" />
         </button>
       ) : null}
       {onOpenRail ? (
@@ -835,6 +835,7 @@ export function AgentPeekCard({
       >
         {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
       </button>}
+      {phone && onOpenMain ? <button type="button" className="lens-phone-sheet-primary" onClick={triggerOpenMain}>Open chat</button> : null}
     </>
   );
 

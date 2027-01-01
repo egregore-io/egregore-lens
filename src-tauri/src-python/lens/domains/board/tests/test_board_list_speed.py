@@ -31,9 +31,14 @@ def _setup_isolated_db(tmp_path: Path, monkeypatch: Any) -> Path:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     board_service._clear_lens_board_list_cache()
+    monkeypatch.setattr(scaffold_cache, "UI_CACHE_DB_PATH", tmp_path / "ui-cache.sqlite3")
     with scaffold_cache._connect_ui_cache_db() as conn:
         board_store.ensure_board_schema(conn)
-    return tmp_path / "cache" / "ui-cache.sqlite3"
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-1', 'Project', ?, ?)",
+            (time.time(), time.time()),
+        )
+    return scaffold_cache.UI_CACHE_DB_PATH
 
 
 def test_direct_lens_list_exact_parity_and_watermark_cache(tmp_path: Path, monkeypatch: Any) -> None:
@@ -48,6 +53,7 @@ def test_direct_lens_list_exact_parity_and_watermark_cache(tmp_path: Path, monke
                 item={
                     "id": "item-a",
                     "title": "Optimize Kanban card rendering",
+                    "reviewerId": "you",
                     "description": "Measure column mount latency across large project boards",
                     "status": "in_progress",
                     "priority": "high",
@@ -133,6 +139,7 @@ def test_direct_lens_list_exact_parity_and_watermark_cache(tmp_path: Path, monke
     cold = board_service._list_lens_items_cached_sync()
     assert type(cold) is JsonReadyDict
     assert cold["items"] == legacy
+    assert next(it for it in cold["items"] if it["id"] == created_a.id)["plannedReviewerId"] == "you"
     ids = {it["id"] for it in cold["items"]}
     assert created_a.id in ids
     assert created_b.id in ids

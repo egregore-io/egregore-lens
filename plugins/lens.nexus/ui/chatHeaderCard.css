@@ -217,7 +217,6 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
   padding: var(--lens-space-1) var(--lens-space-5) var(--lens-space-4);
 }
 
@@ -492,7 +491,6 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
   padding: var(--lens-space-3) var(--lens-space-5) var(--lens-space-5);
 }
 

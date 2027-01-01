@@ -52,8 +52,9 @@ export function watchDetails(): () => void {
       for (const part of parts) laid.moves.push(part.animate(covered(!closing, home, unseen), { ...timing, fill: "both" }));
       const last = laid.moves.at(-1);
       const done = () => { laid.settle(); running.delete(details); };
-      if (last) last.onfinish = done;
-      else done();
+      if (!last) return done();
+      last.onfinish = done;
+      laid.startSeen();
     });
   };
   // After the page's own listeners: one of them can have said no.

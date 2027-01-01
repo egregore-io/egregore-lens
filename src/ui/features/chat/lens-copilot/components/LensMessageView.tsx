@@ -1,3 +1,4 @@
+import { useTouchedTurn } from "../../rows/touchedTurn";
 import { UNFOLDING, type Unfolding } from "@/ui/design/motion/unfolding";
 import {
   useCallback,
@@ -34,8 +35,10 @@ import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/x
 import { useChatVersion } from "@/ui/features/chat/versions/chatVersion";
 import { renderVersionTurn } from "@/ui/features/chat/versions/renderVersionTurn";
 import { useArrangedTurns } from "@/ui/features/chat/versions/useArrangedTurns";
+import { ChatEndPlace } from "@/ui/features/chat/ChatEndPlace";
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
+import { turnMarks } from "./turnMarks";
 import {
   BOTTOM_UP_PAGE_STEP,
   VIRTUALIZE_THRESHOLD,
@@ -148,6 +151,7 @@ export function LensMessageView({
     sessionId: viewModel.sessionId,
   });
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  useTouchedTurn(scrollEl);
   const rowReveal = useChatRowReveal();
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
     emptyToolLayoutState(),
@@ -906,7 +910,7 @@ export function LensMessageView({
             sawColumn = true;
             const nextWidth = Math.max(MIN_CONTENT_WIDTH_PX, Math.round(entry.contentRect.width));
             rememberColumnWidth(threadKey, nextWidth);
-            if (pinnedRef.current && mountedRef.current && nextWidth !== drawnWidth.current) {
+            if (mountedRef.current && nextWidth !== drawnWidth.current) {
               // Told after the layout and before the paint: in this same picture the last line stands where it stood.
               rewraps.current = true;
               requestAnimationFrame(() => { rewraps.current = false; });
@@ -2194,6 +2198,7 @@ export function LensMessageView({
         ref={setScrollEl}
         className="lens-copilot__messages"
         data-lens-copilot-messages
+        data-phone-scroll=""
         data-chat-reading-anchor={peers ? "true" : undefined}
         data-transcript-deferred={deferredRowsAligned ? undefined : "true"}
         data-transcript-detached={detached ? "true" : undefined}
@@ -2256,6 +2261,7 @@ export function LensMessageView({
                   >
                     <div
                       className="lens-copilot__turn"
+                      {...turnMarks(turn)}
                       data-turn-enter={entering ? "true" : undefined}
                     >
                       {renderTurn(turn)}
@@ -2269,12 +2275,14 @@ export function LensMessageView({
                   data-turn-key={turn.key}
                   data-reading-row={turnAnchor(turn)}
                   className="lens-copilot__turn"
+                  {...turnMarks(turn)}
                   data-turn-enter={enteringTurnKeys.has(turn.key) ? "true" : undefined}
                 >
                   {renderTurn(turn)}
                 </div>
               ))}
         </div>
+        <ChatEndPlace working={viewModel.inFlight} />
       </div>
       {(detached || (viewModel.pagination?.hasAfter && (viewModel.pagination.heldByReader || viewModel.pagination.waitingMessages))) && (
         <JumpToLatest

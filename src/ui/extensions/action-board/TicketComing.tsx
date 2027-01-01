@@ -1,4 +1,5 @@
 import { Skeleton } from "@/ui/design/primitives";
+import { useFrameHolds } from "@/ui/workbench/frame/surfaceHeader";
 import { StatusRing } from "./ActionBoardShared";
 import { TaskOwnerMark } from "./ActionBoardTaskOpen";
 import { formatActorDisplay, statusLabel, actionDisplayTitle, type ActionItem } from "./actionBoardModel";
@@ -22,6 +23,7 @@ export function TicketRowsComing({ label }: { label: string }) {
 /** A ticket whose text is still being read. What the board knows of it stands where it will stay. */
 export function TicketComing({ item, alias }: { item: ActionItem | null; alias?: string }) {
   const display = useTicketOwnerDisplay();
+  useFrameHolds("ticket");
   const owner = item?.assignee.id;
   return <div className="ticket-halves" data-lens-opening-pending="">
     <div className="ticket-halves-in">

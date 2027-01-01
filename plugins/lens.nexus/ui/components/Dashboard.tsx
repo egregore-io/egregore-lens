@@ -1,6 +1,6 @@
 // The Nexus dashboard (home): hero, census, agents, conversations,
 // featured question, jobs, activity and doorways; plus the view router.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowUpRight,
   CalendarClock,
@@ -96,6 +96,9 @@ import { FilterAgentsView } from "./RailPages";
 import { AgentActionsView, MoreView, SessionControlsView } from "./DetailPages";
 import { EarlierSessionView } from "./profile/EarlierSession";
 import { AgentMemoryView } from "./AgentMemoryPage";
+import { PhoneNexusHome } from "./PhoneNexusHome";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePage } from "@/lib/phoneHistory";
 import { FirstChat, canInstallPrograms, source } from "./FirstChat";
 import { StatusBanner } from "./StatusBanner";
 import {
@@ -254,7 +257,11 @@ export function makeNexusSettings(ui: NexusUi) {
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
     const section = normalizeNexusSettingsSection(params.sectionId);
-    useEffect(() => { void ui.store.refresh(); }, []);
+    useEffect(() => {
+      if (!snapshot.gatewayOffline && snapshot.status?.connected !== false) {
+        void ui.store.refresh();
+      }
+    }, []);
 
     const pageId = typeof params.pageId === "string" ? params.pageId : "";
     if (pageId === NEXUS_PROVIDERS_SETTINGS_PAGE_ID) {
@@ -350,6 +357,10 @@ export function makeDashboard(ui: NexusUi) {
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
     const deco = useQuietLayout();
+    const phone = usePhoneLayout();
+    // Its pages are steps of their own for Back.
+    usePhonePage("nexus", phone ? JSON.stringify(params) : null, (key) =>
+      ui.ctx.nav.openSurface("nexus", JSON.parse(key) as Record<string, string>, { title: "Nexus" }));
     useIdentityVersion(ui); // re-render when first-boot completes
     // Sign-in-on-demand: opened from the banner below, closed by the same
     // [x]/Escape as first boot. Keyed off BACKEND write-auth readiness
@@ -364,7 +375,9 @@ export function makeDashboard(ui: NexusUi) {
       ui.ctx.nav.openSurface("nexus", nextParams, { title: "Nexus" });
     };
     useEffect(() => {
-      void ui.store.refresh();
+      if (snapshot.status == null || (!snapshot.gatewayOffline && snapshot.status.connected !== false)) {
+        void ui.store.refresh();
+      }
     }, []);
     // Successful login refreshes status (completeFirstBoot) — readiness
     // flipping true retires the on-demand wizard without a dismiss.
@@ -727,14 +740,27 @@ export function makeDashboard(ui: NexusUi) {
         </>
       );
 
+    const banner = <StatusBanner snapshot={snapshot} onRetry={() => void ui.store.refresh()} onSetGateway={setGateway} />;
+    const navigation = (
+      <DashboardNavigation
+        phoneNotices={phone && <>{wizard}{banner}</>}
+        gatewayOffline={Boolean(snapshot.gatewayOffline)}
+        ui={ui}
+        members={agents}
+        online={online}
+        sessions={sessions}
+        channels={liveThreads.length}
+        snapshot={snapshot}
+        firstChannel={liveThreads[0]?.name}
+        machineSubagents={machineSubagents}
+        open={(nextView, section) => openDashboardView(section ? { view: nextView, section } : { view: nextView })}
+      />
+    );
+    if (phone) return navigation;
     return (
       <DetailPage className="nx-landing" data-testid="nexus-dashboard">
         {wizard}
-        <StatusBanner
-          snapshot={snapshot}
-          onRetry={() => void ui.store.refresh()}
-          onSetGateway={setGateway}
-        />
+        {banner}
         <DashboardActivity
           ui={ui}
           snapshot={snapshot}
@@ -745,26 +771,14 @@ export function makeDashboard(ui: NexusUi) {
         {snapshot.loading && !snapshot.status && (
           <div className="nx-skeleton" />
         )}
-        <DashboardNavigation
-          gatewayOffline={Boolean(snapshot.gatewayOffline)}
-          ui={ui}
-          members={agents}
-          online={online}
-          sessions={sessions}
-          channels={liveThreads.length}
-          snapshot={snapshot}
-          firstChannel={liveThreads[0]?.name}
-          machineSubagents={machineSubagents}
-          open={(nextView, section) =>
-            openDashboardView(
-              section ? { view: nextView, section } : { view: nextView },
-            )
-          }
-        />
+        {navigation}
       </DetailPage>
     );
   };
 }
+
+/** Five of them stand beside each other on the phone. */
+const PHONE_WORD: Record<string, string> = { loops: "Jobs", harnesses: "Programs" };
 
 const JOB_ICON = {
   reminder: Sunrise,
@@ -773,6 +787,7 @@ const JOB_ICON = {
 } as const;
 
 function DashboardNavigation({
+  phoneNotices,
   ui,
   gatewayOffline,
   members,
@@ -784,6 +799,8 @@ function DashboardNavigation({
   machineSubagents,
   open,
 }: {
+  /** Set on the phone, where the numbers and the ways on stand in one page: what comes before them. */
+  phoneNotices?: ReactNode;
   ui: NexusUi;
   gatewayOffline: boolean;
   members: readonly NexusMember[];
@@ -813,6 +830,20 @@ function DashboardNavigation({
     { id: "devices", label: "Devices", sub: "Remote access", Icon: Smartphone, testId: "nexus-dashboard-devices-card" },
     { id: "settings", section: "memory", label: "Settings", sub: "Memory & voice", Icon: SlidersHorizontal },
   ];
+  const openCensus = (id: string) => (id === "channels" ? ui.openConversation("thread", firstChannel) : open(id));
+  const delegated = machineSubagents.length
+    ? `${machineSubagents.length} delegated ${machineSubagents.length === 1 ? "task" : "tasks"} in progress`
+    : "No delegated tasks running";
+  if (phoneNotices)
+    return (
+      <PhoneNexusHome ui={ui} snapshot={snapshot} agents={members} before={phoneNotices}
+        census={census.map((one) => ({ ...one, label: PHONE_WORD[one.id] ?? one.label, open: () => openCensus(one.id) }))}
+        doorways={[
+          ...doorways.filter(({ id }) => id !== "settings").map((one) => ({ ...one, open: () => open(one.id, one.section) })),
+          { id: "activity", label: "Agent activity", sub: delegated, Icon: Workflow, testId: "nexus-dashboard-activity", open: () => open("activity") },
+        ]}
+        openAgents={() => open("agents")} openConnection={() => open("settings", "gateway")} openSettings={() => open("settings")} />
+    );
   return (
     <>
       <nav className="nx-census" aria-label="Nexus at a glance">
@@ -820,9 +851,7 @@ function DashboardNavigation({
           <button
             key={id}
             type="button"
-            onClick={() =>
-              id === "channels" ? ui.openConversation("thread", firstChannel) : open(id)
-            }
+            onClick={() => openCensus(id)}
           >
             <span>
               <Icon size={15} aria-hidden="true" />
@@ -938,9 +967,7 @@ function DashboardNavigation({
               <small>
                 {gatewayOffline
                   ? "Reconnect to see delegated tasks"
-                  : machineSubagents.length
-                    ? `${machineSubagents.length} delegated ${machineSubagents.length === 1 ? "task" : "tasks"} in progress`
-                    : "No delegated tasks running"}
+                  : delegated}
               </small>
             </span>
             <ChevronRight size={16} aria-hidden="true" />

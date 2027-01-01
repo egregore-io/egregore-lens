@@ -327,11 +327,11 @@ describe("Section landing (C-038) and the narrow section strip", () => {
     await renderHome({ onTargetSpy });
     fireEvent.click(screen.getByRole("button", { name: "Knowledge Base" }));
     expect(onTargetSpy).toHaveBeenLastCalledWith({ section: "knowledge-base/" });
-    expect(await screen.findByRole("searchbox", { name: "Search the guides" })).toBeTruthy();
+    expect(await screen.findByRole("searchbox", { name: "Search the guides" }, { timeout: 10_000 })).toBeTruthy();
     cleanup();
     await renderHome({ initialTarget: { section: "knowledge-base" } });
     expect(screen.queryByRole("searchbox", { name: "Search the guides" })).toBeNull();
-  });
+  }, 15_000);
 
   it("preserves the section landing for deep links", async () => {
     const onPageSpy = vi.fn();

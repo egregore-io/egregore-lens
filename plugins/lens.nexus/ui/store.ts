@@ -382,6 +382,16 @@ export class NexusStore {
   private offlineReadEpoch: number | undefined;
   private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
+  private initialSource: Promise<void> | null = null;
+
+  // Pane mounts and supervisor events share the same first status request.
+  // Neither may start a Gateway read while Python is selecting bridge mode.
+  waitForInitialSource(selection: Promise<void>): void {
+    this.initialSource = selection;
+    void selection.then(() => {
+      if (this.initialSource === selection) this.initialSource = null;
+    });
+  }
   private refreshFollowUp: {
     promise: Promise<void>;
     resolve: () => void;
@@ -2759,6 +2769,10 @@ export class NexusStore {
 
   private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
     if (this.disposed) return;
+    if (this.initialSource) {
+      await this.initialSource;
+      if (this.disposed) return;
+    }
     const seq = ++this.refreshSeq;
     const recovering = Boolean(this.offlineViewer || confirmedStatus);
     const fleetRevisionAtStart = this.fleetRevision;

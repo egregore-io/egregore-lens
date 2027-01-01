@@ -15,6 +15,7 @@
  *     [--allow-missing-pact]
  */
 
+import { assertBundledPluginsComplete } from "./bundle-electron-nexus.mjs";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -308,6 +309,7 @@ export async function stageWin32NexusRuntime(opts) {
     if (!(await pathExists(path.join(opts.outDir, "acp", "manifest.json")))) {
       throw new Error("Missing acp/manifest.json after staging");
     }
+    await assertBundledPluginsComplete(opts.outDir, { requiredPlugins: ["proxy"], platform: "win32" });
     for (const id of stagedPlugins) {
       await verifyStagedPlugin(path.join(opts.outDir, "plugins", id), id);
     }

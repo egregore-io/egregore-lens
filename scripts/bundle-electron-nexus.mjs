@@ -60,8 +60,11 @@ export async function assertBundledPluginsComplete(
   { requiredPlugins = [], platform = process.platform } = {},
 ) {
   const checkAccess = platform === "win32" ? 0 /* F_OK */ : 1 /* X_OK */;
-  for (const id of requiredPlugins) {
-    const dir = path.join(destDir, "plugins", id);
+  const entries = requiredPlugins.map(id => [id, path.join(destDir, "plugins", id)]);
+  // The supervisor can also discover the standalone mirror when it is shipped.
+  const mirror = path.join(destDir, "nexus-proxy");
+  if (requiredPlugins.includes("proxy") && await pathExists(mirror)) entries.push(["proxy", mirror]);
+  for (const [id, dir] of entries) {
     const manifestPath = path.join(dir, "nexus-plugin.json");
     let plugin;
     try {
@@ -71,6 +74,25 @@ export async function assertBundledPluginsComplete(
     }
     if (plugin?.id !== id || typeof plugin.binary !== "string" || !plugin.binary.trim()) {
       throw new Error(`Bundled plugin ${id} has invalid manifest (id/binary)`);
+    }
+    if (id === "proxy") {
+      const expected = platformBinaryRelPath("bin/nexus-proxy", platform);
+      if (plugin.binary !== expected || !Object.hasOwn(plugin.files ?? {}, expected)) {
+        throw new Error(`Bundled proxy manifest must select and list ${expected} in ${dir}`);
+      }
+      const packagePath = path.join(dir, "package.json");
+      if (await pathExists(packagePath)) {
+        const pkg = JSON.parse(await fs.readFile(packagePath, "utf8"));
+        if (pkg.bin?.["nexus-proxy"] !== expected) {
+          throw new Error(`Bundled proxy package.json must select ${expected} in ${dir}`);
+        }
+      }
+    }
+    for (const rel of Object.keys(plugin.files ?? {})) {
+      if (path.win32.isAbsolute(rel) || rel.split(/[\\/]/).includes("..") ||
+          !(await fs.stat(path.join(dir, rel)).catch(() => null))?.isFile()) {
+        throw new Error(`Bundled plugin ${id} has a missing or invalid manifest file: ${rel}`);
+      }
     }
     const binPath = path.join(dir, plugin.binary);
     let ok = false;
@@ -110,7 +132,7 @@ export async function assertPackagedCompleteness(
 ) {
   const plugins = requiredPlugins ?? versionLock?.bundledPlugins ?? [];
   await assertRequiredRuntimeBinaries(destDir, { platform });
-  await assertBundledPluginsComplete(destDir, { requiredPlugins: plugins, platform });
+  await assertBundledPluginsComplete(destDir, { requiredPlugins: [...new Set(["proxy", ...plugins])], platform });
   await assertNoBundledClaudeBinary(destDir);
 }
 
@@ -430,13 +452,10 @@ export async function bundleElectronNexus({
     "utf8",
   );
 
-  await assertNoBundledClaudeBinary(destDir);
-  if (process.platform === "linux") {
-    await assertPackagedCompleteness(destDir, {
-      requiredPlugins: defaults,
-      platform: process.platform,
-    });
-  }
+  await assertPackagedCompleteness(destDir, {
+    requiredPlugins: defaults,
+    platform: process.platform,
+  });
 
   await auditRelocatableNexus({ destDir, hostRoot: root, versionLock });
 

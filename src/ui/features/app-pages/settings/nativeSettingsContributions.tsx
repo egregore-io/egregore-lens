@@ -49,6 +49,9 @@ const AppearancePage = lazySettingsPage(() =>
 const ArchivedChatsPage = lazySettingsPage(() =>
   import("./ArchivedChatsPage").then((m) => ({ default: m.ArchivedChatsPage })),
 );
+const StoragePage = lazySettingsPage(() =>
+  import("./StoragePage").then((m) => ({ default: m.StoragePage })),
+);
 const BrowserPage = lazySettingsPage(() =>
   import("./BrowserPage").then((m) => ({ default: m.BrowserPage })),
 );
@@ -69,6 +72,7 @@ export const nativeSettingsRenderers: Readonly<
   appearance: AppearancePage,
   archived: ArchivedChatsPage,
   browser: BrowserPage,
+  storage: StoragePage,
   comments: CommentsSettingsPage,
   context: ContextExplorerSettingsPage,
   experimental: ExperimentalPage,
@@ -204,6 +208,20 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
       row("Search engine", "search", ["duckduckgo", "brave search", "address bar"]),
       row("Last visited sites", "visited", ["history", "clear", "privacy"]),
     ],
+  },
+  {
+    id: "core.storage",
+    owner: "core",
+    title: "Storage",
+    description: "What Lens, Nexus and your agents keep on this computer.",
+    category: "core",
+    keywords: ["disk", "space", "recordings", "files", "cache", "logs"],
+    route: { pageId: "storage" },
+    rail: { label: "Storage", icon: "HardDrive", glyph: "▤", order: 26 },
+    dataBoundary: { kind: "local" },
+    render: { componentId: "storage" },
+    sections: [],
+    rows: [],
   },
   {
     id: "core.comments",

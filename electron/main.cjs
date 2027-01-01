@@ -1390,7 +1390,25 @@ function normalizeScriptIdentityForUi(row) {
   return out;
 }
 
+let storageService;
 ipcMain.handle("lens:invoke", (event, command, args) => {
+  if (command === "storage.read") {
+    return answerInvoke(async () => {
+      assertWorkbenchMainFrame(event, "read storage");
+      storageService ??= require("./sharedDiscussionsHost.bundle.cjs").createStorageService({
+        data: resolveLensDataHome(),
+        userData: app.getPath("userData"),
+        plugins: path.join(rootDir, "plugins"),
+        runtime: require("./nexusRuntimeStore.cjs").resolveRuntimeRoot(),
+      });
+      return storageService.read(async () => {
+        const { Storage } = await loadNexusObjects();
+        const answer = await nexusWindows.readLocal(event, binding => Storage.list(binding));
+        if (answer.state !== "done") throw new Error("Storage unavailable");
+        return answer.value;
+      }, args?.refresh === true);
+    }, command, {}, bridge.pending.timeoutMs);
+  }
   if (typeof command === "string" && LOCAL_MESSAGE_READ_COMMANDS.has(command)) {
     const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
     return answerInvoke(

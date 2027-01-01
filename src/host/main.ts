@@ -127,3 +127,4 @@ export const localDiscussionsHost = ({ nexusHome, ...parts }:
     // Bound to one start of Nexus by its endpoint file, which every call looks at. Another login or Gateway ends the visit.
     storage: ({ signal }) => pluginStore(lensPluginIpc(nexusHome), signal, savedNotices(nexusHome)),
   });
+export { createStorageService } from "./storage";

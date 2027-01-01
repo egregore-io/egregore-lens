@@ -1,0 +1,122 @@
+import { lstat, opendir, readFile, statfs } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { StorageEntry, StorageSnapshot } from "../../runtime/storage";
+
+interface Roots {
+  data: string;
+  userData: string;
+  plugins: string;
+  runtime: string;
+}
+type NexusRead = () => Promise<{ entries: readonly StorageEntry[] }>;
+const folders = [
+  ["files", "attachments", "Chat attachments"], ["files", "review-files", "Files under review"],
+  ["files", "comment-files", "Files in comments"], ["cache", "review-renditions", "Review previews"],
+  ["cache", "cache", "Lens cache"], ["logs", "logs", "Lens logs"],
+  ["backups", "backups", "Lens backups"], ["projects", "projects.db", "Projects database"],
+  ["projects", "action_board.db", "Tickets"], ["projects", "review-snapshots", "Review snapshots"],
+] as const;
+const browser = [
+  ["cache", "Cache", "Window cache"], ["cache", "Code Cache", "Code cache"],
+  ["cache", "GPUCache", "Graphics cache"], ["browser", "Partitions", "Browser profiles"],
+  ["browser", "Local Storage", "Site data"], ["downloads", "updates", "Downloaded updates"],
+] as const;
+const safeName = (s: unknown): s is string => typeof s === "string" && /^[a-z0-9][a-z0-9_.-]{0,154}$/i.test(s);
+
+async function plain(path: string) {
+  for (let p = path; ; p = dirname(p)) {
+    const stat = await lstat(p);
+    if (stat.isSymbolicLink()) throw new Error("Linked storage");
+    if (dirname(p) === p) return;
+  }
+}
+
+async function children(path: string) {
+  await plain(path);
+  const names: string[] = [];
+  for await (const entry of await opendir(path)) {
+    if (names.length >= 2000) throw new Error("Too many entries");
+    if (entry.isDirectory() && safeName(entry.name)) names.push(entry.name);
+  }
+  return names.sort();
+}
+
+async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot> {
+  const seen = new Set<string>();
+  const entries: StorageEntry[] = [];
+  const remote = nexus().catch(() => null);
+  let visits = 0;
+  async function add(kind: string, key: string, label: string, paths: string[], owner: string | null = null) {
+    let bytes = 0, files = 0, modifiedAt: number | null = null;
+    const walk = async (path: string, depth: number): Promise<void> => {
+      if (++visits > 250000 || depth > 48) throw new Error("Measurement limit");
+      const stat = await lstat(path, { bigint: true });
+      if (stat.isSymbolicLink()) return;
+      if (stat.isDirectory()) {
+        for await (const child of await opendir(path)) await walk(join(path, child.name), depth + 1);
+      } else if (stat.isFile()) {
+        const identity = stat.dev + ":" + stat.ino;
+        if (seen.has(identity)) return;
+        seen.add(identity);
+        bytes += Number(stat.size);
+        files++;
+        modifiedAt = Math.max(modifiedAt ?? 0, Number(stat.mtimeMs));
+      }
+    };
+    let known = paths.length > 0;
+    for (const path of paths) {
+      try {
+        await plain(path);
+        await walk(path, 0);
+      } catch { known = false; }
+    }
+    entries.push({ key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
+      files: known ? files : null, modifiedAt, inUse: null, former: false });
+  }
+  for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);
+  for (const [kind, file, label] of browser) await add(kind, file, label, [join(roots.userData, file)]);
+  for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
+    const names = await children(dir).catch(() => null);
+    if (!names) await add(kind, kind, kind === "versions" ? "Installed versions" : "Project files", []);
+    for (const name of names ?? []) await add(kind, kind + ":" + name, name, [join(dir, name)], name);
+  }
+  const plugins = await children(roots.plugins).catch(() => null);
+  if (!plugins) await add("plugin", "plugins", "Plugin data", []);
+  for (const id of plugins ?? []) {
+    try {
+      const manifest = join(roots.plugins, id, "lens-plugin.json");
+      await plain(manifest);
+      const stat = await lstat(manifest);
+      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid plugin manifest");
+      const { data } = JSON.parse(await readFile(manifest, "utf8"));
+      const dir = join(roots.data, "plugins", id);
+      for (const { slug } of data?.stores ?? []) {
+        if (!safeName(slug)) continue;
+        await add("plugin", id + ":store:" + slug, slug, [join(dir, slug + ".sqlite3")], id);
+      }
+      for (const { name } of data?.files ?? []) {
+        if (!safeName(name)) continue;
+        await add("plugin", id + ":file:" + name, name, [join(dir, name)], id);
+      }
+    } catch { await add("plugin", id, id, [], id); }
+  }
+  const result = await remote;
+  if (result) entries.push(...result.entries);
+  else for (const kind of ["recording","harness","search","plugin","logs"])
+    await add(kind, "unavailable:" + kind, "Nexus unavailable", []);
+  const disk = await statfs(roots.data).then(s => ({
+    total: s.blocks * s.bsize, free: s.bavail * s.bsize,
+  })).catch(() => null);
+  return { entries, disk, measuredAt: Date.now() };
+}
+
+export function createStorageService(roots: Roots) {
+  let last: StorageSnapshot | undefined;
+  let running: Promise<StorageSnapshot> | undefined;
+  return {
+    read(nexus: NexusRead, refresh: boolean) {
+      if (!refresh && last) return Promise.resolve(last);
+      return running ??= measure(roots, nexus).then(snapshot => last = snapshot).finally(() => { running = undefined; });
+    },
+  };
+}

@@ -592,7 +592,9 @@ process.on("SIGINT", shutdown);
     const dataHome = path.join(tmp, "sandbox-lens-data");
     const observedStates = [];
 
+    const logModeController = require("./logMode.cjs").createLogModeController({ channel: "canary" });
     const sup = createNexusSupervisor({
+      logModeController,
       rootDir: repoRoot,
       dataHome,
       nexusHome,
@@ -652,7 +654,17 @@ process.on("SIGINT", shutdown);
       const exits = events.filter(event => event.event === "lens.nexus.supervisor.exit");
       assert.deepEqual(exits.map(event => event.pid), [firstPid, restarted.pid]);
       assert.equal(exits[0].signal, "SIGKILL");
+      assert.equal(exits[0].level, "error");
       assert.equal(exits[1].reason, "detached_exit");
+      assert.equal(exits[1].level, "info");
+
+      const again = await sup.start();
+      assert.equal(again.state, "healthy");
+      logModeController.setMode("errors");
+      const file = path.join(dataHome, "logs", "lens-nexus.jsonl");
+      const before = readJsonl(file);
+      assert.equal((await sup.stop(3000)).forced, false);
+      assert.deepEqual(readJsonl(file), before);
       assert.ok(names.includes("lens.nexus.supervisor.restart_scheduled"));
       assert.ok(names.includes("lens.nexus.supervisor.stopped"));
       assert.ok(observedStates.includes("restarting"));

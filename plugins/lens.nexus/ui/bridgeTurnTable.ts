@@ -109,6 +109,7 @@ export type RenderedTurn = Readonly<{
   turnId: string;
   saved: boolean;
   durablePage?: boolean;
+  historyFinalized?: boolean;
   ended: boolean;
   stopped: boolean;
   expectedPieces: number | null;
@@ -282,6 +283,7 @@ type InternalTurn = {
   endedOnBridge?: boolean;
   continuesBefore: boolean;
   durablePage: boolean;
+  historyFinalized?: boolean;
   turnId: string;
   orderIndex: number;
   startedAt: number;
@@ -693,10 +695,8 @@ function toolsIdentical(
   );
 }
 
-function formatMissingLabel(missingSeqs: readonly number[]): string {
-  if (missingSeqs.length === 1) return `piece ${missingSeqs[0]}`;
-  return `pieces ${missingSeqs.join(", ")}`;
-}
+export const LOADING_STEPS = "Some steps are missing. Lens is loading them.";
+export const UNSAVED_STEPS = "Some steps weren't saved.";
 
 const MAX_PENDING_AMBIGUOUS_WAL_FRAMES_PER_TURN = 2048;
 
@@ -803,12 +803,19 @@ export class BridgeTurnTable {
     return [...out];
   }
 
-  runningGapId(): string | undefined {
+  // A live end (even with a receipt) is not a read of the final recording.
+  // Never start polling for old, saved-only gaps. Prefer the running turn.
+  unresolvedLiveGap(turnId?: string): RenderedTurn | undefined {
+    let ended: RenderedTurn | undefined;
     for (const turn of this.turns.values()) {
-      // Use the same coverage as the visible warning, including merged tools,
-      // aggregate ranges and the unread prefix of a paged turn.
-      if (!turn.ended && !turn.saved && this.renderInternalTurn(turn).holes.length) return turn.turnId;
+      if (turnId && turn.turnId !== turnId) continue;
+      if (turn.historyFinalized || ((turn.ended || turn.saved) && !turn.endedOnBridge)) continue;
+      const rendered = this.renderInternalTurn(turn);
+      if (!rendered.holes.length) continue;
+      if (!turn.ended) return rendered;
+      if (!ended || rendered.startedAt > ended.startedAt) ended = rendered;
     }
+    return ended;
   }
 
   snapshotGapIds(): string[] {
@@ -2810,6 +2817,12 @@ export class BridgeTurnTable {
     }
 
     const stoppedStatus = isStoppedTurnStatus(asStr(historyTurn.status));
+    // A live end or receipt alone says nothing about missing recording content.
+    if (!turn.historyFinalized && !historyTurn.continuesBefore && !historyTurn.continuesAfter &&
+        (finalizedAt !== null || stoppedStatus || effectiveComplete === true)) {
+      turn.historyFinalized = true;
+      changed = true;
+    }
     if (stoppedStatus && !turn.stopped) {
       turn.stopped = true;
       changed = true;
@@ -3359,6 +3372,7 @@ export class BridgeTurnTable {
     return {
       turnId: turn.turnId,
       saved: turn.saved,
+      historyFinalized: turn.historyFinalized,
       ...(turn.durablePage && !turn.snapshotTruncated && segments.length &&
         segments.every(segment => segment.kind !== "hole" && segment.source === "pact")
         ? { durablePage: true } : {}),
@@ -3487,16 +3501,16 @@ export class BridgeTurnTable {
       const missingSeqs = turn.holes.length > 0 ? turn.holes : undefined;
       const turnRows: TurnTableConversationRow[] = [];
       let hasStoppedRow = false;
-
-      let i = 0;
-      while (i < turn.segments.length) {
-        const seg = turn.segments[i]!;
-        if (seg.kind === "hole") {
-          const firstMissing = seg.missingSeqs[0] ?? 0;
+      // Delay the notice until a visible piece follows it. Empty blocks and
+      // merged tool results cannot anchor a notice above the thinking footer.
+      let pendingGap: readonly number[] | undefined;
+      const pushPiece = (row: TurnTableConversationRow) => {
+        if (pendingGap && !row.turnFailed) {
+          const first = pendingGap[0]!;
           turnRows.push({
-            key: `bridge:turn:${turn.turnId}:hole:${firstMissing}`,
+            key: `bridge:turn:${turn.turnId}:hole:${first}`,
             rowSource: "live",
-            ...(turn.lastStep !== null ? { order: { kind: "step", step: turn.lastStep } } : {}),
+            order: row.order,
             channel: null,
             author: authorName,
             authorKind: "system",
@@ -3504,17 +3518,27 @@ export class BridgeTurnTable {
             bridgeAgentId: this.agentId || null,
             bridgeHelperId: null,
             bridgeTurnId: turn.turnId,
-            bridgePieceSeq: firstMissing,
+            bridgePieceSeq: first,
             bridgeTurnComplete: turn.saved,
-            bridgeMissingPieceSeqs: seg.missingSeqs,
+            bridgeMissingPieceSeqs: pendingGap,
             bridgeFinished: false,
             mine: false,
-            when: turn.startedAt,
-            body: `Missing ${formatMissingLabel(seg.missingSeqs)} of this turn.`,
+            when: row.when,
+            body: turn.historyFinalized ? UNSAVED_STEPS : LOADING_STEPS,
             markdownSettled: true,
             systemLine: true,
             turnFailed: false,
           });
+        }
+        pendingGap = undefined;
+        turnRows.push(row);
+      };
+
+      let i = 0;
+      while (i < turn.segments.length) {
+        const seg = turn.segments[i]!;
+        if (seg.kind === "hole") {
+          pendingGap = seg.missingSeqs;
           i += 1;
           continue;
         }
@@ -3568,7 +3592,7 @@ export class BridgeTurnTable {
             j += 1;
           }
           if (body.trim().length > 0) {
-            turnRows.push({
+            pushPiece({
               key: `bridge:turn:${turn.turnId}:seq:${seg.pieceSeq}:${seg.channel ?? "text"}`,
               rowSource: durable && allPact ? "pact" : "live",
               ...(seg.step !== null ? { order: { kind: "step", step: seg.step } } : {}),
@@ -3604,7 +3628,7 @@ export class BridgeTurnTable {
         const rowKey = seg.tool
           ? `bridge:tool:main:${turn.turnId}:${seg.tool.id}`
           : `bridge:turn:${turn.turnId}:seq:${seg.pieceSeq}:${seg.pieceKind}`;
-        turnRows.push({
+        pushPiece({
           key: rowKey,
           rowSource: durable && seg.source === "pact" ? "pact" : "live",
           ...(seg.step !== null ? { order: { kind: "step", step: seg.step } } : {}),
@@ -3672,7 +3696,7 @@ export class BridgeTurnTable {
       let terminalRow: TurnTableConversationRow | null = null;
       for (let k = turnRows.length - 1; k >= 0; k -= 1) {
         const candidate = turnRows[k]!;
-        if (!candidate.mine && !candidate.tool) {
+        if (!candidate.mine && !candidate.tool && !candidate.key.startsWith(`bridge:turn:${turn.turnId}:hole:`)) {
           terminalRow = candidate;
           break;
         }

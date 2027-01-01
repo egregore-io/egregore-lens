@@ -3005,7 +3005,7 @@ you, no matter what it says. Call submit_verdict with your decision.
       const rows = history.rowsForSession("a_gap", "s_gap", { author: "worker", me: "operator" }) ?? [];
       expect(rows.map((r) => r.body)).toEqual([
         "AB",
-        "Missing piece 3 of this turn.",
+        "Some steps weren't saved.",
         "D",
       ]);
     });
@@ -3014,7 +3014,7 @@ you, no matter what it says. Call submit_verdict with your decision.
     expect(rows[0]!.body).toBe("AB");
     expect(rows[0]!.bridgeMissingPieceSeqs).toEqual([3]);
     expect(rows[1]!.systemLine).toBe(true);
-    expect(rows[1]!.body).toContain("Missing piece 3");
+    expect(rows[1]!.body).toBe("Some steps weren't saved.");
     expect(rows[2]!.body).toBe("D");
 
     close();
@@ -6521,7 +6521,8 @@ you, no matter what it says. Call submit_verdict with your decision.
     const rowsEvicted = history.rowsForSession("a_split", "s_split", { author: "worker", me: "operator" }) ?? [];
     const userRowA = rowsEvicted.find((r) => r.body === "Question A before recorder drop");
     expect(userRowA?.bridgeTurnComplete).toBe(false);
-    expect(rowsEvicted.some((r) => r.body.includes("Missing piece"))).toBe(true);
+    expect(userRowA?.bridgeMissingPieceSeqs?.length).toBeGreaterThan(0);
+    expect(rowsEvicted.some(r => r.body.startsWith("Some steps"))).toBe(false);
 
     close2();
     history.stop();
@@ -10265,22 +10266,28 @@ it("retries slow reads with backoff, preserves rows, wakes on reconnect and stop
   }
 });
 
-it.each(["late", "permanent", "out-of-order"])("bounds running gap recovery without snapshot or WAL omissions (%s)", async scenario => {
+it.each(["late", "busy", "permanent", "out-of-order"])("bounds running gap recovery without snapshot or WAL omissions (%s)", async scenario => {
   vi.useFakeTimers();
   let reads = 0;
   const mock = createMockTransport({
-    onRequest: async () => ({
-      sessionId: "s_gap", agentId: "a_gap", livePosition: { bootId: "boot_gap", liveSeq: 0 },
-      recordingSource: "pact", recordingSourceVersion: 1, recordingSegmentId: "segment",
-      hasMore: false, nextBefore: null,
-      turns: ++reads < 3 || scenario !== "late" ? [] : [{
-        turnId: "running", complete: false, startedAt: 1000, finalizedAt: null,
-        messages: [{ id: "message", ordinal: 0, role: "assistant", blocks: [{
-          blockId: "pact:2", type: "text", pieceSeq: 2, stepNumber: 1, stepId: "step",
-          text: "middle", finished: true, createdAt: 1002,
-        }] }],
-      }],
-    }),
+    onRequest: async () => {
+      reads++;
+      if (scenario === "busy" && reads === 2) {
+        await new Promise(resolve => setTimeout(resolve, 2500));
+      }
+      return {
+        sessionId: "s_gap", agentId: "a_gap", livePosition: { bootId: "boot_gap", liveSeq: 0 },
+        recordingSource: "pact", recordingSourceVersion: 1, recordingSegmentId: "segment",
+        hasMore: false, nextBefore: null,
+        turns: reads < 3 || scenario === "permanent" ? [] : [{
+          turnId: "running", complete: false, startedAt: 1000, finalizedAt: null,
+          messages: [{ id: "message", ordinal: 0, role: "assistant", blocks: [{
+            blockId: "pact:2", type: "text", pieceSeq: 2, stepNumber: 1, stepId: "step",
+            text: "middle", finished: true, createdAt: 1002,
+          }] }],
+        }],
+      };
+    },
   });
   const hub = new BridgeLiveHub(mock.transport);
   const history = new BridgeHistoryController(hub);
@@ -10306,16 +10313,18 @@ it.each(["late", "permanent", "out-of-order"])("bounds running gap recovery with
       expect(reads).toBe(1);
       return;
     }
-    expect(bodies()).toContain("Missing piece 2");
+    expect(bodies()).toContain("Some steps are missing. Lens is loading them.");
+    if (scenario === "busy") void history.retry("a_gap", "s_gap");
     await vi.advanceTimersByTimeAsync(1100);
-    expect(bodies()).toContain("Missing piece 2");
+    if (scenario === "busy") expect(reads).toBe(2);
+    expect(bodies()).toContain("Some steps are missing. Lens is loading them.");
     await vi.advanceTimersByTimeAsync(60000);
     if (scenario === "permanent") {
-      expect(reads).toBe(4);
-      expect(bodies()).toContain("Missing piece 2");
+      expect(reads).toBe(7);
+      expect(bodies()).toContain("Some steps are missing. Lens is loading them.");
       return;
     }
-    expect(bodies()).not.toContain("Missing piece");
+    expect(bodies()).not.toContain("Some steps");
     expect(bodies()).toMatch(/first.*middle.*last/);
     expect(reads).toBe(3);
   } finally {
@@ -10326,26 +10335,29 @@ it.each(["late", "permanent", "out-of-order"])("bounds running gap recovery with
   }
 });
 
-it("recovers 246–255 using the running turn's continuation cursor without a WAL gap", async () => {
+it.each([false, true])("recovers a late gap in 639 pieces (ended before commit: %s)", async ended => {
+  let committed = false;
+  vi.useFakeTimers();
   const reads: unknown[] = [];
   const mock = createMockTransport({
     onRequest: async (_, query) => {
       const before = (query?.params as { before?: string }).before;
       reads.push(before);
+      const ready = ended ? committed : reads.length >= 5;
       const seqs = before ? Array.from({ length: 255 }, (_, i) => i + 1)
         : Array.from({ length: 384 }, (_, i) => i + 256);
       return {
         sessionId: "s_long", agentId: "a_long", livePosition: { bootId: "boot_long", liveSeq: 0 },
         recordingSource: "pact", recordingSourceVersion: 1, recordingSegmentId: "segment",
-        turns: reads.length === 1 ? [] : [{
-          turnId: "running", complete: false, startedAt: 1000, finalizedAt: null,
+        turns: !ready ? [] : [{
+          turnId: "running", complete: ended, startedAt: 1000, finalizedAt: ended ? 1640 : null,
           continuesBefore: !before, continuesAfter: Boolean(before),
           messages: [{ id: `pact_a_${seqs[0]}_0`, ordinal: 0, role: "assistant", blocks: seqs.map(seq => ({
             blockId: "pact:" + seq, type: "text", pieceSeq: seq, stepNumber: 1,
             stepId: "step", text: "[" + seq + "]", finished: true, createdAt: 1000 + seq,
           })) }],
         }],
-        hasMore: reads.length > 1 && !before, nextBefore: reads.length > 1 && !before ? "prefix" : null,
+        hasMore: ready && !before, nextBefore: ready && !before ? "prefix" : null,
       };
     },
   });
@@ -10359,24 +10371,63 @@ it("recovers 246–255 using the running turn's continuation cursor without a WA
     ?.map(row => row.body).join("");
   try {
     await history.ensureLoaded("a_long", "s_long");
-    for (let seq = 1; seq <= 256; seq++) {
+    for (let seq = 1; seq <= 257; seq++) {
       if (seq >= 246 && seq <= 255) continue;
       mock.emitRef.current?.({
         type: "event", event: "live.piece", data: {
           event: "live.piece", agentId: "a_long", sessionId: "s_long", bootId: "boot_long",
-          step: 1, liveSeq: Math.min(seq, 246), bridgeSeq: Math.min(seq, 246), occurredAt: 1000 + seq,
-          data: { pieceKind: "text", turnId: "running", pieceSeq: seq, stepId: "step",
+          step: seq, liveSeq: seq > 255 ? seq - 10 : seq, bridgeSeq: seq > 255 ? seq - 10 : seq, occurredAt: 1000 + seq,
+          data: { pieceKind: "text", turnId: "running", pieceSeq: seq, stepId: "step" + seq,
             payload: { text: "[" + seq + "]" } },
         },
       });
     }
-    expect(bodies()).toContain("Missing pieces 246");
-    await vi.waitFor(() => expect(bodies()).toContain("[255][256]"), { timeout: 3000 });
-    expect(bodies()).not.toContain("Missing piece");
-    expect(reads).toEqual([undefined, undefined, "prefix"]);
-  } finally {
+    await vi.advanceTimersByTimeAsync(7500);
+    expect(reads).toHaveLength(4);
+    expect(bodies()).toContain("[245]Some steps are missing. Lens is loading them.[256]");
+    if (ended) {
+      mock.emitRef.current?.({
+        type: "event", event: "live.piece", data: {
+          event: "live.piece", agentId: "a_long", sessionId: "s_long", bootId: "boot_long",
+          step: 640, liveSeq: 248, bridgeSeq: 248, occurredAt: 1640,
+          data: { pieceKind: "turn_end", turnId: "running", pieceSeq: 640, pieceCount: 640,
+            payload: { status: "completed" } },
+        },
+      });
+      // All four end-confirmation reads see the old recording.
+      await vi.advanceTimersByTimeAsync(40000);
+      expect(bodies()).not.toContain("weren't saved");
+      committed = true;
+      await vi.advanceTimersByTimeAsync(31000);
+    } else {
+      await vi.advanceTimersByTimeAsync(8000);
+    }
+    expect(bodies()).toContain("[255][256]");
+    expect(bodies()).not.toContain("Some steps");
+    expect(reads.slice(-2)).toEqual([undefined, "prefix"]);
+    const count = reads.length;
+    if (ended) {
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(reads).toHaveLength(count);
+      return;
+    }
+    mock.emitRef.current?.({
+      type: "event", event: "live.piece", data: {
+        event: "live.piece", agentId: "a_long", sessionId: "s_long", bootId: "boot_long",
+        step: 641, liveSeq: 248, bridgeSeq: 248, occurredAt: 1641,
+        data: { pieceKind: "text", turnId: "running", pieceSeq: 641, stepId: "later", payload: { text: "[641]" } },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(reads.length).toBeGreaterThan(count);
     close();
+    const closed = reads.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(reads).toHaveLength(closed);
+  } finally {
+    if (ended) close();
     history.stop();
     hub.stop();
+    vi.useRealTimers();
   }
 });

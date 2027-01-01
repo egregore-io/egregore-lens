@@ -2195,7 +2195,11 @@ export class NexusStore {
         }
       }, Math.max(0, ms));
     };
-    const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline;
+    // A local Gateway can answer status before desktop enrollment permits
+    // roster reads. Keep the bounded startup retry alive through that gap.
+    const localRosterPending = () => isLocalHttpGatewayUrl(this.snapshot.status?.gatewayUrl)
+      && this.snapshot.status?.connected && !isRosterCurrentForAuthority(this.snapshot);
+    const connected = () => this.snapshot.status?.connected && !this.snapshot.gatewayOffline && !localRosterPending();
     const update = (starting: boolean, firstStart = false) => {
       if (starting && startupExpired) return;
       const nextFirst = starting && firstStart;
@@ -2350,7 +2354,7 @@ export class NexusStore {
       }
       const adoptedRecovery =
         status.state === "healthy" &&
-        (Boolean(this.snapshot.gatewayOffline) || daemonRestarted);
+        (Boolean(this.snapshot.gatewayOffline) || daemonRestarted || localRosterPending());
       if (!this.snapshot.bootGateway && !adoptedRecovery && (!supervised || status.state !== "healthy")) return;
       // Do not wait for offline backoff. Only the ordinary status + roster
       // refresh establishes a viewer. A negative Python health probe lasts 2s.

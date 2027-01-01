@@ -347,7 +347,18 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       setCheckedAt(result?.checkedAtMs ?? 0);
       setChoices(options);
     }
+    // A first local read can race the bridge enrollment even when the
+    // roster is ready. Retry discovery once, never a launch or send.
+    let discoveryRetry = 0;
     void discover().catch(err => {
+      if (cancelled || !window.lensElectron || !isLocalGateway(gateway)) throw err;
+      return new Promise<void>((resolve, reject) => {
+        discoveryRetry = window.setTimeout(() => {
+          if (cancelled || source(ui.store.getSnapshot()) !== key) return resolve();
+          discover().then(resolve, reject);
+        }, 2100);
+      });
+    }).catch(err => {
       if (!cancelled) {
         const msg = humanErrorMessage(err, "Could not check installed harnesses.");
         setProblem(msg);
@@ -357,7 +368,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       window.clearTimeout(discoverDeadline);
       if (!cancelled) { setDiscovered(key); setLoading(false); }
     });
-    return () => { cancelled = true; window.clearTimeout(discoverDeadline); };
+    return () => { cancelled = true; window.clearTimeout(discoveryRetry); window.clearTimeout(discoverDeadline); };
   }, [ui, ready, attempt, key]);
 
   // The bundled service can take a while on first boot. Do not extend the

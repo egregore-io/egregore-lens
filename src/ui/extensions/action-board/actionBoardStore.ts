@@ -27,7 +27,7 @@ import type {
   ActionItemsGroupIntoStoryInput,
   ActionItemsGroupIntoStoryResult,
 } from "@/runtime/types/projects";
-import { useNotesShownElsewhere } from "./ticketSeats";
+import { notesShownElsewhere, useNotesShownElsewhere } from "./ticketSeats";
 import {
   applyOptimisticTicket,
   beginTicketWrite,
@@ -2773,6 +2773,31 @@ export interface ActionItemUpdatesState {
   refresh: () => Promise<void>;
 }
 
+type ListUpdates = NonNullable<NonNullable<LensRuntimeContract["actionItems"]>["listUpdates"]>;
+const KNOWN_UPDATES = 64;
+const knownUpdates = new WeakMap<ListUpdates, Map<string, ActionItemUpdate[]>>();
+const updatesKey = (itemId: string, without: readonly string[]) => JSON.stringify([itemId, ...without]);
+
+function rememberUpdates(list: ListUpdates, key: string, updates: ActionItemUpdate[]): void {
+  const known = knownUpdates.get(list) ?? new Map<string, ActionItemUpdate[]>();
+  knownUpdates.set(list, known);
+  known.delete(key);
+  known.set(key, updates);
+  for (const oldest of known.keys()) {
+    if (known.size <= KNOWN_UPDATES) break;
+    known.delete(oldest);
+  }
+}
+
+/** The updates a ticket opens with. Known ones are not read again: the open ticket asks anew for itself. */
+export async function readTicketUpdatesAhead(list: ListUpdates, itemId: string): Promise<void> {
+  const without = notesShownElsewhere();
+  const key = updatesKey(itemId, without);
+  if (knownUpdates.get(list)?.has(key)) return;
+  const { updates } = await list(itemId, ...(without.length ? [without] : []));
+  if (Array.isArray(updates) && !knownUpdates.get(list)?.has(key)) rememberUpdates(list, key, updates);
+}
+
 /**
  * Live updates for one ticket: loads on mount / item change, refreshes on
  * `action_items_changed` (covering both in-app and nudged CLI writes), window
@@ -2783,8 +2808,10 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
   const runtime = useLensRuntimeOptional();
   const actionItems = runtime?.actionItems ?? null;
   const without = useNotesShownElsewhere();
-  const [updates, setUpdates] = useState<ActionItemUpdate[]>([]);
-  const [loading, setLoading] = useState<boolean>(Boolean(itemId));
+  const list = actionItems?.listUpdates;
+  const known = () => (itemId && list && knownUpdates.get(list)?.get(updatesKey(itemId, without))) || null;
+  const [updates, setUpdates] = useState<ActionItemUpdate[]>(() => known() ?? []);
+  const [loading, setLoading] = useState<boolean>(() => Boolean(itemId) && !known());
   const [error, setError] = useState<string | null>(null);
 
   const lastSerializedRef = useRef<string>("[]");
@@ -2808,6 +2835,7 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
         if (generationRef.current !== gen) return;
         const list = Array.isArray(result?.updates) ? result.updates : [];
         const serialized = JSON.stringify(list);
+        rememberUpdates(actionItems.listUpdates, updatesKey(itemId, without), list);
         if (serialized !== lastSerializedRef.current) {
           lastSerializedRef.current = serialized;
           setUpdates(list);
@@ -2834,14 +2862,16 @@ export function useActionItemUpdates(itemId: string | null): ActionItemUpdatesSt
 
   useEffect(() => {
     generationRef.current += 1;
-    lastSerializedRef.current = "[]";
-    setUpdates([]);
+    const before = known();
+    lastSerializedRef.current = JSON.stringify(before ?? []);
+    setUpdates(before ?? []);
     setError(null);
     if (!itemId || !actionItems || typeof actionItems.listUpdates !== "function") {
       setLoading(false);
       return;
     }
-    void fetchUpdates({ silent: false });
+    if (before) setLoading(false);
+    void fetchUpdates({ silent: Boolean(before) });
 
     const onRefresh = (event: Event) => {
       if (!boardEventMayAffectItem(event, itemId)) return;

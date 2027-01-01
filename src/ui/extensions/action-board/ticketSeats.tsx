@@ -56,6 +56,9 @@ export function useNotesShownElsewhere(): readonly string[] {
   return shownElsewhere().forms;
 }
 
+/** The same, asked once. */
+export const notesShownElsewhere = (): readonly string[] => shownElsewhere().forms;
+
 export function isNoteShownElsewhere(note: { kind: string; body: string; auto?: boolean }): boolean {
   return note.kind === "note" && !note.auto && shownElsewhere().patterns.some((pattern) => pattern.test(note.body));
 }

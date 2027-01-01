@@ -1370,7 +1370,7 @@ function DashboardSurface({
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
       {/* Workspace navigation stays mounted across project tabs. */}
-      <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined} data-phone-scroll={phone && scope.kind === "project" ? "" : undefined}
+      <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined} data-deco={(scope.kind === "project" && themeScope["data-pc-design"] === "deco") || undefined} data-phone-scroll={phone && scope.kind === "project" ? "" : undefined}
         data-glance={scope.kind === "project" && atAGlance || undefined}
         data-lens-opening-pending={themePending || (!visibleProjectsLoaded && !projectsListError) ? "" : undefined}
         data-theme-pending={themePending ? "true" : undefined}>

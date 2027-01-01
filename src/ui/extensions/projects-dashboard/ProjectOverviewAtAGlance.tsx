@@ -132,7 +132,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
       {header}
     </div>;
   }
-  return <div className="lens-glance pc-workspace">
+  return <div className="lens-glance pc-workspace" data-horizon={props.layout === "horizon" || undefined}>
     {props.layout !== "horizon" ? <ControlLayouts layout={props.layout} projectId={projectId}
       name={detail?.project.name ?? "Project"} actions={actions} unavailable={actionsUnavailable}
       current={current} closed={closed} linked={fleet.sourceUnknown && !fleet.linked?.length ? undefined : fleet.linked?.length}

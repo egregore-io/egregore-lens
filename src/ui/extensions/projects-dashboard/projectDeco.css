@@ -66,7 +66,7 @@
   }
 }
 
-.lens-projects-dashboard-inner[data-project]:has(> [data-pc-design=deco]) {
+.lens-projects-dashboard-inner[data-project][data-deco] {
   background: var(--lens-page, linear-gradient(var(--lens-surface-raised),transparent 13rem), color-mix(in srgb,var(--lens-bg-secondary) 70%,var(--lens-bg-tertiary)));
   & > .pc-dock.lens-projects-tab-row {
     --pc-blue: var(--lens-text-primary);

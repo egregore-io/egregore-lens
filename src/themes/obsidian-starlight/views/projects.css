@@ -40,7 +40,8 @@
         & > small { overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
         & > small > em { color: var(--lens-warning-ink); font-style: normal; }
         & > span[role] { position: absolute; inset: auto 2px .5rem auto; display: flex; gap: .3125rem; & svg { inline-size: 1.25rem; block-size: 1.25rem; } }
-        &:has(> span[role]) > :is(b, small) { padding-inline-end: 5rem; }
+        &:has(> span[role]) { --signs-room: 5rem; }
+        & > :is(b, small) { padding-inline-end: var(--signs-room, 0); }
       }
     }
     &[data-calm] .sl-projects-covers { margin-block-start: -5.5rem; }
@@ -88,7 +89,7 @@
     .sl-view.sl-projects .sl-vista-words h1 { font-size: 2.375rem; }
     .sl-view.sl-projects :is(.sl-projects-needs, .sl-projects-covers, .sl-projects-rest, .sl-project-plates) { margin-inline: .75rem; }
     .sl-view.sl-projects .sl-covers > button > .lens-picture { block-size: 6rem; }
-    .sl-view.sl-projects .sl-covers > button:has(> span[role]) > small { padding-inline-end: 0; }
+    .sl-view.sl-projects .sl-covers > button > small { padding-inline-end: 0; }
     .sl-view.sl-projects .sl-covers > button > span[role] { inset-block-end: 1.5rem; }
     .sl-view.sl-project .sl-project-plates { grid-template-columns: minmax(0, 1fr); }
   }

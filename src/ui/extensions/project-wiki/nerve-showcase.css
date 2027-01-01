@@ -213,13 +213,13 @@
   }
   .lens-nerve-bento:is([data-style="reader"],[data-style="team"]) .lens-nerve-tiles { grid-template-columns: 100%; }
   .lens-nerve-tiles h2 { grid-column: 1/-1; }
-  .lens-nerve-tiles:has(h2) .lens-nerve-tile-open[data-section] {
+  .lens-nerve-tiles[data-titled] .lens-nerve-tile-open[data-section] {
     display: flex; flex-direction: row; align-items: center; justify-content: start; padding: 0; background: none;
   }
-  .lens-nerve-tiles:has(h2) .lens-nerve-tile-open span { display: contents; }
-  .lens-nerve-tiles:has(h2) .lens-nerve-tile-open small { order: 2; margin-left: auto; }
-  .lens-nerve-tiles:has(h2) .lens-nerve-tile-open strong { font-size: inherit; }
-  .lens-nerve-tiles:has(h2) :is(.lens-nerve-art,strong svg) { display: none; }
+  .lens-nerve-tiles[data-titled] .lens-nerve-tile-open span { display: contents; }
+  .lens-nerve-tiles[data-titled] .lens-nerve-tile-open small { order: 2; margin-left: auto; }
+  .lens-nerve-tiles[data-titled] .lens-nerve-tile-open strong { font-size: inherit; }
+  .lens-nerve-tiles[data-titled] :is(.lens-nerve-art,strong svg) { display: none; }
   .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles .lens-nerve-tile-open {
     color: var(--fg); gap: .4em; border-radius: 0;
   }
@@ -369,7 +369,7 @@
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open:not(:first-child) .lens-nerve-art { opacity: .33; }
     .lens-nerve-bento[data-style="mosaic"] .lens-nerve-tile-open .lens-nerve-open-mark { display: none; }
     .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); }
-    .lens-nerve-bento .lens-nerve-tiles:has(h2) { grid-template-columns: 100%; }
+    .lens-nerve-bento .lens-nerve-tiles[data-titled] { grid-template-columns: 100%; }
     .lens-nerve-bento .lens-nerve-feature-meta { gap: .85em; }
     .lens-nerve-bento .lens-nerve-contributors { gap: 6px; }
     .lens-nerve-contributors b { width: 100%; }
@@ -390,8 +390,8 @@
     .lens-nerve-shell .lens-nerve-home:where(:not(.nerve-deco-home)) { grid-template-columns: minmax(0,1fr); gap: 12px; }
     .lens-nerve-home .lens-nerve-home-acts { grid-area: 2/1; font-size: 13px; gap: 10px; justify-content: space-between; }
     .lens-nerve-home .lens-nerve-search-row { grid-area: 3/1; }
-    .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles:has(h2) { grid-template-columns: 100%; }
-    .lens-nerve-home .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles:has(h2) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .lens-nerve-home .lens-nerve-bento[data-style] .lens-nerve-tiles[data-titled] { grid-template-columns: 100%; }
+    .lens-nerve-home .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles[data-titled] { grid-template-columns: repeat(2,minmax(0,1fr)); }
     .lens-nerve-bento[data-style="reader"] .lens-nerve-tiles { gap: 12px; }
   }
 }

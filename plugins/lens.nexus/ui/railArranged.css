@@ -33,11 +33,11 @@
 
   /* The tools of a line lie over its end only while the pointer or the keyboard is there, so no name ever moves. */
   & :is(.nx-row-kebab, .nx-rail-subagents-badge) { display: none; }
+  & .nx-row-kebab.nx-row-kebab.nx-row-kebab svg { display: block; width: 0.875rem; height: 0.875rem; }
   & :is(.nx-sess-row, .nx-chan-item):is(:hover, :has(:focus-visible), :has([data-state="open"])) {
     & .nx-row-kebab { display: grid; place-items: center; flex: none; width: 1.5rem; height: 1.75rem; margin: 0; overflow: visible; opacity: 1; color: var(--lens-text-muted); }
     & .nx-row-kebab:hover { color: var(--lens-text-primary); }
     & .nx-row-kebab:last-child { margin-inline-end: 0.375rem; }
-    & .nx-row-kebab svg { display: block; width: 0.875rem; height: 0.875rem; }
     & .nx-rail-subagents-badge { display: inline-flex; }
     & :is(.nx-sess-open, .nx-chan-row) { padding-inline-end: 0.25rem; }
     & .nx-rail-state:is([data-state="quiet"], [data-state="off"]) { display: none; }

@@ -45,9 +45,8 @@
 }
 .nx-first-role-project label:hover { color: var(--ink); }
 /* No frame after picking. The keyboard gets the line a chosen role has. */
-.nx-first-chat:not([data-pointer]) .nx-first-role-project label:has(select:focus-visible) { color: var(--ink); }
-.nx-first-chat:not([data-pointer]) .nx-first-role-project label:has(select:focus-visible) span { box-shadow: 0 1.5px currentColor; }
-.nx-first-role-project label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nx-first-chat:not([data-pointer]) .nx-first-role-project label:has(select:focus-visible) { color: var(--ink); --chosen-line: 0 1.5px currentColor; }
+.nx-first-role-project label span { box-shadow: var(--chosen-line, none); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nx-first-role-project svg { opacity: .5; flex: none; }
 .nx-first-role-project select {
   position: absolute;

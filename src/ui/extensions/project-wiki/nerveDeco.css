@@ -15,15 +15,22 @@
   font-size: var(--lens-text-sm);
 
   & .lens-project-wiki-title { letter-spacing: -.05em; font-weight: 550; font-size: var(--pc-form-title); }
-  & .lens-nerve-home-acts .lens-nerve-create,
-  & .lens-nerve-feature-meta button {
+  & .lens-nerve-home-acts .lens-nerve-create {
     padding: .74em 1em;
     border-radius: var(--lens-radius-xl);
     background: color-mix(in srgb,var(--fg) 10%,var(--paper));
     color: var(--fg);
   }
+}
 
-  & .nerve-deco {
+[data-pc-design="deco"] .lens-nerve-home {
+  & .nerve-deco.nerve-deco .lens-nerve-feature-meta button {
+    padding: .74em 1em;
+    border-radius: var(--lens-radius-xl);
+    background: color-mix(in srgb,var(--fg) 10%,var(--paper));
+    color: var(--fg);
+  }
+  & .nerve-deco.nerve-deco {
     grid-template-columns: minmax(13rem,.82fr) minmax(0,1.62fr) minmax(17rem,1fr);
     align-items: stretch;
     gap: var(--spacing);
@@ -120,7 +127,9 @@
       & .lens-nerve-feature { min-height: clamp(9rem,24cqb,23rem); }
       & .lens-nerve-art { height: clamp(1.75rem,5cqb,5rem); }
     }
-    & .nerve-deco {
+  }
+  .lens-nerve-shell .lens-nerve-home {
+    & .nerve-deco.nerve-deco.nerve-deco {
       grid-template-columns: minmax(13rem,.82fr) minmax(0,1.62fr) minmax(17rem,1fr);
       & .lens-nerve-feature { min-height: clamp(19rem,48cqb,33rem); }
       & .lens-nerve-recent { grid-column: auto; }

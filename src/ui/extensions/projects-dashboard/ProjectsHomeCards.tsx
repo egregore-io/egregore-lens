@@ -104,7 +104,7 @@ const ProjectCard = memo(function ProjectCard({ row, open, panelId, onToggleExpa
       <span aria-hidden="true" className="ph-cover"><ProjectLandscape index={cover} /></span>
       <span className="ph-card-name">{project.icon && <ProjectsHomeProjectMark project={project} />}{project.name}</span>
       {row.sources != null && <span className="ph-card-meta">
-        <span>{linked || "No sources linked"}</span>
+        <span className="ph-card-linked">{linked || "No sources linked"}</span>
         {purpose && <span className="ph-glimpse">{purpose}</span>}
       </span>}
     </button>

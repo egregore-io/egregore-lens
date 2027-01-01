@@ -49,8 +49,8 @@
   display: flex;
   align-items: center;
 
-  & > span { padding-inline: 0.5rem 0.375rem; font-weight: 500; }
-  &:has([aria-pressed="true"]) > span { color: var(--lens-text-primary); }
+  & > span { padding-inline: 0.5rem 0.375rem; font-weight: 500; color: var(--dock-words, inherit); }
+  &:has([aria-pressed="true"]) { --dock-words: var(--lens-text-primary); }
 }
 @container pane-dock-room (max-width: 35rem) { .pane-dock-group > span { display: none; } }
 @container pane-dock-room (max-width: 26rem) { .pane-dock-group ~ .pane-dock-group, .pane-dock-group + .pane-dock-break { display: none; } }

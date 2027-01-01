@@ -40,7 +40,7 @@ async function writePluginDir(dir, id, binaryRel, content = `stub-${id}`) {
   );
 }
 
-async function createSyntheticPack(root) {
+async function createSyntheticPack(root, proxyBinary = "bin/nexus-proxy.exe") {
   const packDir = path.join(root, "pack");
   await fs.mkdir(path.join(packDir, "npm"), { recursive: true });
   await fs.mkdir(path.join(packDir, "plugins"), { recursive: true });
@@ -57,7 +57,7 @@ async function createSyntheticPack(root) {
   await fs.writeFile(path.join(nativePkg, "acp", "bin", "claude-agent-acp.mjs"), "// acp\n", "utf8");
   await writePluginDir(path.join(nativePkg, "plugins", "identities"), "identities", "bin/nexus-identities.exe");
   await writePluginDir(path.join(nativePkg, "plugins", "mcp-hub"), "mcp-hub", "bin/nexus-mcp-hub.exe");
-  await writePluginDir(path.join(nativePkg, "plugins", "proxy"), "proxy", "bin/nexus-proxy.mjs");
+  await writePluginDir(path.join(nativePkg, "plugins", "proxy"), "proxy", proxyBinary);
   tarGz(nativeSrc, path.join(packDir, "npm", "egregore-nexus-cli-win32-x64-msvc-0.3.0.tgz"));
 
   // Gateway npm tarball
@@ -109,7 +109,7 @@ test("stages win32 runtime with allowMissingPact and refuses missing pact by def
     assert.deepEqual(res.plugins, ["identities", "mcp-hub", "proxy", "accounts", "pact-recorder"]);
     assert.equal((await fs.readFile(path.join(outDir, "NEXUS-VERSION"), "utf8")).trim(), "0.3.0");
     await fs.access(path.join(outDir, "acp", "manifest.json"));
-    await fs.access(path.join(outDir, "nexus-proxy", "bin", "nexus-proxy.mjs"));
+    await fs.access(path.join(outDir, "nexus-proxy", "bin", "nexus-proxy.exe"));
     await fs.access(path.join(outDir, "gateway", "node_modules", "@libsql", "win32-x64-msvc", "index.node"));
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
@@ -138,6 +138,19 @@ test("stages win32 runtime with pact plugin and PACT-MEMORY-COMMIT", async () =>
     assert.ok(res.plugins.includes("pact"));
     assert.equal((await fs.readFile(path.join(outDir, "PACT-MEMORY-COMMIT"), "utf8")).trim(), commit);
     await fs.access(path.join(outDir, "plugins", "pact", "bin", "pact-memory-mcp.exe"));
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Windows staging refuses a JS-only proxy even with matching hashes", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "stage-win32-js-"));
+  try {
+    const packDir = await createSyntheticPack(tmp, "bin/nexus-proxy.mjs");
+    await assert.rejects(
+      stageWin32NexusRuntime({ packDir, outDir: path.join(tmp, "out"), allowMissingPact: true }),
+      /nexus-proxy\.exe/,
+    );
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

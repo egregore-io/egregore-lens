@@ -147,7 +147,7 @@ async function makeCompleteStubRuntime(root, pluginIds) {
     await mkExec(`plugins/${id}/${binRel}`);
     await fs.writeFile(
       path.join(root, `plugins/${id}/nexus-plugin.json`),
-      JSON.stringify({ id, binary: binRel }),
+      JSON.stringify({ id, binary: binRel, files: { [binRel]: "a".repeat(64) } }),
     );
   }
 }
@@ -210,5 +210,47 @@ test("assertPackagedCompleteness requires Rust proxy, mcp-hub, pact-recorder, pl
     await assertPackagedCompleteness(tmp, { requiredPlugins: plugins, platform: "linux" });
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Windows requires the native proxy even alongside a valid JS entry", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lens-win32-complete-"));
+  try {
+    const plugins = ["proxy", "mcp-hub", "pact-recorder"];
+    await makeCompleteStubRuntime(root, plugins);
+    const options = { requiredPlugins: plugins, platform: "win32" };
+    const check = () => assertPackagedCompleteness(root, options);
+    await fs.rename(path.join(root, "bin/nexus-mcp-hub"), path.join(root, "bin/nexus-mcp-hub.exe"));
+    for (const id of plugins) {
+      const dir = path.join(root, "plugins", id);
+      const binary = "bin/nexus-" + id;
+      await fs.rename(path.join(dir, binary), path.join(dir, binary + ".exe"));
+      await fs.writeFile(path.join(dir, "nexus-plugin.json"), JSON.stringify({
+        id, binary: binary + ".exe", files: { [binary + ".exe"]: "a".repeat(64) },
+      }));
+    }
+    await check();
+    const proxy = path.join(root, "plugins/proxy");
+    const manifest = (binary, extra = {}) => fs.writeFile(path.join(proxy, "nexus-plugin.json"),
+      JSON.stringify({ id: "proxy", binary, files: { [binary]: "a".repeat(64), ...extra } }));
+    await manifest("bin/nexus-proxy.mjs");
+    await assert.rejects(check, /nexus-proxy\.exe/);
+    await manifest("bin/nexus-proxy.exe", { "missing.txt": "b".repeat(64) });
+    await assert.rejects(check, /missing\.txt/);
+    await manifest("bin/nexus-proxy.exe");
+    const mirror = path.join(root, "nexus-proxy");
+    await fs.cp(proxy, mirror, { recursive: true });
+    await check();
+    await fs.writeFile(path.join(mirror, "package.json"), JSON.stringify({ bin: { "nexus-proxy": "bin/nexus-proxy.mjs" } }));
+    await assert.rejects(check, /package.json must select/);
+    await fs.writeFile(path.join(mirror, "package.json"), JSON.stringify({ bin: { "nexus-proxy": "bin/nexus-proxy.exe" } }));
+    await check();
+    await fs.rm(path.join(mirror, "bin/nexus-proxy.exe"));
+    await assert.rejects(check, /nexus-proxy\.exe/);
+    await fs.rm(mirror, { recursive: true });
+    await fs.rm(path.join(proxy, "bin/nexus-proxy.exe"));
+    await assert.rejects(check, /nexus-proxy\.exe/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

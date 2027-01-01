@@ -228,20 +228,24 @@ export function ChatPanel({
     if (!currentReply && editing) edit(null);
   }, [currentReply, editing]);
   const trayItems = useMemo(() => phone ? [] : chatQuotes.items, [phone, chatQuotes.items]);
-  const submitMessage = contract.core.composer.submit;
-  const retryOutgoing = contract.core.composer.retryOutgoing;
-  const dismissOutgoing = contract.core.composer.dismissOutgoing;
+  // Every turn reads these actions. They ask for the composer of the moment when they are pressed, so a contract that
+  // is new with each piece of an answer does not draw all turns again.
+  const composerNow = useRef(contract.core.composer);
+  composerNow.current = contract.core.composer;
+  const canAct = composer != null && !contract.core.composer.readonly;
+  const canRetry = contract.core.composer.retryOutgoing !== undefined;
+  const canDismiss = contract.core.composer.dismissOutgoing !== undefined;
   const rowActionsValue = useMemo(
     () =>
-      composer != null && !contract.core.composer.readonly
+      canAct
         ? {
             ...chatQuotes.rowActions,
-            resendMessage: (text: string) => submitMessage({ text }),
-            ...(retryOutgoing ? { retryOutgoing } : {}),
-            ...(dismissOutgoing ? { dismissOutgoing } : {}),
+            resendMessage: (text: string) => composerNow.current.submit({ text }),
+            ...(canRetry ? { retryOutgoing: (rowId: string) => composerNow.current.retryOutgoing?.(rowId) } : {}),
+            ...(canDismiss ? { dismissOutgoing: (rowId: string) => composerNow.current.dismissOutgoing?.(rowId) } : {}),
           }
         : INERT_CHAT_ROW_ACTIONS,
-    [chatQuotes.rowActions, composer, contract.core.composer.readonly, dismissOutgoing, retryOutgoing, submitMessage],
+    [canAct, canDismiss, canRetry, chatQuotes.rowActions],
   );
   const auxQuoteSlot = useChatAuxQuoteSlotState({
     chatId: contract.core.identity.chatId,

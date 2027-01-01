@@ -244,6 +244,14 @@ type ReplyState = {
 };
 type ItemState = { owner: string | null; items: readonly ChatItemReply[] };
 
+/** The map from before as long as it says the same: a message that grows is no other message. */
+function useSameEntries(found: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
+  const kept = useRef(found);
+  const before = kept.current;
+  if (before !== found && (before.size !== found.size || [...found].some(([key, value]) => before.get(key) !== value))) kept.current = found;
+  return kept.current;
+}
+
 // Every added reply is a new instance, however often the same item is added.
 let nextInstance = 0;
 
@@ -587,22 +595,23 @@ export function useChatQuotes({
     return withChatQuotes(contract, capture, clearSent, inFlightRef.current!);
   }, [contract, capture, clearSent, sendable]);
 
-  const navigation = useMemo<ChatQuoteNavigation>(() => {
-    const byMessageId = new Map<string, string>();
+  const byMessageId = useSameEntries(useMemo(() => {
+    const found = new Map<string, string>();
     for (const row of rows) {
       if (row.kind !== "message") continue;
-      byMessageId.set(row.id, row.id);
+      found.set(row.id, row.id);
       const busId = nexusMessageId(row);
-      if (busId && !byMessageId.has(busId)) byMessageId.set(busId, row.id);
+      if (busId && !found.has(busId)) found.set(busId, row.id);
     }
-    return {
-      canReveal: (messageId) => byMessageId.has(messageId),
-      reveal: (messageId) => {
-        const rowId = byMessageId.get(messageId);
-        if (rowId) revealRow(rowId);
-      },
-    };
-  }, [revealRow, rows]);
+    return found;
+  }, [rows]));
+  const navigation = useMemo<ChatQuoteNavigation>(() => ({
+    canReveal: (messageId) => byMessageId.has(messageId),
+    reveal: (messageId) => {
+      const rowId = byMessageId.get(messageId);
+      if (rowId) revealRow(rowId);
+    },
+  }), [byMessageId, revealRow]);
 
   const listItemReplies = useMemo<ChatListItemReplies>(
     () => ({

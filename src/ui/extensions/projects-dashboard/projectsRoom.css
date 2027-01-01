@@ -69,8 +69,8 @@
   .projects-glance-row > span { display: grid; place-items: center; }
   .projects-glance-row svg { width: 17px; height: 17px; }
   .projects-glance-row i { width: 7px; height: 7px; border-radius: 50%; background: var(--lens-danger); }
-  .projects-glance-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lens-text-secondary); font-size: .90625rem; font-weight: 460; }
-  .projects-glance-row:has(i) b { color: var(--lens-text-primary); font-weight: 520; }
+  .projects-glance-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--row-ink, var(--lens-text-secondary)); font-size: .90625rem; font-weight: var(--row-weight, 460); }
+  .projects-glance-row:has(i) { --row-ink: var(--lens-text-primary); --row-weight: 520; }
   .projects-glance-row small { display: none; font-size: inherit; }
   .projects-today[data-calm] { grid-template: "lead lead" minmax(200px, 40fr) "rest rest" minmax(0, 60fr) / minmax(0, 1fr) minmax(0, 1fr); }
   .projects-today[data-calm] .projects-glance { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 0 44px; }

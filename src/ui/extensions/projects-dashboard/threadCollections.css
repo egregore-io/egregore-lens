@@ -111,7 +111,7 @@
     .pc-discussions[data-reading=true] > :is(header,.pc-collections,.pc-sources,.pc-thread-filters,.pc-thread-authors) { display: none; }
     .pc-collections { gap: .55em; }
     .pc-collections button { padding: .8em; }
-    .pc-collections:has(> :nth-child(3)) svg {
+    .pc-collections[data-three] svg {
       width: max(100%,260px); height: 82px; left: auto; right: min(0px,calc(50% - 85px));
       mask-image: linear-gradient(0deg,transparent,black 45%);
     }
@@ -124,9 +124,9 @@
     .pc-discussions .lens-threads-head { gap: .5em; }
     .pc-discussions .lens-threads-head > button { font-size: .9em; padding: .7em .78em; }
     .pc-discussions .lens-threads-head p { font-size: .9em; }
-    .pc-collections:has(> :nth-child(3)) button { padding: .55em; }
-    .pc-collections:has(> :nth-child(3)) strong { font-size: .99em; }
-    .pc-collections:has(> :nth-child(3)) button > span > span { display: none; }
+    .pc-collections[data-three] button { padding: .55em; }
+    .pc-collections[data-three] strong { font-size: .99em; }
+    .pc-collections[data-three] button > span > span { display: none; }
     .pc-thread-status button { font-size: .89em; gap: .35em; }
   }
 }

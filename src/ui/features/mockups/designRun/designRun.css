@@ -341,7 +341,7 @@
 .dr-toast { position: absolute; bottom: 79px; left: 50%; transform: translateX(-50%); background: var(--lens-surface-muted); padding: 8px 14px; border-radius: var(--lens-radius-control); z-index: 18; width: max-content; max-width: 92%; box-shadow: 0 4px 15px color-mix(in srgb, var(--lens-bg-primary) 38%, transparent); pointer-events: none; }
 .dr-stage:not(.is-map) .dr-frame { overflow: clip; }
 .dr-stage:not(.is-map) .dr-art { overflow: auto; pointer-events: auto; }
-.dr-body:has(.dr-notes) .dr-dock .dr-b span { display: none; }
+.dr-body[data-noted] .dr-dock .dr-b span { display: none; }
 .dr-live-board { position: absolute; inset: 0; }
 
 /* breakpoints, measured on the pane. */
@@ -439,9 +439,9 @@
   .dr-dock .dr-b { padding: 0 7px; }
 }
 @container run (min-width: 886px) and (max-width: 1120px) {
-  .dr-body:has(.dr-notes) .dr-head [data-act="compare"] span,
-  .dr-body:has(.dr-notes) .dr-head [data-act="branch"] { display: none; }
-  .dr-body:has(.dr-notes) .dr-head .dr-select { max-width: 97px; }
+  .dr-body[data-noted] .dr-head [data-act="compare"] span,
+  .dr-body[data-noted] .dr-head [data-act="branch"] { display: none; }
+  .dr-body[data-noted] .dr-head .dr-select { max-width: 97px; }
 }
 @container run (min-width: 550px) and (max-width: 670px) {
   .dr-dock .dr-b[data-act="note"] span, .dr-dock .dr-b[data-act="edit"] span { display: inline; }

@@ -2,14 +2,13 @@
   .lens-page-history.lens-dialog-frame:has(.lens-history-comparison) {
     --dialog-width: 86rem;
     & .lens-nerve-dialog-body { grid-template-columns: minmax(0, 1fr); }
-    & .lens-nerve-dialog-body > button { justify-self: start; }
     & .lens-page-versions { grid-template-columns: minmax(12rem, 21%) minmax(0, 1fr); }
-    & .lens-page-versions > div { max-height: 26vh; overflow: auto; }
-    & .lens-page-versions > div > button { gap: var(--lens-space-1); }
-    & .lens-page-versions > div > button[aria-pressed="true"] { color: var(--lens-accent); }
+    & .lens-page-versions > .lens-page-version-list { max-height: 26vh; overflow: auto; }
+    & .lens-page-versions > div > .lens-page-version { gap: var(--lens-space-1); }
+    & .lens-page-versions > div > .lens-page-version[aria-pressed="true"] { color: var(--lens-accent); }
     @media (max-width: 800px) {
       & .lens-page-versions { grid-template-columns: minmax(0, 1fr); }
-      & .lens-page-versions > div { max-height: 18vh; }
+      & .lens-page-versions > .lens-page-version-list { max-height: 18vh; }
     }
   }
   .lens-history-choices {

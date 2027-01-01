@@ -153,9 +153,10 @@ export function NerveShowcase({
       {contributors}
     </section>
   );
+  const titled = ["reader", "focus", "team"].includes(layout);
   const books = (
-    <div className="lens-nerve-tiles">
-      {["reader", "focus", "team"].includes(layout) && <h2>Sections</h2>}
+    <div className="lens-nerve-tiles" data-titled={titled || undefined}>
+      {titled && <h2>Sections</h2>}
       {Array.from(groups, ([id, pages]) => {
         const Symbol = icon(id);
         const count = loaded ? `${pages.length} ${pages.length === 1 ? "page" : "pages"}` : "loading";

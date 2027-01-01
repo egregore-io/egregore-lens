@@ -48,7 +48,7 @@ export function ThreadCollections({ groups, source, onSource, moreDecisions, com
   const recent = groups.slice(0,3);
   const extra = source && !recent.some(item => item.kind === source);
   return <>
-    {!compact && <div className="pc-collections" aria-label="Recently active sources" role="group">
+    {!compact && <div className="pc-collections" data-three={recent.length === 3 || undefined} aria-label="Recently active sources" role="group">
       {recent.map(item => (
         <button type="button" key={item.kind} aria-pressed={source === item.kind}
           aria-label={[sources[item.kind].name, item.open ? item.open + " open · " + total(item) + " total" : total(item) + " closed"].join(" ")}

@@ -170,7 +170,7 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
   }
 
   const dialog = <DialogFrame title="Page history" kind="shows" size="large"
-    overlayClassName="lens-page-history-overlay" panelClassName="lens-page-history" bodyClassName="lens-nerve-dialog-body"
+    overlayClassName="lens-page-history-overlay" panelClassName={history?.state === "ok" ? "lens-page-history" : "lens-page-history lens-page-history-unlisted"} bodyClassName="lens-nerve-dialog-body"
     closeLabel="Close history" onClose={close} returnFocusTo={returnTo} closeDisabled={busy} closeOnOverlayMouseDown={!busy}>
       {current?.reviewable && current.sha256 && (
         <PageApproval {...page} sha256={current.sha256} blocked={busy || !!current.blocked} />
@@ -197,9 +197,9 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
         )}
       </div>)}
       {history?.state === "ok" && <div className="lens-page-versions">
-        <div>
+        <div className="lens-page-version-list">
           {!history.entries.length && <p>No recorded versions.</p>}
-          {history.entries.map(entry => <button key={entry.commit} type="button"
+          {history.entries.map(entry => <button key={entry.commit} type="button" className="lens-page-version"
             aria-pressed={entry.commit === selected?.commit} disabled={busy} onClick={() => { userSelected.current = true; select(entry); }}>
             <strong>{new Date(entry.saved_at ?? entry.recorded_at).toLocaleString()}</strong>
             <span>{historyEntryLabel({writerLabel:entry.writer_label, recordedByLens:entry.recorded_by_lens, source:entry.source})}</span>

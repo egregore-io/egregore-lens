@@ -8,7 +8,7 @@
   & > header {
     padding: 10px 10px 12px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 9px 16px -7px var(--pp-near);
     & > .lens-picture { display: block; inline-size: 100%; block-size: auto; aspect-ratio: 1.9; }
-    & > div { display: grid; gap: .375rem; padding: .75rem .375rem 0; & > * { min-inline-size: 0; } & > div:has(.nx-brief-name) { display: flex; align-items: center; gap: .75rem; & > div:last-child { min-inline-size: 0; } } }
+    & > div { display: grid; gap: .375rem; padding: .75rem .375rem 0; & > * { min-inline-size: 0; } & > div:has(.nx-brief-name) { display: flex; align-items: center; gap: .75rem; --name-room: 0; } & > div > div:last-child { min-inline-size: var(--name-room, auto); } }
     & small { display: block; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
     & .nx-brief-name { font-size: 1.3125rem; }
     /* A key is as wide as its word; what has no room stands on the next line. */

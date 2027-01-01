@@ -6,7 +6,8 @@
 
   & header {
     display: grid; gap: .625rem; margin-block-end: 1rem; & > * { min-inline-size: 0; }
-    & > div:has(.nx-brief-name) { display: flex; align-items: center; gap: .75rem; & > div:last-child { min-inline-size: 0; } }
+    & > div:has(.nx-brief-name) { display: flex; align-items: center; gap: .75rem; --name-room: 0; }
+    & > div > div:last-child { min-inline-size: var(--name-room, auto); }
     & small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     & .nx-brief-name { font-size: 1.5rem; letter-spacing: -.035em; }
     /* A key is as wide as its word; what has no room stands on the next line. */

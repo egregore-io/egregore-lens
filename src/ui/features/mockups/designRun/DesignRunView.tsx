@@ -1976,6 +1976,7 @@ export function DesignRunView(props: DesignRunViewProps) {
     return null;
   })();
 
+  const noted = !rightHosted && (notesOpen || (editing && !compact));
   const notesDockNode = (hosted: boolean) => (
     <NotesDock run={run} resolvedFold={resolvedFold} sourceAgent={props.sourceAgent} onSent={refreshNotes} notes={notes} current={current} layout={hosted ? "panel" : editing && !compact ? "rail" : dockLayout}
       hosted={hosted}
@@ -2029,7 +2030,7 @@ export function DesignRunView(props: DesignRunViewProps) {
         {notesDockNode(true)}
       </WholeScreenRightTab>
       {props.warning ? <p className="dr-warning" role="status">{props.warning}</p> : null}
-      <div className="dr-body" ref={bodyRef} onPointerDownCapture={onBodyPointerDown}>
+      <div className="dr-body" data-noted={noted || undefined} ref={bodyRef} onPointerDownCapture={onBodyPointerDown}>
         {/* the docked Notes overlay a narrow pane with no scrim, so the board stays visible. */}
         {narrow && nav && !leftHosted ? <div data-act="clear" className="dr-scrim" onClick={() => {
           setNav(false);
@@ -2048,7 +2049,7 @@ export function DesignRunView(props: DesignRunViewProps) {
           {dock}
         </main>
         {inspector}
-        {!rightHosted && (notesOpen || (editing && !compact)) ? notesDockNode(false) : null}
+        {noted ? notesDockNode(false) : null}
         {!rightHosted && (notesOpen || editing) && !compact ? (
           <LeaderOverlay bodyRef={bodyRef} linked={linkedId} note={noteById(linkedId)} overlay={narrow}
             onCue={(id) => {

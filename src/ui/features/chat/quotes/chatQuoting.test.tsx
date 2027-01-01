@@ -15,8 +15,15 @@ vi.mock("@/stores/userActions", () => ({
   surfaceUserActionError: vi.fn(),
 }));
 vi.mock("../FooterStatusBar", () => ({ FooterStatusBar: () => null }));
-vi.mock("../lens-copilot", () => ({
-  LensChatHistory: ({ contract }: { contract: ChatContract }) => (
+const seen = vi.hoisted(() => ({ actions: new Set<unknown>(), jumps: new Set<unknown>() }));
+vi.mock("../lens-copilot", async () => {
+  const { useContext } = await import("react");
+  const { ChatRowActionsContext } = await import("./chatReplies");
+  const { ChatQuoteNavigationContext } = await import("./ChatQuoteCards");
+  return { LensChatHistory: ({ contract }: { contract: ChatContract }) => {
+    seen.actions.add(useContext(ChatRowActionsContext));
+    seen.jumps.add(useContext(ChatQuoteNavigationContext));
+    return (
     <section data-testid="transcript">
       {contract.core.transcript.rows.map((row) =>
         row.kind === "message" ? (
@@ -33,12 +40,14 @@ vi.mock("../lens-copilot", () => ({
         ),
       )}
     </section>
-  ),
-}));
+    );
+  } };
+});
 
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatPanel } from "../ChatPanel";
 import { ComposerInput } from "../composer/ComposerInput";
+import type { ChatRowActionsContextValue } from "./chatReplies";
 
 const AT = Date.UTC(2026, 10, 23, 6, 2, 11);
 
@@ -106,6 +115,30 @@ function select(rowId: string, start: number, end: number, endRowId = rowId, end
 function words(rowId: string): HTMLElement {
   return screen.getByTestId(`words-${rowId}`);
 }
+
+it("hands the turns the same actions while an answer grows, and they send with the chat of the moment", () => {
+  seen.actions.clear();
+  seen.jumps.clear();
+  const sends = [vi.fn(), vi.fn(), vi.fn()];
+  const panel = (at: number) => (
+    <ChatPanel
+      contract={createChatPlaneContract().buildConversation({
+        identity: { chatId: "dm:fixer", scope: "primary" },
+        transcript: { rows: [...ROWS, { ...ROWS[0]!, id: "r3", content: "and ".repeat(at + 1) } as ChatStreamRow], messages: [] },
+        composer: { inFlight: true, submit: sends[at]! },
+      })}
+      composer={<ComposerInput />}
+    />
+  );
+  const view = render(panel(0));
+  seen.actions.clear();
+  seen.jumps.clear();
+  view.rerender(panel(1));
+  view.rerender(panel(2));
+  expect([seen.actions.size, seen.jumps.size]).toEqual([1, 1]);
+  void ([...seen.actions][0] as ChatRowActionsContextValue).resendMessage?.("again");
+  expect(sends.map((send) => send.mock.calls.length)).toEqual([0, 0, 1]);
+});
 
 it("cannot use an open Quote menu from the old visit when a new source reuses the row ID", async () => {
   let source = "gateway-a";

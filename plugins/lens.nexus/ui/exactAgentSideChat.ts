@@ -20,6 +20,7 @@ import type {
   ProjectIntegrationOpenTarget,
 } from "./plugin-api";
 import { conversationTitle } from "./runtime";
+import { sameNexus } from "@/lib/nexusIdentity";
 
 export const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
 export const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
@@ -321,13 +322,18 @@ export function classifySideChatBinding(binding: ChatPaneBinding | undefined): S
   };
 }
 
+/** The bridge and the proven address of the Gateway on this computer are one Nexus. */
+function gatewaysAgree(identity: string, param: unknown, localGateway: string | null | undefined): boolean {
+  return param === identity || typeof param === "string" && !!localGateway && sameNexus(param, identity, localGateway);
+}
+
 /**
  * Exact tuple agreement between an exact binding and the surface params the
  * conversation reads its authority from: the same mode, Gateway, agent,
  * session, peer node (local vs exact peer), and no agent-viewpoint (`me`) lane.
  * Display and provenance params (`target`, `view`, `projectId`) are not identity.
  */
-export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Params): boolean {
+export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Params, localGateway?: string | null): boolean {
   const paramNode =
     typeof params.node === "string" && params.node.trim()
       ? params.node.trim().toLowerCase()
@@ -338,7 +344,7 @@ export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Para
     : (params.node === undefined || params.node === "");
   return (
     params.mode === "session" &&
-    params.gatewayUrl === identity.gatewayUrl &&
+    gatewaysAgree(identity.gatewayUrl, params.gatewayUrl, localGateway) &&
     params.agentId === identity.agentId &&
     params.sessionId === identity.sessionId &&
     nodeAgrees &&
@@ -351,7 +357,7 @@ export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Para
  * params: thread mode, the same Gateway and the same name, and no agent
  * session or agent-viewpoint lane. `projectId` is provenance, not identity.
  */
-export function exactThreadParamsAgree(identity: ExactThreadIdentity, params: Params): boolean {
+export function exactThreadParamsAgree(identity: ExactThreadIdentity, params: Params, localGateway?: string | null): boolean {
   const empty = (value: unknown) => value === undefined || value === "";
   const paramThreadId = typeof params.threadId === "string" ? params.threadId : undefined;
   const threadIdAgrees = identity.threadId
@@ -359,7 +365,7 @@ export function exactThreadParamsAgree(identity: ExactThreadIdentity, params: Pa
     : empty(params.threadId);
   return (
     params.mode === "thread" &&
-    params.gatewayUrl === identity.gatewayUrl &&
+    gatewaysAgree(identity.gatewayUrl, params.gatewayUrl, localGateway) &&
     params.target === identity.thread &&
     threadIdAgrees &&
     empty(params.me) &&

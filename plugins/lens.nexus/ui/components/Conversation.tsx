@@ -854,10 +854,10 @@ export function makeConversation(ui: NexusUi) {
       ? snapshot.status.localGatewayUrl ?? snapshot.status.gatewayUrl : null;
     const savedParams = useMemo(() => {
       const saved = props.params.gatewayUrl;
-      if (typeof saved !== "string" || !local) return props.params;
+      if (typeof saved !== "string" || !local || saved === snapshot.status?.gatewayUrl) return props.params;
       const address = nexusAddress(saved, local);
       return saved === address ? props.params : { ...props.params, gatewayUrl: address };
-    }, [props.params, local]);
+    }, [props.params, local, snapshot.status?.gatewayUrl]);
     // Check the persisted pane binding before adapting the live lane address.
     const { agentId: savedAgent, gatewayUrl: savedUrl, mode: savedMode } = savedParams;
     const liveUrl = typeof savedUrl === "string" && typeof savedAgent === "string" &&
@@ -879,8 +879,8 @@ export function makeConversation(ui: NexusUi) {
     const exactThread = bindingKind.kind === "exact-thread" ? bindingKind.identity : null;
     const mismatched =
       bindingKind.kind === "malformed" ||
-      (exact !== null && !exactAgentParamsAgree(exact, savedParams)) ||
-      (exactThread !== null && !exactThreadParamsAgree(exactThread, params));
+      (exact !== null && !exactAgentParamsAgree(exact, savedParams, local)) ||
+      (exactThread !== null && !exactThreadParamsAgree(exactThread, params, local));
     const exactMember =
       exact &&
       !mismatched &&

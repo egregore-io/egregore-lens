@@ -34,6 +34,7 @@ const AGENT_SESSION = { gatewayUrl: GATEWAY, agentId: "a_sender", sessionId: "s_
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
+  window.localStorage.clear();
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   disposers.push(registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn));
 });
@@ -50,11 +51,11 @@ type Member = { name: string; agentId: string; sessionId: string; agent: string;
 
 async function harness(members: Member[] = [
   { name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" },
-], gatewayUrl = GATEWAY) {
+], gatewayUrl = GATEWAY, says: Record<string, unknown> = {}) {
   const roster = { members };
   const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
     if (verb === "status") {
-      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway" };
+      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl, recordingMode: "gateway", ...says };
     }
     if (verb === "members") return roster;
     if (verb === "threads") return { threads: [] };
@@ -169,6 +170,70 @@ describe("exact agent side chat: render, restore and rename", () => {
     const reads = sessionReads(invoke);
     expect(reads.length).toBeGreaterThan(0);
     expect(reads.every((args) => args.agentId === "a_sender" && args.sessionId === "s_1")).toBe(true);
+  });
+
+  const BRIDGE = "bridge://local";
+  const overBridge = (localGatewayUrl: string | null) => ({ gatewayUrl: BRIDGE, localGatewayUrl, recordingMode: "bridge", nodeId: "node_here" });
+  let liveSeq = 0;
+  /** What the bridge tells once Lens has asked for its state. */
+  const tellsRoster = (ui: NexusUi, members: Member[]) => ui.store.applyBridgeRoster({
+    bootId: "boot_here", liveSeq: ++liveSeq, runtimes: [], openQuestionsByAgent: {},
+    viewer: { nodeId: "node_here", localOperatorName: "operator", localOperatorProject: "default" },
+    members: members.map((member) => ({ kind: "agent" as const, role: null, currentWork: null, ...member })),
+  });
+  const SENDER = { name: "sender", agentId: "a_sender", sessionId: "s_1", agent: "claude", presence: "online" };
+
+  it.each(["agent", "channel"])("a first %s chat stays open when the Gateway of this computer comes up after it, and after a restart", async (kind) => {
+    const says: Record<string, unknown> = overBridge(null);
+    const first = await harness(undefined, BRIDGE, says);
+    tellsRoster(first.ui, [SENDER]);
+    const made = first.ui.buildConversationOpenSpec(kind === "agent" ? "session" : "thread", kind === "agent" ? "sender" : "ops");
+    expect([made.params.gatewayUrl, made.chatBinding.target.gatewayUrl]).toEqual([BRIDGE, BRIDGE]);
+    const SideChat = makeConversation(first.ui);
+    render(<SideChat params={made.params} chatBinding={made.chatBinding} active updateParams={() => {}} />);
+    await act(async () => {});
+    const opens = () => {
+      expect(screen.queryByTestId("nexus-side-chat-unavailable")).toBeNull();
+      expect(screen.queryByTestId("nexus-linked-source-unavailable")).toBeNull();
+      expect(screen.getByTestId("nexus-conversation")).toBeTruthy();
+    };
+    opens();
+    says.localGatewayUrl = GATEWAY;
+    await act(async () => { await first.ui.store.refresh(); tellsRoster(first.ui, [SENDER]); });
+    expect(first.ui.store.getSnapshot().status?.localGatewayUrl).toBe(GATEWAY);
+    opens();
+    // The agent has ended by the time Lens is opened again. Its tab may have been saved by either address.
+    for (const gatewayUrl of [BRIDGE, GATEWAY]) {
+      cleanup();
+      const again = await harness([], BRIDGE, says);
+      tellsRoster(again.ui, [{ ...SENDER, presence: "offline" }]);
+      window.localStorage.setItem("lens.bridge.history", "1");
+      vi.spyOn(again.ui.bridgeAgents, "nodeId").mockReturnValue("node_here");
+      vi.spyOn(again.ui.bridgeHistory, "isActive").mockReturnValue(true);
+      const read = vi.spyOn(again.ui.bridgeHistory, "ensureLoaded").mockResolvedValue(undefined as never);
+      const Restored = makeConversation(again.ui);
+      render(<Restored params={{ ...made.params, gatewayUrl }} chatBinding={made.chatBinding} active updateParams={() => {}} />);
+      await act(async () => {});
+      opens();
+      if (kind === "agent") expect(read).toHaveBeenCalledWith("a_sender", "s_1");
+    }
+  });
+
+  it.each([
+    ["this computer by its address and by the bridge", {}, GATEWAY, true],
+    ["another computer", {}, "https://harbour.example", false],
+    ["another Gateway of this computer", {}, "http://127.0.0.1:8888", false],
+    ["another agent", { agentId: "a_implementer" }, GATEWAY, false],
+    ["another session", { sessionId: "s_2" }, GATEWAY, false],
+    ["the same names on another node", { node: "box2" }, GATEWAY, false],
+  ])("tells %s apart while the bridge is used", async (_name, change, gatewayUrl, opens) => {
+    const { ui } = await harness(undefined, BRIDGE, overBridge(GATEWAY));
+    tellsRoster(ui, [SENDER]);
+    const opened = exactAgentSideChatTarget({ ...AGENT_SESSION, gatewayUrl: BRIDGE }, "sender", "project-7");
+    const SideChat = makeConversation(ui);
+    render(<SideChat params={{ ...opened.params, ...change, gatewayUrl }} chatBinding={opened.chatBinding} active updateParams={() => {}} />);
+    await act(async () => {});
+    expect(!screen.queryByTestId("nexus-side-chat-unavailable")).toBe(opens);
   });
 
   it.each([

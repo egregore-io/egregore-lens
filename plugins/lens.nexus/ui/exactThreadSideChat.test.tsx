@@ -160,6 +160,14 @@ describe("exact thread side chat: identity", () => {
     ]) {
       expect(exactThreadParamsAgree(OPS, { ...params, ...change })).toBe(false);
     }
+    // One of this computer, saved by the bridge, and read by the address of its Gateway.
+    const saved = { ...OPS, gatewayUrl: "bridge://local", threadId: "t_ops" };
+    const read = { ...params, threadId: "t_ops" };
+    expect(exactThreadParamsAgree(saved, read, A)).toBe(true);
+    for (const change of [{ gatewayUrl: "http://127.0.0.1:8888" }, { threadId: "t_other" }, { target: "ops-2" }]) {
+      expect(exactThreadParamsAgree(saved, { ...read, ...change }, A)).toBe(false);
+    }
+    expect(exactThreadParamsAgree(saved, read, null)).toBe(false);
   });
 });
 

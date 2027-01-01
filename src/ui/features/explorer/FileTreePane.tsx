@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { ChevronDown, ChevronRight, Eye, FileText, Folder } from "lucide-react";
 import { Button, Input, SkeletonList } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
@@ -14,11 +15,13 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  OpenMenuItems,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { FileTreeNode } from "@/lib/types";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { fileOpenActions } from "./fileOpenActions";
 import { FileRowPeek } from "./FileRowPeek";
 
 const FILE_TREE_ROW_HEIGHT_PX = 26;
@@ -35,10 +38,9 @@ export function FileTreePane({
   activePath,
   followVisit,
   directOpenOnTap,
-  loadingLabel = "Loading Egregore file tree...",
+  loadingLabel = egregoreChatEnabled ? "Loading Egregore file tree..." : "Loading file tree...",
   emptyLabel = "No file manager tree available.",
   onOpenFile,
-  onOpenInRightRail,
   onOpenDefault,
   syncedPaths,
   readingPaths,
@@ -59,7 +61,6 @@ export function FileTreePane({
   loadingLabel?: string;
   emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
-  onOpenInRightRail?: (path: string) => void;
   onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
@@ -210,7 +211,6 @@ export function FileTreePane({
                   collapsed={activeCollapsed.has(row.id)}
                   onToggle={() => toggleCollapsed(row.id)}
                   onOpenFile={onOpenFile}
-                  onOpenInRightRail={onOpenInRightRail}
                   onOpenDefault={onOpenDefault}
                   syncedPaths={syncedPaths}
                   readingPaths={readingPaths}
@@ -243,7 +243,6 @@ function FileTreeRow({
   collapsed,
   onToggle,
   onOpenFile,
-  onOpenInRightRail,
   onOpenDefault,
   syncedPaths,
   readingPaths,
@@ -260,7 +259,6 @@ function FileTreeRow({
   collapsed: boolean;
   onToggle: () => void;
   onOpenFile: (node: FileTreeNode) => void;
-  onOpenInRightRail?: (path: string) => void;
   onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
@@ -275,6 +273,7 @@ function FileTreeRow({
   const inContext = filePath != null && Boolean(syncedPaths?.has(filePath));
   const isReading = filePath != null && Boolean(readingPaths?.has(filePath));
 
+  const open = fileOpenActions(node.path, () => onOpenFile(node), phone);
   const button = (
     <Button
       type="button"
@@ -289,7 +288,7 @@ function FileTreeRow({
       }}
       // Directories collapse/expand on click (real file-tree behavior);
       // files open as a view.
-      onClick={() => (node.is_dir ? onToggle() : onOpenFile(node))}
+      {...(node.is_dir ? { onClick: onToggle } : open.button)}
       title={node.path || node.name}
       variant="ghost"
       style={{ "--file-tree-depth": depth } as CSSProperties}
@@ -341,14 +340,7 @@ function FileTreeRow({
     >
       <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={() => onOpenFile(node)}>
-          Open
-        </ContextMenuItem>
-        {onOpenInRightRail ? (
-          <ContextMenuItem data-desktop-rail-action="" onSelect={() => onOpenInRightRail(path)}>
-            Open in right rail
-          </ContextMenuItem>
-        ) : null}
+        <OpenMenuItems {...open.menu} />
         <ContextMenuItem onSelect={copyPath}>
           Copy path
         </ContextMenuItem>

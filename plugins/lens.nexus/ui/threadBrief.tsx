@@ -329,7 +329,7 @@ export function buildThreadBriefContract({
   const latestEntries = orderedHistory.slice(0, 4);
   const latestSet = new Set(latestEntries);
   const latest = latestEntries.map((entry, index) =>
-    historyArtifact(entry, "latest", index, openThread),
+    historyArtifact(entry, "latest", index, openThread, localOperatorName),
   );
   const dayAgo = Date.now() - 86_400_000;
   const recent = orderedHistory.filter((entry) => entry.when >= dayAgo);
@@ -414,7 +414,7 @@ export function buildThreadBriefContract({
                   artifacts: orderedHistory
                     .slice(4, 20)
                     .map((entry, index) =>
-                      historyArtifact(entry, "earlier", index + 4, openThread),
+                      historyArtifact(entry, "earlier", index + 4, openThread, localOperatorName),
                     ),
                 },
               ]
@@ -427,7 +427,7 @@ export function buildThreadBriefContract({
         if (!needle) return [];
         return orderedHistory
           .filter((entry) =>
-            `${entry.from} ${readableMessage(entry.summary ?? "")} ${readableMessage(entry.body)}`
+            `${entry.from} ${readableMessage(entry.summary ?? "", entry.from === localOperatorName)} ${readableMessage(entry.body, entry.from === localOperatorName)}`
               .toLowerCase()
               .includes(needle),
           )
@@ -436,7 +436,7 @@ export function buildThreadBriefContract({
               entry,
               latestSet.has(entry) ? "latest" : "earlier",
               index,
-              openThread,
+              openThread, localOperatorName,
             ),
           );
       },
@@ -496,6 +496,7 @@ function historyArtifact(
   recency: SessionBriefArtifact["recency"],
   index: number,
   openThread: () => void,
+  localOperatorName: string | null,
 ): SessionBriefArtifact {
   return {
     id: entry.messageId || `${entry.when}:${entry.from}:${index}`,
@@ -503,7 +504,7 @@ function historyArtifact(
     kind: "post",
     recency,
     createdAt: entry.when,
-    sub: readableMessage(entry.summary ?? entry.body),
+    sub: readableMessage(entry.summary ?? entry.body, entry.from === localOperatorName),
     actions: { primary: "view", view: openThread },
   };
 }

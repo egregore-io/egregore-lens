@@ -46,7 +46,6 @@ import {
   remoteNodeOf,
   resolveAgentLiveSubagents,
   offersAgentTerminal,
-  shortSession,
   SIGN_IN_REQUIRED_LABEL,
 } from "./model";
 import {
@@ -329,10 +328,14 @@ function ClassicAgentBrief({
     readonly NexusRuntime[]
   > => {
     if (!liveSource || isRemoteBrief) return [];
-    if (hasLocalRuntimeWatch(ui.ctx, briefGatewayUrl, authority?.agentId ?? briefAgentId)) {
+    const agentId = authority?.agentId ?? briefAgentId;
+    if (hasLocalRuntimeWatch(ui.ctx, briefGatewayUrl, agentId)) {
       return [];
     }
-    if (isBridgeOnlyAuthority(briefGatewayUrl)) {
+    const location = typeof ui.waitForLocalAgentSource === "function"
+      ? await ui.waitForLocalAgentSource(briefGatewayUrl, agentId)
+      : "remote";
+    if (location === "local") {
       if (typeof ui.readAgentRuntimes !== "function") return [];
       try {
         const result = await ui.readAgentRuntimes({
@@ -349,6 +352,9 @@ function ClassicAgentBrief({
         return [];
       }
     }
+    if (isBridgeOnlyAuthority(briefGatewayUrl)) {
+      return [];
+    }
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
@@ -358,7 +364,7 @@ function ClassicAgentBrief({
     } catch {
       return [];
     }
-  }, [name, authority?.agentId, authority?.sessionId, briefGatewayUrl, isRemoteBrief, liveSource, ui, readBinding]);
+  }, [name, authority?.agentId, authority?.sessionId, briefGatewayUrl, isRemoteBrief, liveSource, ui, readBinding, briefAgentId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1211,11 +1217,6 @@ function buildAgentBriefContract({
         id: "runtime",
         title: "Runtime",
         rows: [
-          {
-            label: "Session",
-            value: shortSession(member?.sessionId ?? ""),
-            mono: true,
-          },
           { label: "Transport", value: factRuntime?.transport ?? "—", mono: true },
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },

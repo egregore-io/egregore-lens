@@ -69,7 +69,7 @@
       & strong { font-weight: 540; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       & .pc-thread-people { width: 100%; align-items: center; flex-wrap: nowrap; }
       & .person {
-        font-size: .85em;
+        font-size: max(.85em, var(--lens-text-note));
         padding: 0;
         background: none;
         color: inherit;
@@ -77,8 +77,9 @@
         & svg { height: 1.5em; width: 1.5em; }
         & span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       }
-      & time { margin-left: auto; white-space: nowrap; font-size: .82em; }
+      & time { margin-left: auto; white-space: nowrap; font-size: max(.82em, var(--lens-text-note)); }
       & time, & small { color: var(--lens-text-secondary); }
+      & small { font-size: max(.85em, var(--lens-text-note)); }
     }
     & .pc-thread-detail {
       padding: var(--thread-pad);

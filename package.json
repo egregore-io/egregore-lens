@@ -1,7 +1,7 @@
 {
   "name": "egregore-lens",
   "private": true,
-  "version": "0.1.20",
+  "version": "0.1.21",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -113,7 +113,7 @@
     "@types/react-dom": "^18.3.1",
     "@types/ws": "8.18.2",
     "@vitejs/plugin-react": "^4.3.3",
-    "electron": "^37.8.1",
+    "electron": "44.13.3",
     "jsdom": "^29.1.1",
     "micromark-util-types": "^2.0.2",
     "remark-parse": "^11.0.0",

@@ -42,9 +42,14 @@ import { useOperatorProfile } from "@/stores/extensions/operatorProfile";
 import { ModalDialog } from "@/ui/design/patterns";
 import { OneOf, RowTabs, SettingsLookContext } from "@/ui/design/patterns/settingRows";
 import { useQuietLayout } from "@/lib/lensTheme";
-import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { useListInRail, WindowList } from "@/ui/workbench/wholeScreen";
 import { RailPageList } from "./frame/RailPageList";
 import { PageFrame } from "./frame/PageFrame";
+import { PhonePageList } from "./frame/PhonePageList";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePage } from "@/lib/phoneHistory";
+import { PhoneSections } from "@/ui/design/patterns/phone";
 import type { PageListProps } from "./frame/PageList";
 import { PageHead } from "./frame/PageHead";
 import { ExtensionSurface } from "./frame/ExtensionSurface";
@@ -77,6 +82,7 @@ import {
   rememberedSettingsSection,
   rememberSettingsSection,
   setSettingsProjectId,
+  showSettingsList,
   useSettingsShellState,
 } from "./settings/settingsShellStore";
 
@@ -172,7 +178,7 @@ function SettingsNavigation({
   section: string;
   setSection: (section: string) => void;
 }) {
-  const { closeSettings } = useSettings();
+  const closeSettings = useCloseSettingsTab();
   const contributions = useSettingsPages();
   const [finderOpen, setFinderOpen] = useState(false);
 
@@ -217,13 +223,24 @@ function SettingsNavigation({
   );
 }
 
+/** Leaves Settings: its tab closes, and the tab beside it is in front. */
+function useCloseSettingsTab(): () => void {
+  const { closeSettings } = useSettings();
+  const layout = useLayoutPortOptional();
+  return () => {
+    closeSettings();
+    const tab = Object.values(layout?.state.surfaces ?? {}).find((surface) => surface.kind === "settings");
+    if (tab) layout?.closeSurface(tab.id);
+  };
+}
+
 /** The same pages, groups and search for the list and for the bar of a narrow window. */
 function usePageList(
   contributions: readonly SettingsContribution[],
   section: string,
   setSection: (section: string) => void,
 ): PageListProps {
-  const { closeSettings } = useSettings();
+  const closeSettings = useCloseSettingsTab();
   const { snapshot: profileSnapshot } = useOperatorProfile();
   const profileName =
     profileSnapshot.profile?.name ?? profileSnapshot.fallbackName ?? "You";
@@ -274,7 +291,7 @@ function usePageList(
           current: page.id === activeId,
           indented: isIndentedSettingsContribution(page, contributions),
           testid: `settings-nav-${page.route.pageId}`,
-          onOpen: () => setSection(page.route.pageId),
+          onOpen: () => { showSettingsList(false); setSection(page.route.pageId); },
         };
       }),
     })),
@@ -494,8 +511,13 @@ function SettingsContent({
   const quiet = useQuietSettings();
   const list = usePageList(contributions, section, setSection);
   // The left rail has a half for the open window: then the list stands there and not beside the page.
-  const inRail = useCompanionStands();
+  const inRail = useListInRail();
   const shell = useSettingsShellState();
+  const phone = usePhoneLayout();
+  usePhonePage("settings", phone ? (shell.atList ? "" : section) : null, (key) => {
+    showSettingsList(!key);
+    if (key) setSection(key);
+  });
   const navigation = useNavigationOptional();
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
@@ -624,8 +646,9 @@ function SettingsContent({
     />
   ) : null;
 
+  if (phone && shell.atList) return <PhonePageList {...list} />;
   if (look) return (<>
-    <CompanionContent kind="lists"><RailPageList {...list} /></CompanionContent>
+    <WindowList kind="lists" label="Settings"><RailPageList {...list} /></WindowList>
     <PageFrame list={list} fills={fills} elsewhere={inRail ? "shown" : undefined} here={settingsRailPageFor(contributions, pageId)?.rail.label ?? ""}>
       <SettingsLookContext.Provider value={look}>
         <div className={fills ? "lens-set lens-page-fills" : "lens-set lens-page-col"} ref={contentRef} data-inner={inner || undefined}>
@@ -633,7 +656,8 @@ function SettingsContent({
             <PageHead title={contribution.title} say={contribution.description} drawing={words?.drawing} />
           ) : null}
           {tabbed && !inner ? (
-            <RowTabs label="Sections" items={sections.map((item) => ({ id: item.key, label: item.title }))} value={sectionId} onChange={changeSection} />
+            phone ? <PhoneSections label="Sections" choices={sections.map((item) => ({ id: item.key, label: item.title }))} value={sectionId} onChange={changeSection} />
+              : <RowTabs label="Sections" items={sections.map((item) => ({ id: item.key, label: item.title }))} value={sectionId} onChange={changeSection} />
           ) : null}
           {scoped ? <SettingsProjectPicker quiet projectId={shell.projectId} onChange={setSettingsProjectId} /> : null}
           {body}
@@ -814,7 +838,7 @@ function SettingsCompactNav({
   section: string;
   setSection: (section: string) => void;
 }) {
-  const { closeSettings } = useSettings();
+  const closeSettings = useCloseSettingsTab();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [finderOpen, setFinderOpen] = useState(false);
 

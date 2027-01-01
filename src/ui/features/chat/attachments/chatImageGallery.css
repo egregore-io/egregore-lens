@@ -73,6 +73,8 @@
     cursor: zoom-in;
   }
 
+  video.lens-chat-gallery-image { background: var(--lens-chrome-bg); cursor: default; }
+
   .lens-chat-gallery[data-zoomed] .lens-chat-gallery-image {
     cursor: grab;
   }

@@ -53,18 +53,35 @@ function meant(selector: string): string {
   return selector.slice(from);
 }
 
+/** A selector without what stands in its brackets. */
+function bare(selector: string): string {
+  let deep = 0;
+  return [...selector].filter((sign) => {
+    if (")]".includes(sign)) deep -= 1;
+    const stays = !deep;
+    if ("([".includes(sign)) deep += 1;
+    return stays;
+  }).join("");
+}
+
 // `x:has(y) > *`: the browser cannot tell which elements that touches, so it goes through everything in x
 // again each time something is written or comes in anywhere below. A few of these made up most of what a
 // letter cost. Name what is meant by a class, or put a mark on x.
 const ANY = /^(?:\*|:(?!is\(|where\()[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?)+$/;
 const PAGE = /(?:^|[\s,}])(?::root|html|body|\.lens-app-shell|\.lens-tiled-root|\.lens-chat-shell-root)(?:\[[^\]]*\]|:not\(\[[^\]]*\]\))*:has\(/;
-/** Measured with a letter beside it: 1.3 ms with it and 1.2 without. It looks only at its next neighbour. */
-const CHEAP = [".lens-header-side-tab-area > :has(+"];
+/** `:has(y)` without a name before it is tried on everything around what is meant, up to the whole window. From
+ * then on each part that comes or goes anywhere styles all of the window anew: 27 ms with a long chat in it. */
+const UNNAMED = /(?:^|[\s>+~])\*?:has\(/;
 const rules = files.flatMap(rulesOf);
 const selectors = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "").split(/[{}]/).filter((_part, at, all) => at < all.length - 1).map((part) => part.split(";").at(-1)!.trim());
 
 it("no rule looks into something and then means any element in it", () => {
-  const found = rules.filter(({ own, whole }) => whole.includes(":has(") && ANY.test(meant(own)) && !CHEAP.some((start) => own.includes(start))).map(({ file, whole }) => `${file}: ${whole}`);
+  const found = rules.filter(({ own, whole }) => whole.includes(":has(") && ANY.test(meant(own))).map(({ file, whole }) => `${file}: ${whole}`);
+  expect(found).toEqual([]);
+});
+
+it("what is asked what it holds has a name", () => {
+  const found = rules.filter(({ own }) => UNNAMED.test(bare(own))).map(({ file, whole }) => `${file}: ${whole}`);
   expect(found).toEqual([]);
 });
 

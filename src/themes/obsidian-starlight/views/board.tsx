@@ -8,7 +8,7 @@ const { BoardScroll, NewTicket, Tickets, Toolbar, Tracks } = partsOfLens<BoardOf
 /** The board under its name, with a place over every stage, and every open one wide enough for its name. On a project's own page the page has said the name. */
 export default function Board({ project }: { project: string | null }) {
   return <>
-    <BoardScroll stageRoom={13.75}>
+    <BoardScroll look="obsidian-starlight" stageRoom={13.75}>
       <header className="sl-board-head">{!project && <h1>Board</h1>}<div><Toolbar /></div></header>
       <Tracks />
       <Tickets />

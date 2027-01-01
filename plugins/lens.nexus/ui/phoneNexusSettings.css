@@ -1,0 +1,49 @@
+/* The Nexus pages of Settings on the phone: they flow in the page and in its sheets, without a ground and a scroller of their own. */
+html[data-lens-phone] :is(.nx-pm-shell, .nx-ns-shell, .nx-md-shell) {
+  container-type: normal;
+  display: block;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+  background: none;
+  color: var(--lens-text-readable);
+  font-size: var(--phone-read);
+  & > :is(.nx-pm-pane, .nx-ns-pane) { display: block; width: auto; height: auto; margin: 0; padding: 0; overflow: visible; }
+  & .lens-phone-title { margin-inline: calc(var(--phone-side) * -1); }
+  & :is(.nx-pm-btn, .nx-ns-btn, .nx-md-btn) { min-height: var(--phone-press); padding-inline: 16px; border-radius: var(--lens-radius-full); background: none; box-shadow: inset 0 0 0 1px var(--lens-border-strong); color: var(--lens-text-primary); font-size: 0.96875rem; font-weight: 520; }
+  & :is(.nx-pm-btn, .nx-ns-btn, .nx-md-btn)[data-tone="key"] { background: var(--phone-key-face); box-shadow: none; color: var(--phone-key-ink); }
+  & :is(.nx-pm-btn, .nx-ns-btn, .nx-md-btn)[data-tone="quiet"] { padding-inline: 0; box-shadow: none; color: var(--lens-text-muted); font-weight: 400; }
+  & :is(.nx-pm-btn, .nx-ns-btn, .nx-md-btn)[data-icon-only="true"] { width: var(--phone-press); padding: 0; }
+}
+/* Its rows and headings are those of every list of the phone. */
+html[data-lens-phone] .nx-ns-shell {
+  & .nx-ns-section { margin: 0; padding: 0; border: 0; background: none; & h3 { margin: calc(var(--phone-group-above) - 4px) 0 4px; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; letter-spacing: 0; } }
+  & .nx-ns-section-note { margin: 0 0 6px; color: var(--lens-text-muted); font-size: var(--phone-small); }
+  & .nx-ns-row { min-height: 56px; padding: 6px 0; border: 0; gap: 16px; }
+  & :is(.nx-ns-ic, .nx-ns-face-chip) { width: 22px; height: 22px; border: 0; border-radius: 0; background: none; box-shadow: none; & svg { width: 19px; height: 19px; } }
+  & .nx-ns-nm { color: var(--lens-text-primary); font-size: var(--phone-name); font-weight: 520; line-height: 1.28; }
+  & .nx-ns-sm { font-size: var(--phone-small); line-height: 1.35; }
+  & .nx-ns-hero { min-height: 0; margin: 10px 0 0; padding: 18px 20px; border-radius: var(--phone-sheet-round); background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 0 0 1px var(--lens-border-default); & h2 { font-size: 1.25rem; } }
+  & .nx-ns-seg button { min-height: var(--phone-press); }
+  & .nx-ns-input { min-height: var(--phone-press); font-size: max(16px, 1rem); }
+}
+/* What is left of an account, as a line under its words. */
+.lens-phone-row.phone-account {
+  min-height: 58px;
+  align-items: flex-start;
+  padding-block: 9px 10px;
+  & small { position: relative; overflow: visible; padding-block-end: 10px; }
+  & small::after, & small > i { content: ""; position: absolute; inset: auto auto 0 0; height: 3px; border-radius: 2px; background: var(--lens-text-primary); }
+  & small::after { inline-size: calc(100% + 58px); background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent); }
+  & small > i { z-index: 1; max-width: 100%; }
+  & > .lens-phone-row-end { align-self: center; justify-content: flex-end; width: 44px; margin-inline-start: 14px; }
+  &[data-tone="low"] small > i { background: var(--lens-warning); }
+  &[data-tone="bad"] small > i { background: var(--lens-danger); }
+  &[data-waits] > .lens-phone-row-end { color: var(--lens-warning); }
+}
+.phone-machine > .lens-phone-row-lead { width: 22px; & > svg { width: 19px; height: 19px; } }
+.phone-machine[data-waits] small { color: var(--lens-warning); }
+/* The sheets of these pages: the name stands in the head of the sheet already. */
+:is(.nx-pm-shell, .nx-ns-shell, .nx-md-shell)[data-in-sheet] { padding-block-end: 16px; & > h2:first-child { display: none; } }
+/* The words stand on the left half of the card, the picture of a theme on the right. */
+html[data-lens-phone] .nx-ns-hero-wave { mask: linear-gradient(90deg, transparent 38%, currentColor 82%); }

@@ -22,8 +22,8 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { openReferenceOverlay } from "./chips/referenceOverlay";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
-import { useLayoutPortOptional } from "@/stores/workbench/layout";
-import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLayoutOnPress } from "@/stores/workbench/layout";
+import { useNavigationOnPress } from "@/stores/workbench/navigation/NavigationProvider";
 import { MarkdownPathLink, parseWebLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
 import { isLinkableLocalPath, mayHoldLocalPath, parseLocalFileLink, splitTrailingPathPunctuation } from "@/ui/features/chat/rendering/localFileLink";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
@@ -184,8 +184,8 @@ export function ReferenceLink({ reference, children }: { reference: Reference; c
 }
 
 function KindReferenceLink({ reference, children }: { reference: Reference; children: ReactNode }) {
-  const layout = useLayoutPortOptional();
-  const navigation = useNavigationOptional();
+  const layout = useLayoutOnPress();
+  const navigation = useNavigationOnPress();
   const runtime = useLensRuntimeOptional();
   const openable = Boolean(referenceKind(reference.kind)?.open);
   if (!openable) return <>{children}</>;

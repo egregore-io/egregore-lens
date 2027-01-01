@@ -10,6 +10,7 @@ export type Taken =
   | { state: "refused"; reason: string }
   | { state: "not_reached" | "unknown" };
 export type Outgoing = {
+  expectedBoot?: string;
   agentId: string; text: string;
   /** The number of this message for good. Nexus and Lens find it by this one. */
   number: string;
@@ -29,6 +30,7 @@ export type Incoming = {
 export type Position = { at: number; messageId?: string };
 
 export type Messages = {
+  roster?(expectedBoot: string): Promise<readonly import("../lib/nexusIdentity").AgentLocation[]>;
   send(message: Outgoing): Promise<Taken>;
   /** The message with this number that went to this agent, or null when Nexus has none. */
   find(message: { agentId: string; number: string; since: number }): Promise<string | null>;
@@ -66,10 +68,12 @@ export function nexusMessages(home: string): Messages {
     return { messages: items.flatMap(row => object(row) ? incoming(row) ?? [] : []), more: items.length >= PAGE };
   }
   return {
-    async send({ agentId, text, number, tried, from, metadata }) {
+    async send({ agentId, text, number, tried, from, metadata, expectedBoot }) {
       let answer;
       try {
-        answer = await askNexus(await nexusEndpoint(home), { mode: "command", commandId: randomUUID(), kind: SEND, idempotencyKey: number + ":" + tried,
+        const endpoint = await nexusEndpoint(home);
+        if (expectedBoot && endpoint.daemonBootId !== expectedBoot) return { state: "not_reached" };
+        answer = await askNexus(endpoint, { mode: "command", commandId: randomUUID(), kind: SEND, idempotencyKey: number + ":" + tried,
           params: { to: { verb: "dm", agentId }, body: text, mention: [], metadata: { ...metadata, [NUMBER]: number }, idempotencyKey: number } }, from ?? undefined);
       } catch (error) {
         return { state: error instanceof LensStoreError && error.kind === "not_sent" ? "not_reached" : "unknown" };
@@ -89,6 +93,26 @@ export function nexusMessages(home: string): Messages {
       }
     },
     after: (person, { at, messageId }) => page({ participant: person, afterCreatedAt: at, ...(messageId ? { afterMessageId: messageId } : {}) }),
+    async roster(expectedBoot) {
+      const endpoint = await nexusEndpoint(home);
+      // The signed IPC visit uses the daemon epoch. The roster reports the
+      // event stream UUID in both daemonBootId and livePosition.bootId.
+      if (!expectedBoot || endpoint.daemonBootId !== expectedBoot ||
+          typeof endpoint.nodeId !== "string" || !endpoint.nodeId.trim()) {
+        throw new LensStoreError("unavailable", "Could not confirm local Nexus endpoint");
+      }
+      const { result, error } = await askNexus(endpoint, { mode: "query", method: "agents.roster", params: {} });
+      if (error || !object(result) || result.nodeId !== endpoint.nodeId ||
+          typeof result.daemonBootId !== "string" || !result.daemonBootId.trim() ||
+          !object(result.livePosition) || result.livePosition.bootId !== result.daemonBootId ||
+          !Array.isArray(result.agents)) {
+        throw new LensStoreError("unavailable", "Could not confirm local Nexus agents");
+      }
+      return result.agents.flatMap(row => object(row) && typeof row.agentId === "string" ? [{
+        agentId: row.agentId, local: row.kind === "agent" && row.computer === "local" &&
+          row.node == null && row.computerName == null,
+      }] : []);
+    },
     async name(agentId) {
       const { result } = await askNexus(await nexusEndpoint(home), { mode: "query", method: "agent.show", params: { agentId } });
       const agent = object(result) && object(result.agent) ? result.agent : null;

@@ -155,9 +155,9 @@ describe("openTicket(id, target): the one entry point for links and other surfac
   it("opens the rail through the door a mounted board registered, swapping its tab", () => {
     const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
     expect(openTicket("a")).toBe("rail");
-    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null, undefined, true);
     expect(openTicket("T-2", "rail")).toBe("rail");
-    expect(openInRail).toHaveBeenLastCalledWith("T-2", "task:T-1");
+    expect(openInRail).toHaveBeenLastCalledWith("T-2", "task:T-1", undefined, true);
     unmount();
     // No board mounted: nowhere to open (the caller keeps its own fallback).
     expect(openTicket("a")).toBe("fallback");
@@ -166,7 +166,7 @@ describe("openTicket(id, target): the one entry point for links and other surfac
   it("is the door every entry point without the board goes through (the dashboard's Actionables)", () => {
     const { unmount } = renderHook(() => useOpenTicket({ items: [] }));
     expect(openTicketAnywhere("a", "rail")).toBe("rail");
-    expect(openInRail).toHaveBeenLastCalledWith("T-1", null);
+    expect(openInRail).toHaveBeenLastCalledWith("T-1", null, undefined, true);
     unmount();
     expect(openTicketAnywhere("a", "rail")).toBe("fallback");
   });

@@ -27,6 +27,10 @@ const part = (root: ParentNode, name: string) => root.querySelector<HTMLElement>
 afterEach(cleanup);
 
 describe("PeekShell", () => {
+  it("comes and goes like every small card, with no movement of its own", () => {
+    expect(rule(".lens-hovercard-content.lens-peek")).not.toMatch(/animation/);
+  });
+
   it("keeps the header and foot outside the one scrolling middle", () => {
     render(
       <PeekShell head={<h3>T-842 header</h3>} foot={<div className="lens-peek-foot"><button type="button">Close</button></div>}>

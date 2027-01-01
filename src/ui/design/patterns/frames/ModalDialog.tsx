@@ -25,6 +25,8 @@ export type ModalDialogProps = {
   overlay?: boolean;
   /** Where it stands on a wide window. On a phone every one comes from the bottom. */
   placement?: "center" | "top" | "side" | "sheet";
+  /** `shows`: something to read or look at, on the ground of a pane. Without it the window asks, and lies on a raised ground. */
+  kind?: "shows";
   /** `large` is for something to read or look at, not for a question. */
   size?: "large";
   /** `own`: the content brings its head, its margins and its scrolling. */
@@ -80,6 +82,7 @@ export function ModalDialog({
   open = true,
   overlay = true,
   placement = "center",
+  kind,
   size,
   layout,
   overlayClassName,
@@ -155,6 +158,7 @@ export function ModalDialog({
   const shared = {
     ...theme,
     "data-placement": placement,
+    "data-kind": kind,
     "data-size": size,
     "data-layout": layout,
     role: "dialog",

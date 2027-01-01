@@ -241,7 +241,6 @@
 .nx-att-detail {
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
 }
 
 .nx-att-left {
@@ -650,7 +649,6 @@ button.nx-att-line:hover {
   color: var(--lens-attach-text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
 }
 
 .nx-att-empty {

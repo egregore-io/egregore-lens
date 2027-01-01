@@ -246,7 +246,7 @@ it("builds the rows after the glide of the rail, and never waits for its end lon
   view.rerender(files);
   beginMovement();
   view.rerender(drawn("alpha"));
-  await pass(240);
+  await pass(400);
   expect(list()).toBeNull();
   await pass(40);
   expect(list()).not.toBeNull();

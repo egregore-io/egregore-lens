@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { formatSupportDetails } from "@/lib/humanLabels";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { boardTags } from "./actionBoardListModel";
@@ -85,7 +86,7 @@ const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   description: "Description",
   status: "Status",
   priority: "Priority",
-  egregoreProjectId: "Egregore project",
+  egregoreProjectId: egregoreChatEnabled ? "Egregore project" : "Project",
   trackId: "Track",
   assignee: "Assignee",
   metadata: "Waiting on",
@@ -829,7 +830,7 @@ export function ActionDetail({
                         options={EXECUTION_LABEL}
                       />
                     </div>
-                    <Field label="Egregore project">
+                    <Field label={egregoreChatEnabled ? "Egregore project" : "Project"}>
                       <Select
                         className="lens-board-control"
                         value={draft.egregoreProjectId}
@@ -850,7 +851,7 @@ export function ActionDetail({
                           });
                         }}
                       >
-                        <option value="">No linked Egregore project</option>
+                        <option value="">{egregoreChatEnabled ? "No linked Egregore project" : "No linked project"}</option>
                         {projects.map((project) => (
                           <option key={project.id} value={project.id}>
                             {project.name}

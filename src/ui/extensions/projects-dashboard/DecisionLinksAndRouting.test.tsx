@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const navMock = vi.hoisted(() => ({ to: vi.fn() }));
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>()),
-  useNavigationOptional: () => ({ to: navMock.to }),
+  useNavigationOptional: () => ({ to: navMock.to }), useNavigationOnPress: () => ({ to: navMock.to }),
 }));
 
 import { DecisionAnswerCard } from "./DecisionAnswerCard";

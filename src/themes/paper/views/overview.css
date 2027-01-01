@@ -1,0 +1,76 @@
+@layer lens-features {
+  .overview-dial:has(> .pp-overview) { overflow: hidden; min-block-size: 0; }
+  .pp-view.pp-overview {
+    --od-card: transparent; --od-open: var(--pp-sheet); --od-light: linear-gradient(transparent 0 0); --od-hairline: none; --od-corner: 0px; --od-gap: 0px; --od-pad: 1.25rem; --od-row: 2.75rem; --pp-bend: 22px;
+    position: relative; display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 4fr); block-size: 100%; box-sizing: border-box; padding: .5rem 1px 2rem; overflow: hidden auto;
+
+    /* The first part of the sheet: the photograph fills it, below it are the name and what is left of the roll. */
+    & .pp-face {
+      display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 34rem; background: linear-gradient(90deg, var(--pp-sheet), var(--pp-under)); clip-path: polygon(0 0, 100% var(--pp-bend), 100% calc(100% - var(--pp-bend)), 0 100%);
+      & > .lens-picture { flex: 1; min-block-size: 14rem; }
+      & > div { display: grid; justify-items: start; gap: .625rem; padding: 1.25rem 1.5rem 2.75rem; & > * { min-inline-size: 0; max-inline-size: 100%; } }
+      & .od-headline > p, & .pp-face > div > p { font-size: var(--lens-text-sm); }
+      & h1 { max-inline-size: none; font-size: clamp(1.625rem, 2.9cqw, 2.625rem); letter-spacing: -.04em; overflow-wrap: anywhere; }
+      & .od-keys { flex-wrap: wrap; margin: .25rem 0 0; & button { min-block-size: 2.25rem; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); &[data-main] { background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); } } }
+    }
+    & .pp-leader { display: inline-flex; align-items: center; gap: .375rem; padding: .125rem .5rem .125rem .25rem; border-radius: 4px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 1px 2px var(--pp-far); color: var(--lens-text-primary); font-size: var(--lens-text-note); & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & svg { flex: none; inline-size: 1rem; block-size: 1rem; } }
+    & .pp-stubs { display: flex; inline-size: 100%; & > i { flex: 0 1 20px; block-size: 26px; border: solid var(--pp-line); border-width: 1px 1px 1px 0; border-inline-start: 1px dashed var(--pp-hang); background: var(--pp-3); &[data-off] { border-style: dotted; background: none; } } }
+    & .pp-stages { display: flex; flex-wrap: wrap; gap: .125rem .75rem; & > button { color: var(--lens-text-muted); font-size: var(--lens-text-note); & > b { color: var(--lens-text-primary); font-weight: 540; } &:hover:not(:disabled) { color: var(--lens-text-primary); } } }
+
+    /* The folds: each lies the other way than the one before it. */
+    & .od-room {
+      &:not([data-open]) { filter: drop-shadow(0 10px 9px var(--pp-far)); }
+      grid-template: minmax(0, 1fr) minmax(0, 1fr) / repeat(4, minmax(0, 1fr)); block-size: auto; min-block-size: 0; margin: 0;
+      & > .od-card:not([data-open]) {
+        clip-path: polygon(0 0, 100% var(--pp-bend), 100% calc(100% - var(--pp-bend)), 0 100%); background: linear-gradient(90deg, var(--pp-sheet), var(--pp-under));
+        & > .od-plate { background: none; }
+        & > .od-body { padding: 2.5rem 1.25rem 2.25rem; }
+        & h2 { flex-direction: column; gap: .25rem; color: var(--lens-text-secondary); font-size: var(--lens-text-lead); & > b { font-size: 3.25rem; letter-spacing: -.05em; line-height: 1; } }
+        & header { align-items: flex-start; padding-block-end: .75rem; }
+        & .od-content { border-block-start: 1px dashed var(--pp-line); }
+        & .od-line { border-block-end: 1px dashed var(--pp-line); &:last-child { border: 0; } }
+        & .od-line-text b { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; }
+        /* Three entries, and below them the way to all of them. */
+        & .od-lines > .od-line:nth-child(n + 4) { display: none; }
+        & .od-line { block-size: auto; min-block-size: var(--od-row); padding-block: .5rem; }
+        & .od-turn { position: absolute; inset: auto auto 1.75rem 1.25rem; inline-size: auto; block-size: 1.75rem; margin: 0; border-radius: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--pp-line); text-underline-offset: 4px; & > svg { display: none; } &::after { content: "Show all"; } &:hover { background: none; } }
+        & .od-counts { flex-wrap: wrap; gap: .25rem .75rem; }
+        & .od-jobs { position: absolute; inset: auto 1.25rem 1.75rem auto; block-size: 1.75rem; & > span { display: none; } & .od-link { margin: 0; } }
+        &[data-card="tickets"], &[data-card="changes"] { background: linear-gradient(90deg, var(--lens-surface-selected), var(--pp-sheet) 80%); clip-path: polygon(0 var(--pp-bend), 100% 0, 100% 100%, 0 calc(100% - var(--pp-bend))); }
+        &[data-card="tickets"] { grid-area: 1 / 1 / -1 / 2; } &[data-card="agents"] { grid-area: 1 / 2 / -1 / 3; } &[data-card="changes"] { grid-area: 1 / 3 / -1 / 4; }
+        &[data-card="pages"] { grid-area: 1 / 4 / 2 / 5; clip-path: polygon(0 0, 100% var(--pp-bend), 100% 100%, 0 100%); & > .od-body { padding-block-end: .5rem; } }
+        &[data-card="threads"] { grid-area: 2 / 4 / 3 / 5; clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--pp-bend)), 0 100%); & > .od-body { padding-block-start: .75rem; } & h2 > b { font-size: 2.125rem; } }
+      }
+      /* What needs the person is pinned over the folds. */
+      &[data-waits] {
+        grid-template-rows: 12.5rem minmax(0, 1fr) minmax(0, 1fr); row-gap: 0;
+        & > .od-card[data-card="needs"]:not([data-open]) { grid-area: 1 / 1 / 2 / -1; margin: .75rem 0 .5rem 1.25rem; border-radius: 2px 2px 14px 2px; background: var(--pp-noted); box-shadow: 0 10px 16px -9px var(--pp-near), 0 1px 3px var(--pp-far); clip-path: none; & > .od-plate { box-shadow: none; } & > .od-body { padding: 1rem 1.25rem; } & .od-turn { position: static; & > svg { display: block; } &::after { content: none; } } & h2 { flex-direction: row; & > b { font-size: 1.75rem; } } &::before { content: ""; position: absolute; inset: -8px auto auto 50%; z-index: 2; inline-size: 17px; block-size: 17px; border-radius: 50%; background: var(--pp-pin); box-shadow: 2px 6px 5px -1px var(--pp-near); } }
+        & > .od-card:not([data-open]):is([data-card="tickets"], [data-card="agents"], [data-card="changes"]) { grid-row: 2 / -1; }
+        & > .od-card:not([data-open])[data-card="pages"] { grid-row: 2; } & > .od-card:not([data-open])[data-card="threads"] { grid-row: 3; }
+      }
+    }
+    & .od-card[data-open] > .od-plate { box-shadow: 0 0 0 1px var(--pp-edge), 0 14px 22px -10px var(--pp-near); }
+
+    /* The two weeks as hills of paper, the last day in front. */
+    & .od-hill-ground { fill: color-mix(in oklab, var(--pp-2) calc(100% - var(--near)), var(--pp-1)); opacity: 1; }
+
+    &[data-opened] { display: block; overflow: hidden; & .pp-face { position: absolute; inset: 0; opacity: 0; } & .od-room, & .od-room > .od-card[data-open] { block-size: 100%; min-block-size: 0; } }
+  }
+  @container overview-dial (max-width: 1080px) {
+    .pp-view.pp-overview:not([data-opened]) {
+      display: block;
+      & .pp-face { flex-direction: row; min-block-size: 19rem; & > .lens-picture { min-block-size: 0; inline-size: 50%; } & > div { flex: 1; align-content: center; padding: 1.75rem 1.375rem; } & h1 { font-size: 2.125rem; } }
+      & .od-room { grid-template: 24rem 22rem 14rem / repeat(2, minmax(0, 1fr)); row-gap: 1rem; margin-block-start: 1rem;
+        & > .od-card:not([data-open]) { &[data-card="tickets"] { grid-area: 1 / 1; } &[data-card="agents"] { grid-area: 1 / 2; } &[data-card="changes"] { grid-area: 2 / 1 / -1 / 2; } &[data-card="pages"] { grid-area: 2 / 2; clip-path: polygon(0 0, 100% var(--pp-bend), 100% 100%, 0 100%); } &[data-card="threads"] { grid-area: 3 / 2; margin-block-start: -1rem; } }
+        &[data-waits] { grid-template-rows: 12.5rem 24rem 22rem 14rem; & > .od-card:not([data-open]) { &[data-card="needs"] { margin-inline: 0; } &:is([data-card="tickets"], [data-card="agents"]) { grid-row: 2; } &[data-card="changes"] { grid-row: 3 / -1; } &[data-card="pages"] { grid-row: 3; } &[data-card="threads"] { grid-row: 4; } } }
+      }
+    }
+  }
+  @container overview-dial (max-width: 560px) {
+    .pp-view.pp-overview:not([data-opened]) {
+      --pp-bend: 10px;
+      & .pp-face { flex-direction: column; & > .lens-picture { flex: none; inline-size: 100%; block-size: 12rem; } }
+      & .od-room, & .od-room[data-waits] { display: flex; flex-direction: column; gap: 0; & > .od-card:not([data-open])[data-card] { block-size: 21rem; margin: 0; &[data-card="needs"] { block-size: auto; min-block-size: 11rem; margin-block: .5rem 1rem; } & > .od-body { padding-block: 1.5rem; } } }
+    }
+  }
+}

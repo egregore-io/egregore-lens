@@ -18,7 +18,12 @@ export function discussionName(subject: CommentSubjectInput): string {
 }
 
 /** The comment is there, but some of its agents did not get it. */
-export function sayUnsent(name: string, outcomes: readonly Pick<CommentSendOutcome, "label" | "ok" | "error">[], more: readonly string[] = []): void {
-  const reasons = [...outcomes.flatMap(({ label, ok, error }) => ok ? [] : [`@${label.replace(/^@/, "")}: ${error || "not sent."}`]), ...more];
-  if (reasons.length) sayUnseen(`Your comment on ${name} is saved, but did not reach everybody. ${[...new Set(reasons)].join(" ")}`);
+export function sayUnsent(name: string, outcomes: readonly Pick<CommentSendOutcome, "label" | "ok" | "error" | "pending">[], more: readonly string[] = []): void {
+  const pending = outcomes.filter(outcome => outcome.pending).map(({ label }) => "@" + label.replace(/^@/, ""));
+  const reasons = [...outcomes.flatMap(({ label, ok, error, pending }) => ok || pending ? [] : [`@${label.replace(/^@/, "")}: ${error || "not sent."}`]), ...more];
+  if (pending.length) {
+    toast({ kind: reasons.length ? "error" : "info", durationMs: SHOWN_MS, message: [
+      `Your comment on ${name} is saved. Delivery unconfirmed for ${pending.join(", ")}.`, ...reasons,
+    ].join(" ") });
+  } else if (reasons.length) sayUnseen(`Your comment on ${name} is saved, but did not reach everybody. ${[...new Set(reasons)].join(" ")}`);
 }

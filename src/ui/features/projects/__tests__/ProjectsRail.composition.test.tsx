@@ -9,7 +9,7 @@ import { ProjectsRail } from "../ProjectsRail";
 import { buildRailContract, createUnavailableCapabilities, DEFAULT_HEADER_CHROME } from "@/ui/workbench/contracts";
 import * as extensions from "@/stores/extensions";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
-import { resetRailShellForTests } from "@/stores/workbench/railShell";
+import { resetRailShellForTests, setRailShellMode } from "@/stores/workbench/railShell";
 
 vi.mock("@/plugin/workspaceTicketsDoor", () => ({
   WorkspaceTicketsSlot: () => <div>Workspace ticket list</div>,
@@ -145,9 +145,11 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     expect(view.queryByLabelText("New agent session")).toBeNull();
   });
 
-  it("Projects on the phone bar and Files in More, preserving its selected sub-tab", () => {
+  it("Projects on the phone bar and Files in Workspace, preserving its selected sub-tab", () => {
     build.egregoreChatEnabled = false;
-    railModel.current.surfaces = [{ ownerId: "lens.action-board", surfaceId: "action-board" }];
+    railModel.current.surfaces = [
+      { ownerId: "lens.action-board", surfaceId: "action-board" }, { ownerId: "lens.nexus", surfaceId: "nexus" }];
+    resetRailShellForTests({ narrow: true });
     const id = "files-right";
     const layout = layoutPort.current;
     layout.focusSurface = vi.fn();
@@ -163,13 +165,15 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
       const view = render(<ProjectsRail />);
       expect(view.queryByRole("button", { name: "Files in center" })).toBeNull();
       const nav = view.getByRole("navigation", { name: "Workspace" });
-      expect(within(nav).getAllByRole("button").map(button => button.textContent))
-        .toEqual(["Chats", "Board", "Projects", "More"]);
+      expect(within(nav).getAllByRole("button").map(button => button.getAttribute("aria-label")))
+        .toEqual(["Chats", "Board", "Projects"]);
       fireEvent.click(within(nav).getByRole("button", { name: "Projects" }));
       expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
         "lens.projects", "projects-dashboard", {}, expect.objectContaining({ slot: "main" }));
-      fireEvent.click(within(nav).getByRole("button", { name: "More" }));
-      const menu = launcher();
+      fireEvent.click(within(nav).getByRole("button", { name: "Chats" }));
+      expect(view.getByRole("button", { name: "New session" })).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "Workspace" }));
+      const menu = within(view.getByRole("navigation", { name: "Pages" }));
       expect(menu.getByRole("button", { name: "Mock-ups" })).toBeTruthy();
       expect(menu.queryByRole("button", { name: "Files in center" })).toBeNull();
       const button = menu.getByRole("button", { name: "Files" });
@@ -195,10 +199,8 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     try {
       const view = render(<ProjectsRail />);
       const click = (name:string) => fireEvent.click(screen.getByRole("button", { name }));
-      const more = () => fireEvent.click(dock().getByRole("button", { name: /^More tabs/ }));
-      more();
       expect(screen.queryByText("Show spine")).toBeNull();
-      click("Plugins");
+      click("Installed plugins");
       expect(view.queryByText("Coming soon")).toBeNull();
       expect(view.queryByText("Pinned")).toBeNull();
       expect(screen.queryByLabelText(/pin extension/i)).toBeNull();
@@ -206,7 +208,7 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
       click("Notebook");
       expect(railModel.current.openRailSurface).toHaveBeenCalledWith("notes", "pad");
       expect(view.container.querySelector("[data-phone-more-drawer]")).toBeNull();
-      click("More");
+      act(() => setRailShellMode("expanded"));
       expect(view.getByRole("navigation", { name: "Installed plugins" })).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();

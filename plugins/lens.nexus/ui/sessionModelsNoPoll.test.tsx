@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-/** A failed or unsupported exact-session `/models` read is never retried on a
+/** A failed or unsupported headed Claude `/models` read is never retried on a
  * timer or on runtime telemetry ticks; only `session.model`, a roster change
  * for that session's runtime, or an explicit picker open read it again. */
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { makeConversation } from "./components/Conversation";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
+import models from "../tests/fixtures/session-model-catalog-acp.json";
 import telemetry from "../tests/fixtures/runtime.telemetry.json";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -294,4 +295,91 @@ it("a remembered failure survives ten minutes of roster churn; only a push for i
   startedAt += 60_000;
   await churn(2);
   expect(modelCalls(invoke)).toBe(4);
+});
+
+it.each(["agy", "codex"])("recovers %s models once free without polling a busy session or replaying a choice", async harness => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  let busy = true;
+  const { ui, invoke } = setup(verb => {
+    if (verb === "members") return { members: [{ ...authority, name: target, agent: harness, presence: busy ? "busy" : "online", turnActive: busy }] };
+    if (verb === "models") {
+      if (busy) throw new Error("starting");
+      return { ...models, binding: { ...acpCatalog.binding, runtimeId: authority.sessionId } };
+    }
+  }, () => ({ harness, transport: "acp" }));
+  await act(async () => { await ui.store.refresh(); });
+  const Conversation = makeConversation(ui);
+  const view = render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(modelCalls(invoke)).toBe(1);
+  expect(view.container.querySelector("button.lens-composer-model-chip")).toBeTruthy();
+  busy = false;
+  await act(async () => { await ui.store.refresh(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(35000); });
+  expect(ui.sessionModelSnapshot(target, authority).acpCatalog?.choices.map(choice => choice.id)).toEqual(["m/a", "m/b"]);
+  expect(modelCalls(invoke)).toBe(2);
+});
+
+it("opens the picker during recovery and refreshes the list without closing it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  let ready = false;
+  const { ui, invoke } = setup(verb => {
+    if (verb !== "models") return;
+    if (!ready) throw new Error("resuming");
+    return { ...models, binding: { ...acpCatalog.binding, runtimeId: authority.sessionId } };
+  }, () => ({ harness: "agy", transport: "acp" }));
+  await act(async () => { await ui.store.refresh(); });
+  const Conversation = makeConversation(ui);
+  const view = render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+  const chip = view.container.querySelector("button.lens-composer-model-chip")!;
+  fireEvent.pointerDown(chip, { button: 0, ctrlKey: false });
+  fireEvent.click(chip);
+  await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+  expect(modelCalls(invoke)).toBe(2);
+  ready = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+  expect(modelCalls(invoke)).toBe(3);
+  expect(view.getAllByRole("menuitemcheckbox").length).toBeGreaterThanOrEqual(2);
+});
+
+it.each(["agy", "codex"] as const)("holds a %s program pick during compaction until the session offers it", async harness => {
+  vi.useFakeTimers();
+  let compacting = true;
+  const { ui } = setup(verb => {
+    if (verb === "members") return { members: [{ ...authority, name: target, agent: harness, presence: "online",
+      compacting, compactingSince: compacting ? Date.now() - 34000 : null }] };
+    if (verb === "models") {
+      if (compacting) throw new Error("compacting");
+      return { ...models, binding: { ...acpCatalog.binding, runtimeId: authority.sessionId } };
+    }
+  }, () => ({ harness, transport: "acp" }));
+  vi.spyOn(ui, "readHarnessModels").mockResolvedValue({
+    kind: harness, status: "ok", refreshing: false,
+    models: [{ id: "m/b", name: "Alternate", free: false, requiresSignIn: false, efforts: [] }],
+  });
+  const change = vi.spyOn(ui, "configureSessionModel").mockResolvedValue(undefined);
+  await act(async () => { await ui.store.refresh(); });
+  const Conversation = makeConversation(ui);
+  const view = render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const chip = view.container.querySelector("button.lens-composer-model-chip")!;
+  fireEvent.pointerDown(chip, { button: 0, ctrlKey: false });
+  fireEvent.click(chip);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const item = view.getByRole("menuitemcheckbox", { name: /Alternate/ });
+  fireEvent.pointerDown(item);
+  fireEvent.click(item);
+  await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+  expect(change).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("Waiting for Alternate");
+  view.unmount();
+  const reopened = render(<Conversation params={params} active updateParams={() => {}} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(reopened.container.textContent).toContain("Waiting for Alternate");
+  compacting = false;
+  await act(async () => { await ui.store.refresh(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(35000); });
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(change.mock.calls[0]![1]).toEqual(ui.sessionModelSnapshot(target, authority).acpCatalog?.choices.find(choice => choice.id === "m/b"));
 });

@@ -16,7 +16,7 @@ vi.mock("@/lib/buildFeatures", () => ({ egregoreChatEnabled: false, paneSplittin
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async load => ({
   ...await load<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
   useNavigation: () => ({ to }),
-  useNavigationOptional: () => ({ to }),
+  useNavigationOptional: () => ({ to }), useNavigationOnPress: () => ({ to }),
 }));
 
 afterEach(() => {
@@ -68,10 +68,13 @@ it.each(["desktop", "phone"])("shows a workspace landing for a restored native c
   );
   expect(screen.getByText("Conversation with River")).toBeTruthy();
   expect(container.textContent).not.toContain("Private session");
+  if (device === "phone") {
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open tabs" }));
+  }
   const tabs = device === "phone" ? ".lens-phone-tabs button" : "[role=tab]";
-  const landing = Array.from(container.querySelectorAll(tabs)).find(tab => tab.textContent === "Workspace");
+  const landing = Array.from(document.querySelectorAll(tabs)).find(tab => tab.textContent === "Workspace");
   expect(landing).toBeTruthy();
-  if (device === "phone") container.querySelector("dialog")!.close = vi.fn();
   fireEvent.click(landing!);
   fireEvent.click(screen.getByRole("button", { name: "Open Projects Center" }));
   expect(to).toHaveBeenCalledWith(expect.objectContaining({ kind: "extension-surface", extensionSurfaceId: "projects-dashboard" }));

@@ -14,7 +14,7 @@ const test = vi.hoisted(() => {
 
 vi.mock("@/runtime", () => ({ useLensRuntime: () => test.runtime }));
 vi.mock("@/ui/extensions/host", () => ({
-  useNavigationOptional: () => ({ to: test.to }),
+  useNavigationOptional: () => ({ to: test.to }), useNavigationOnPress: () => ({ to: test.to }),
   registeredExtensionsRevision: () => 1,
   subscribeRegisteredExtensions: () => () => {},
   registeredExtensionIsDisabled: () => false,

@@ -375,7 +375,7 @@ export class BridgeAccountsClient {
     if (answer.state === "refused" && answer.reason) {
       throw new Error(redactAccountString(answer.reason));
     }
-    throw new Error(fallbackMessage);
+    throw new Error(`${fallbackMessage} (${answer.state})`);
   }
 
   async listAccounts(): Promise<AccountsListResponse> {

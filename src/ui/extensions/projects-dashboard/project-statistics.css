@@ -35,7 +35,7 @@
   .project-statistics small { font-size: .92em }
   .project-statistics header p { margin-top: .4em }
   .project-statistics .range { background: var(--layer); gap: .15em; padding: .25em; border-radius: .85em }
-  .project-statistics .range button,.project-statistics button.info { padding: .52em .86em; border-radius: .65em; font-size: .95em }
+  .project-statistics .range button,.project-statistics button.info { padding: .52em .86em; border-radius: .65em; font-size: max(.95em, var(--lens-text-note)) }
   .project-statistics button.info { color: var(--a); background: var(--tint); margin-left: auto }
   .project-statistics .statistics-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: 1.12em }
   .project-statistics article,.project-statistics aside { background: var(--layer); border-radius: 1.4em; padding: 1.55em; min-width: 0 }
@@ -68,7 +68,7 @@
   .project-statistics .entry:hover .name { color: var(--a) }
   .project-statistics .track { height: .53em; flex: 1; background: var(--tile); border-radius: 2em; overflow: hidden }
   .project-statistics .track i { display: block; height: 100%; border-radius: 2em; background: var(--a) }
-  .project-statistics .tag { display: inline-block; font-size: .83em; background: var(--tile); padding: .25em .8em; border-radius: 3em; color: var(--dim) }
+  .project-statistics .tag { display: inline-block; font-size: max(.83em, var(--lens-text-note)); background: var(--lens-bg-active); padding: .25em .8em; border-radius: 3em; color: var(--dim) }
   .project-statistics .agents p,.project-statistics .builds p,.project-statistics .proxy p,.project-statistics .reviews p { margin: .7em 0 }
   .project-statistics .score { display: flex; justify-content: space-between; gap: .6em; margin-top: auto }
   .project-statistics .score button { padding: .8em; flex: 1; text-align: left; border-radius: .8em; background: var(--tile) }
@@ -99,7 +99,6 @@
   .project-statistics .score b { font-size: 1.05em }
   .project-statistics .reviews p { font-size: .9em }
   .project-statistics .row { gap: .55em }
-  .project-statistics .tag { font-size: .78em }
   }
   .project-statistics nav .link { color: var(--dim); font-weight: 400; display: flex; align-items: center; gap: .7em; text-align: start }
   .project-statistics nav .link i { font-style: normal; font-size: 1.2em; color: var(--a) }

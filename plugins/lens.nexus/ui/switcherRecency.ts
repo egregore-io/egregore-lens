@@ -39,7 +39,11 @@ export function switcherRanking(
 export const DM_RECENCY_TIMEOUT_MS = 8_000;
 const MAX_AGE_MS = 60_000;
 type Cached = { scope: string; signal: string; at: number; times: DmTimes };
+type CachedFailure = { scope: string; at: number };
+type Inflight = { key: string; promise: Promise<DmTimes> };
 let lastTimes = new WeakMap<NexusUi["store"], Cached>();
+let lastFailure = new WeakMap<NexusUi["store"], CachedFailure>();
+let inflight = new WeakMap<NexusUi["store"], Inflight>();
 
 function parseTimes(raw: unknown): DmTimes | null {
   if (!raw || typeof raw !== "object") return null;
@@ -68,34 +72,59 @@ export function useSwitcherRecency(ui: NexusUi, gateway: string | null, offline:
     const previous = lastTimes.get(ui.store);
     if (!gateway || offline || roster === "[]" || (!hasBridgeRead && typeof invoke !== "function")) return;
     if (previous?.scope === scope && previous.signal === signal && Date.now() - previous.at < MAX_AGE_MS) return;
+    const failure = lastFailure.get(ui.store);
+    if (failure?.scope === scope && Date.now() - failure.at < MAX_AGE_MS) {
+      setFailed(scope);
+      return;
+    }
     let live = true;
     const timer = setTimeout(() => {
       live = false;
+      lastFailure.set(ui.store, { scope, at: Date.now() });
       setFailed(scope);
     }, DM_RECENCY_TIMEOUT_MS);
-    async function refresh() {
-      try {
-        const requestedNames = JSON.parse(roster) as string[];
-        const raw = hasBridgeRead
-          ? await ui.readDmRecency({ expectedGatewayUrl: gateway, names: requestedNames })
-          : await ui.ctx.backend.invoke(
-              "dm_recency",
-              { expectedGatewayUrl: gateway, names: requestedNames },
-              { read: true },
-            );
+    async function refresh(): Promise<DmTimes> {
+      const requestedNames = JSON.parse(roster) as string[];
+      const raw = hasBridgeRead
+        ? await ui.readDmRecency({ expectedGatewayUrl: gateway, names: requestedNames })
+        : await ui.ctx.backend.invoke(
+            "dm_recency",
+            { expectedGatewayUrl: gateway, names: requestedNames },
+            { read: true },
+          );
+      const times = parseTimes(raw);
+      if (!times) throw new Error("Invalid DM recency");
+      return times;
+    }
+    const key = `${scope}\n${signal}`;
+    const existing = inflight.get(ui.store);
+    let pending: Promise<DmTimes>;
+    if (existing?.key === key) {
+      pending = existing.promise;
+    } else {
+      pending = refresh();
+      inflight.set(ui.store, { key, promise: pending });
+      void pending.finally(() => {
+        if (inflight.get(ui.store)?.promise === pending) inflight.delete(ui.store);
+      }).catch(() => {});
+    }
+    void pending.then(
+      (times) => {
         if (!live) return;
-        const times = parseTimes(raw);
-        if (!times) throw new Error("Invalid DM recency");
+        clearTimeout(timer);
+        lastFailure.delete(ui.store);
         lastTimes.set(ui.store, { scope, signal, times, at: Date.now() });
         setFailed(null);
         redraw(n => n + 1);
-      } catch {
-        if (live) setFailed(scope);
-      } finally {
+      },
+      () => {
         clearTimeout(timer);
-      }
-    }
-    void refresh();
+        if (live) {
+          lastFailure.set(ui.store, { scope, at: Date.now() });
+          setFailed(scope);
+        }
+      },
+    );
     return () => { live = false; clearTimeout(timer); };
   }, [ui, gateway, offline, roster, scope, signal]);
   if (cached?.scope === scope) return { state: "ready", times: cached.times };
@@ -113,4 +142,6 @@ export function useSwitcherRecency(ui: NexusUi, gateway: string | null, offline:
 
 export function resetSwitcherRecencyForTest(): void {
   lastTimes = new WeakMap();
+  lastFailure = new WeakMap();
+  inflight = new WeakMap();
 }

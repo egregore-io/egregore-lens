@@ -34,7 +34,7 @@
   .lens-nerve-approval {grid-column:1/-1;min-inline-size:0}
   .lens-page-versions {display:grid;gap:var(--lens-space-4);grid-template-columns:minmax(10rem,1fr) minmax(0,2fr)}
   .lens-page-versions > div > button {display:grid;gap:var(--lens-space-1);width:100%;text-align:left;color:var(--lens-text-primary);padding:var(--lens-space-2);border-radius:var(--lens-radius-md);border:none;background:none;font-size:var(--lens-text-sm);cursor:pointer;overflow-wrap:anywhere}
-  .lens-page-versions > div > button > small {color:var(--lens-text-secondary)}
+  .lens-page-versions > div > button > small {font-size:var(--lens-text-note);color:var(--lens-text-secondary)}
   .lens-page-versions > div > button[aria-pressed="true"] {background:var(--lens-accent-wash)}
   @media (max-width:620px) {
     .lens-page-versions {grid-template-columns:minmax(0,1fr)}

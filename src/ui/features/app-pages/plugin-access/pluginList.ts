@@ -37,7 +37,7 @@ function applyRegistryEnabledState(records: readonly ElectronPluginRecord[]): vo
   syncDisabledExtensions(disabled);
 }
 import { matchesDependency, readInteropPages } from "./pluginInteropPresentation";
-import { inPluginOrder, isInternalPlugin, pluginWords } from "./pluginWords";
+import { inPluginOrder, pluginWords } from "./pluginWords";
 
 /** One thing a plugin asks of another one, or of Lens, and what was decided about it. */
 export type Asked = Readonly<{
@@ -108,7 +108,7 @@ async function read() {
   }
   try {
     const catalog = await readInteropPages((options) => management.catalog(options));
-    const pairs = catalog.filter((plugin) => !isInternalPlugin(plugin.pluginId)).flatMap((plugin) => providersOf(plugin, catalog).map((provider) => [plugin.pluginId, provider] as const));
+    const pairs = catalog.flatMap((plugin) => providersOf(plugin, catalog).map((provider) => [plugin.pluginId, provider] as const));
     const decisions = new Map(await Promise.all(pairs.map(async ([caller, provider]) =>
       [`${caller}>${provider}`, await readInteropPages((options) => management.decisions(caller, provider, options))] as const)));
     if (mine === turn) set({ data: { catalog, decisions }, error: null });
@@ -145,7 +145,7 @@ export function usePlugins(): {
     const known = new Map<string, { id: string; name: string; description: string }>();
     for (const extension of listRegisteredExtensions()) if (extension.id !== "lens.chat") known.set(extension.id, extension);
     for (const entry of catalog) if (!known.has(entry.pluginId)) known.set(entry.pluginId, { id: entry.pluginId, name: entry.name, description: getRegisteredPluginManifest(entry.pluginId)?.description ?? "" });
-    return inPluginOrder([...known.values()].filter(({ id }) => !isInternalPlugin(id))).map(({ id, name, description }): PluginEntry => {
+    return inPluginOrder([...known.values()]).map(({ id, name, description }): PluginEntry => {
       const entry = catalog.find((item) => item.pluginId === id);
       const words = pluginWords(id);
       const asks: AskedOf[] = [];

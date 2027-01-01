@@ -1,6 +1,6 @@
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { Picture, usePictures } from "@/ui/theme-views/Picture";
-import { libraryStageLabel } from "./boardLibraryModel";
+import { libraryStageLabel, stageRank } from "./boardLibraryModel";
 import { Button, Input } from "@/ui/design/primitives";
 import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
@@ -12,8 +12,10 @@ import { TicketLine } from "./TicketLine";
 import { useTicketAnswers } from "./ticketAnswers";
 import { statusStage } from "./ActionBoardShared";
 import { stageWords } from "./boardLibraryModel";
-import { usePhoneTicketRow } from "./PhoneTicketRow";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { PhoneGroup, PhoneMany } from "@/ui/design/patterns/phone";
+import { PhoneTicketRow } from "./PhoneTicketRow";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, Check, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, ListFilter as FilterMark, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
@@ -213,6 +215,7 @@ export function ActionBoardList({
   }, [allItems, items, scope]);
   useActionColumnScopes(scope === null ? options.map((item) => item.egregoreProjectId || "") : [scope]);
   const columnsRevision = useActionColumnsRevision();
+  const phone = usePhoneLayout();
   const [adding, setAdding] = useState<BoardIntent | null>(null);
   const ctx = useListContext(scope);
   const { now, discussions } = ctx;
@@ -226,7 +229,7 @@ export function ActionBoardList({
   const filtering = Boolean(search.trim()) || listFilterActive(filter) || items.length !== whole.length;
   const ownerDisplay = useTicketOwnerDisplay();
   const signals = useMemo(() => listSignals(ctx), [ctx]);
-  const grouped = useMemo<ListGroup[]>(() => {
+  const inOrder = useMemo<ListGroup[]>(() => {
     if (grouping === "flat") return kept.length ? [{
       id: "flat", label: said(scope, "Tickets"), kind: "status", rows: [...kept], foldedByDefault: false,
     }] : [];
@@ -238,13 +241,15 @@ export function ActionBoardList({
     return falling ? fallingGroups(kept, ctx, signals, includeEmpty) : statusGroups(kept, ctx, includeEmpty);
   }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision, ownerDisplay, falling, signals]);
   const groups = useMemo(() => {
+    const grouped = phone && grouping === "status"
+      ? [...inOrder].sort((a, b) => stageRank(a.status ?? "", scope ?? "") - stageRank(b.status ?? "", scope ?? "")) : inOrder;
     if (sort === "triage" && grouping !== "flat") return grouped;
     const compare = listComparator(sort);
     const ordered = grouped.map(group => ({ ...group, rows: [...group.rows].sort(compare) }));
     if (grouping === "story") ordered.sort((a, b) =>
       a.story && b.story ? compare(a.story, b.story) : Number(!a.story) - Number(!b.story));
     return ordered;
-  }, [grouped, grouping, sort]);
+  }, [inOrder, grouping, sort, phone, scope]);
   // Group into a story (C-107): the loose tickets picked (each with the
   // revision it was picked at), and the story's name. One submit at a time:
   // a repeat while one is in flight sends nothing, and the write door
@@ -326,24 +331,24 @@ export function ActionBoardList({
       const folded = grouping !== "flat" && folds.isFolded(group);
       const capped = rowCap !== undefined && group.kind !== "story" && group.rows.length > rowCap;
       const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
-      if (grouping !== "flat") next.push({ kind: "group-head", key: `head:${group.id}`, estimatePx: falling ? 90 : 34, group, folded });
+      if (grouping !== "flat") next.push({ kind: "group-head", key: `head:${group.id}`, estimatePx: phone ? 56 : falling ? 90 : 34, group, folded });
       if (!folded) {
         if (onQuickCreate && group.status && adding?.target === group.status) {
           next.push({ kind: "quick-add", key: `quick-add:${group.id}`, estimatePx: 44, group });
         }
         for (const item of shown) {
-          next.push({ kind: "row", key: `row:${group.id}:${item.id}`, estimatePx: falling ? 54 : library ? 64 : 40, group, item });
+          next.push({ kind: "row", key: `row:${group.id}:${item.id}`, estimatePx: phone ? 66 : falling ? 54 : library ? 64 : 40, group, item });
         }
         if (group.kind === "story" && group.story && group.story.metadata?.workShape !== "general" && onCreateSubtask) {
           next.push({ kind: "add-subtask", key: `subtask:${group.id}`, estimatePx: 34, group, story: group.story });
         }
         if (capped && (falling || !expanded.has(group.id))) {
-          next.push({ kind: "more", key: `more:${group.id}`, estimatePx: falling ? 44 : 30, group, remaining: expanded.has(group.id) ? 0 : group.rows.length - rowCap! });
+          next.push({ kind: "more", key: `more:${group.id}`, estimatePx: phone || falling ? 44 : 30, group, remaining: expanded.has(group.id) ? 0 : group.rows.length - rowCap! });
         }
       }
     }
     return next;
-  }, [groups, grouping, folds, rowCap, expanded, onQuickCreate, adding, library, falling, onCreateSubtask]);
+  }, [groups, grouping, folds, rowCap, expanded, onQuickCreate, adding, library, falling, phone, onCreateSubtask]);
 
   const renderGroupHeader = (group: ListGroup, folded: boolean) => (
     <GroupHeader group={group} folded={folded} falling={falling} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
@@ -398,7 +403,7 @@ export function ActionBoardList({
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {rowClose.noticeBanner}
       {groups.length === 0 ? <p className="lens-abl-empty">{emptyText ?? said(scope, listFilterActive(filter) ? "No tickets match these filters." : "No tickets.")}</p> : null}
-      {library && groups.length > 0 && <LibraryColumns projectId={scope} />}
+      {library && !phone && groups.length > 0 && <LibraryColumns projectId={scope} />}
       {falling && grouping === "status" && !hideEmptyGroups && groups.length > 0 && groups[0].id !== YOUR_YES && !kept.some(item => signals.needsYou(item))
         ? <p className="board-fall-none">Nothing waits for you</p> : null}
       <VirtualizedActionListGroups
@@ -551,7 +556,7 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
                   : entry.kind === "add-subtask" ? <div className="lens-abl-body">{renderAddSubtask(entry.story)}</div>
                   : entry.kind === "more" ? (
                     <div className="lens-abl-body">
-                      <MoreLine label={entry.remaining ? `${entry.remaining} more` : "Fewer"} onClick={() => onExpandGroup(entry.group.id)} />
+                      <MoreLine all={entry.group.rows.length} label={entry.remaining ? `${entry.remaining} more` : "Fewer"} onClick={() => onExpandGroup(entry.group.id)} />
                     </div>
                   )
                   : null}
@@ -574,7 +579,7 @@ const VirtualizedActionListGroups = memo(function VirtualizedActionListGroups<
                 {shown.map(item => renderListRow(group, item))}
                 {group.kind === "story" && group.story && group.story.metadata?.workShape !== "general" && onCreateSubtask ? renderAddSubtask(group.story) : null}
                 {capped && (falling || !expanded.has(group.id)) ? (
-                  <MoreLine label={expanded.has(group.id) ? "Fewer" : `${group.rows.length - rowCap!} more`} onClick={() => onExpandGroup(group.id)} />
+                  <MoreLine all={group.rows.length} label={expanded.has(group.id) ? "Fewer" : `${group.rows.length - rowCap!} more`} onClick={() => onExpandGroup(group.id)} />
                 ) : null}
               </div>
             )}
@@ -634,6 +639,7 @@ function GroupHeader({ group, folded, falling, scope, onToggle, onOpen, quickAdd
   const ownerDisplay = useTicketOwnerDisplay();
   const { snapshot: operatorProfileSnap } = useOperatorProfile();
   const operatorProfile = operatorProfileSnap.connected ? operatorProfileSnap.profile : null;
+  const phone = usePhoneLayout();
   if (group.kind === "story" && group.story) return <StoryHeader group={group} story={group.story} folded={folded} onToggle={onToggle} onOpen={onOpen} />;
   // an owner group reads by name; an unknown agent shows its id only on hover.
   const isPersonGroup = Boolean(group.kind === "assignee" && group.assignee && isPersonAssignee(group.assignee));
@@ -658,6 +664,8 @@ function GroupHeader({ group, folded, falling, scope, onToggle, onOpen, quickAdd
       {group.kind === "status" && group.status ? <Picture kind="stage" name={statusStage(group.status, scope ?? "")} /> : null}
     </header>
   );
+  if (phone) return <PhoneGroup title={group.kind === "status" ? stageWords(group.label) : groupLabel} count={group.rows.length}
+    open={!folded} onPress={onToggle} tools={<>{group.uncounted ? <UncountedTag /> : null}{quickAdd}{grouping}</>} />;
   return (
     <header className="lens-abl-gh" onClick={onToggle}>
       <Button variant="quiet" size="xs" type="button" className="lens-abl-gcar" aria-expanded={!folded}
@@ -787,7 +795,8 @@ export function UncountedTag() {
   );
 }
 
-function MoreLine({ label, onClick }: { label: string; onClick(): void }) {
+function MoreLine({ label, all, onClick }: { label: string; all: number; onClick(): void }) {
+  if (usePhoneLayout()) return <button type="button" className="lens-phone-all" onClick={onClick}>Show all {all}</button>;
   return <Button variant="quiet" size="xs" type="button" className="lens-abl-kline" onClick={onClick}><ChevronDown aria-hidden="true" className="lens-abl-i" />{label}</Button>;
 }
 
@@ -816,8 +825,8 @@ export function SummaryAndFilters({ projectId = null, counts, filter, setFilter,
   filter: ListFilter;
   setFilter(next: ListFilter): void;
   items: readonly ActionItem[];
-  /** "button": the Filter alone, with every quick pill inside it. */
-  variant: "tab" | "widget" | "toolbar" | "button";
+  /** "button": the Filter alone, with every quick pill inside it. "card": the same choices, open, for a card of the phone. */
+  variant: "tab" | "widget" | "toolbar" | "button" | "card";
 }) {
   const chip = (key: SummaryFilter, lead: ReactNode, n: number, word: string, extra?: string) => (
     <Button key={key} data-pill={key} variant="quiet" size="xs" type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
@@ -837,12 +846,13 @@ export function SummaryAndFilters({ projectId = null, counts, filter, setFilter,
   ];
   // The toolbar keeps its pills on one row: those that do not fit fold into Filter (gate 2).
   const fold = usePillFold(variant === "toolbar", signals.length);
-  const folded = variant === "button" ? signals : signals.slice(fold.shown);
+  const folded = variant === "button" || variant === "card" ? signals : signals.slice(fold.shown);
   // One that counts nothing is not offered, unless it is on: then it must be there to switch off.
   const quick = folded.filter(({ key, n }) => n > 0 || filter.summary === key).map(({ key, n, word }) => ({
     key, label: `${n} ${word}`, checked: filter.summary === key,
     select: () => setFilter({ ...filter, summary: filter.summary === key ? null : key }),
   }));
+  if (variant === "card") return <FilterChoices filter={filter} options={options} setFilter={setFilter} quick={quick} ownerName={ownerName} />;
   if (variant === "button") return (
     <FilterMenu all label="Filter" icon={<FilterMark aria-hidden="true" />} filter={filter} options={options} setFilter={setFilter} quick={quick} ownerName={ownerName} />
   );
@@ -961,6 +971,47 @@ type FilterMenuProps =
       /** Quick pills that did not fit the toolbar's row, offered here instead. */
       quick?: ReadonlyArray<{ key: string; label: string; checked: boolean; select(): void }> };
 
+type EveryFilter = Extract<FilterMenuProps, { all: true }>;
+
+/** Every field one can filter by, with what is chosen in it. */
+function filterSections({ options, filter, setFilter, ownerName }: Pick<EveryFilter, "options" | "filter" | "setFilter" | "ownerName">) {
+  return [
+    { label: "Tags", values: options.tags, chosen: filter.tags, name: (v: string) => v,
+      set: (tags: ReadonlySet<string>) => setFilter({ ...filter, tags }) },
+    { label: "Type", values: options.types, chosen: filter.types, name: (v: string) => (v === NO_TYPE ? "No type" : v.charAt(0).toUpperCase() + v.slice(1)),
+      set: (next: ReadonlySet<string>) => setFilter({ ...filter, types: next }) },
+    { label: "Assignee", values: options.assignees, chosen: filter.assignees, name: (v: string) => v ? (ownerName?.(v) ?? v) : "No one",
+      set: (next: ReadonlySet<string>) => setFilter({ ...filter, assignees: next }) },
+    { label: "Priority", values: options.priorities, chosen: filter.priorities as ReadonlySet<string>,
+      name: (v: string) => PRIORITY_LABEL[v as ActionPriority],
+      set: (next: ReadonlySet<string>) => setFilter({ ...filter, priorities: next as ReadonlySet<ActionPriority> }) },
+    ...options.facets.map(({ label, values }) => ({
+      label: label === "Has HOLD" ? "Held in review" : label,
+      values, chosen: filter.facets?.[label] ?? new Set<string>(),
+      name: (v: string) => !v ? "None" : label === "Reviewer" ? ownerName?.(v) ?? "Reviewer" : label === "UI part" ? (v.toLowerCase() === "ui" ? "UI" : v.toLowerCase() === "none" ? "No UI" : v.charAt(0).toUpperCase() + v.slice(1)) : v,
+      set: (next: ReadonlySet<string>) => setFilter({ ...filter, facets: { ...filter.facets, [label]: next } }),
+    })),
+  ];
+}
+
+/** The same choices in a card of the phone. */
+function FilterChoices({ quick = [], ...every }: Pick<EveryFilter, "options" | "filter" | "setFilter" | "ownerName" | "quick">) {
+  return <>
+    {quick.length > 0 && <>
+      <PhoneGroup title="Quick filters" />
+      <PhoneMany label="Quick filters" choices={quick.map(({ key, label }) => ({ id: key, label }))}
+        chosen={new Set(quick.filter((entry) => entry.checked).map((entry) => entry.key))}
+        onToggle={(key) => quick.find((entry) => entry.key === key)?.select()} />
+    </>}
+    {filterSections(every).filter((section) => section.values.length > 0).map((section) => <Fragment key={section.label}>
+      <PhoneGroup title={section.label} />
+      <PhoneMany label={section.label} choices={section.values.map((value) => ({ id: value, label: section.name(value) }))}
+        chosen={section.chosen} onToggle={(value) => section.set(toggled(section.chosen, value))} />
+    </Fragment>)}
+    {listFilterActive(every.filter) && <button type="button" className="lens-phone-all" onClick={() => every.setFilter(EMPTY_LIST_FILTER)}>Clear all</button>}
+  </>;
+}
+
 /** A filter chip: a menu of the board's values, each a checkbox; set, it shows how many are chosen. */
 function FilterMenu(props: FilterMenuProps) {
   const [open, setOpen] = useState(false);
@@ -973,24 +1024,7 @@ function FilterMenu(props: FilterMenuProps) {
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
-  const sections = props.all
-    ? [
-      { label: "Tags", values: props.options.tags, chosen: props.filter.tags, name: (v: string) => v,
-        set: (tags: ReadonlySet<string>) => props.setFilter({ ...props.filter, tags }) },
-      { label: "Type", values: props.options.types, chosen: props.filter.types, name: (v: string) => (v === NO_TYPE ? "No type" : v.charAt(0).toUpperCase() + v.slice(1)),
-        set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, types: next }) },
-      { label: "Assignee", values: props.options.assignees, chosen: props.filter.assignees, name: (v: string) => v ? (props.ownerName?.(v) ?? v) : "No one",
-        set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, assignees: next }) },
-      { label: "Priority", values: props.options.priorities, chosen: props.filter.priorities as ReadonlySet<string>,
-        name: (v: string) => PRIORITY_LABEL[v as ActionPriority],
-        set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, priorities: next as ReadonlySet<ActionPriority> }) },
-      ...props.options.facets.map(({ label, values }) => ({
-        label: label === "Has HOLD" ? "Held in review" : label,
-        values, chosen: props.filter.facets?.[label] ?? new Set<string>(),
-        name: (v: string) => !v ? "None" : label === "Reviewer" ? props.ownerName?.(v) ?? "Reviewer" : label === "UI part" ? (v.toLowerCase() === "ui" ? "UI" : v.toLowerCase() === "none" ? "No UI" : v.charAt(0).toUpperCase() + v.slice(1)) : v,
-        set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, facets: { ...props.filter.facets, [label]: next } }),
-      })),
-    ]
+  const sections = props.all ? filterSections(props)
     : [{ label: props.label, values: props.values, chosen: props.chosen, name: props.name, set: props.onChange }];
   const quick = props.all ? props.quick ?? [] : [];
   const count = sections.reduce((n, section) => n + section.chosen.size, 0) + quick.filter((entry) => entry.checked).length;
@@ -1089,7 +1123,7 @@ export type RowProps = {
 };
 
 /** How a row opens its ticket: a click or a key beside it, a double or modified click in a window of its own. While tickets are picked, a click picks. */
-export function ticketRowOpening(item: ActionItem, onOpen: RowProps["onOpen"], toggle?: () => void, phone = false): HTMLAttributes<HTMLDivElement> {
+export function ticketRowOpening(item: ActionItem, onOpen: RowProps["onOpen"], toggle?: () => void): HTMLAttributes<HTMLDivElement> {
   const onControl = (event: ReactMouseEvent<HTMLElement>) => Boolean((event.target as Element).closest("button, a, input, [role='menu']"));
   const open = (event: ReactMouseEvent<HTMLElement>) => {
     // The second click of a double-click opens nothing here: the double-click opens the dialog.
@@ -1100,7 +1134,7 @@ export function ticketRowOpening(item: ActionItem, onOpen: RowProps["onOpen"], t
   return {
     onClick: open,
     onDoubleClick: (event) => {
-      if (!phone && !toggle && !onControl(event)) openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
+      if (!toggle && !onControl(event)) openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
     },
     onAuxClick: (event) => { if (event.button === 1) open(event); },
     onMouseDown: (event) => { if (event.button === 1) event.preventDefault(); },
@@ -1118,6 +1152,7 @@ const KIND_WORD: Record<string, string> = { review: "In review", active: "In pro
 const ListRow = memo(function ListRow({
   item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, library, projectName, trackName, onOpen, onMove, onCloseTicket, onReopenTicket, onMoveToIdeas, level = 0, pick,
 }: RowProps) {
+  const phone = usePhoneLayout();
   const title = actionDisplayTitle(item);
   const kind = itemKind(item);
   const reason: NeedsYouReason | null = signals.needsYou(item);
@@ -1132,14 +1167,11 @@ const ListRow = memo(function ListRow({
   const age = timeInStatusMs(item, now);
   const updated = now - item.updatedAt;
   const stage = libraryStageLabel(item);
-  const { gesture, sheet, phone } = usePhoneTicketRow({
-    item, enabled: !pick, onCloseTicket, onReopenTicket, onMoveToIdeas,
-    onOpen: (from) => onOpen(item.id, "rail", from),
-  });
+  if (phone) return <PhoneTicketRow item={item} subtasks={widgetSubtasks} waiting={Boolean(reason)} place={projectName} selected={selected} pick={pick}
+    onOpen={(from) => onOpen(item.id, "rail", from)} onMove={onMove}
+    onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />;
   return (
-    <>
     <TicketPresenter
-      {...gesture}
       variant="row"
       className="lens-abl-row"
       role="button"
@@ -1154,13 +1186,13 @@ const ListRow = memo(function ListRow({
       data-level={level}
       data-picking={pick ? "true" : undefined}
       data-has-menu={onCloseTicket && onReopenTicket ? "true" : undefined}
-      {...ticketRowOpening(item, onOpen, pick?.onToggle, phone)}
+      {...ticketRowOpening(item, onOpen, pick?.onToggle)}
     >
       <span className="lens-abl-st" data-status-group={(!library && groupedByStatus) || undefined}>
         {pick ? (
           <input type="checkbox" className="lens-board-pick" aria-label={`Pick ${item.ref ? `${item.ref} ` : ""}${title}`}
             checked={pick.checked} onChange={pick.onToggle} />
-        ) : onMove && !blocked && !phone ? (
+        ) : onMove && !blocked ? (
           <ActionStatusChip ring cardTitle={title} status={item.status} scope={item.egregoreProjectId} target={item.id}
             onChange={(next, intent) => onMove(item, next, intent)} />
         ) : statusMark}
@@ -1208,10 +1240,7 @@ const ListRow = memo(function ListRow({
         <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </TicketPresenter>
-    {sheet}
-    </>
   );
-
 });
 
 export function Talk({ taskId, discussion }: { taskId: string; discussion: DiscussionState }) {

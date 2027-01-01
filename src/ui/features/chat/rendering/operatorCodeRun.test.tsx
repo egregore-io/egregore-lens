@@ -86,6 +86,23 @@ it("shows Run on a settled assistant shell fence without letting synthetic click
   expect(openSurface).not.toHaveBeenCalled();
 });
 
+it("takes Run away and gives it back without building the message again", async () => {
+  const at = (scope: typeof RUN_SCOPE | null) => (
+    <OperatorChatTranscript.Provider value={scope}>
+      <ChatTurn role="assistant" content={`Before the command.\n\n${FENCE}`} metadata={{ markdownSettled: true }} />
+    </OperatorChatTranscript.Provider>
+  );
+  const view = render(at(RUN_SCOPE));
+  await screen.findByRole("button", { name: "Run" });
+  const words = screen.getByText("Before the command.");
+  view.rerender(at(null));
+  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  expect(screen.getByText("Before the command.")).toBe(words);
+  view.rerender(at({ ...RUN_SCOPE }));
+  expect(await screen.findByRole("button", { name: "Run" })).toBeTruthy();
+  expect(screen.getByText("Before the command.")).toBe(words);
+});
+
 it("does not arm streaming, incomplete, non-shell or raw HTML content", async () => {
   const other = [
     "```python\nprint('not shell')\n```",

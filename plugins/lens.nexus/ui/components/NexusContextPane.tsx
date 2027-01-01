@@ -12,11 +12,12 @@ import {
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
 import {
+  agentChatMode,
   conversationTitle,
   type ConversationMode,
   type NexusUi,
 } from "../runtime";
-import { isOwnerPeerLink, peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
+import { peerLinksLookupScopeKey, usePeerLinksMap } from "../linksApi";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
 import { makeConversation } from "./Conversation";
@@ -59,7 +60,8 @@ export function makeNexusContextPane(ui: NexusUi) {
       left.name.localeCompare(right.name, undefined, { sensitivity: "base" }),
     );
     const hasRemoteAgents = agents.some(isRemoteMember);
-    const peerLinks = usePeerLinksMap(
+    // Whose computer a linked one is, agentChatMode reads from here.
+    usePeerLinksMap(
       ui.ctx?.backend,
       snapshot.status?.connected ? (gatewayUrl ?? null) : null,
       peerLinksLookupScopeKey(
@@ -195,12 +197,7 @@ export function makeNexusContextPane(ui: NexusUi) {
             <div className="nx-chat-choice-list">
               {agents.map((member) => {
                 const remoteNode = remoteNodeOf(member);
-                const remoteAgent = isRemoteMember(member);
-                const openMode: ConversationMode =
-                  !remoteAgent ||
-                  isOwnerPeerLink(remoteNode ? peerLinks?.get(remoteNode) : null)
-                    ? "session"
-                    : "dm";
+                const openMode = agentChatMode(ui, member);
                 return (
                 <div
                   key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
@@ -244,20 +241,6 @@ export function makeNexusContextPane(ui: NexusUi) {
                         <HarnessBadge kind={member.agent} />
                       </span>
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="nx-chat-choice-dm"
-                    disabled={snapshot.gatewayOffline}
-                    aria-label={`DM ${member.name}`}
-                    title={`Direct message ${member.name} on the bus`}
-                    // The HUMAN DM entry (Maintainer, dm m_c85870f9): the signed-in
-                    // human messages this agent over the bus DM lane. The
-                    // agent-viewpoint synthetic DM (params.me) stays a
-                    // read-only view reached from transcripts, never here.
-                    onClick={() => ui.openConversation("dm", member.name)}
-                  >
-                    ✉
                   </button>
                 </div>
                 );

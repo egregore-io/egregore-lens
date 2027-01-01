@@ -52,6 +52,9 @@ function mergeFilesSurfaceState(existing: JsonObject, incoming: JsonObject): Jso
     selectedFolder: incomingFolder ?? existingFolder,
     treeOpen: existing.treeOpen === true || incoming.treeOpen === true,
     newTabOpen: existing.newTabOpen === true,
+    // The steps belong to the file that is shown.
+    ...(incomingActive && Array.isArray(incoming.visited)
+      ? { visited: incoming.visited, visitedAt: incoming.visitedAt ?? -1 } : {}),
   };
 }
 

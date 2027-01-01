@@ -2680,6 +2680,70 @@ describeDesigns("ComposerInput steer fork", (design) => {
     }
   });
 
+  it("shows the date and plain refusal reason on old undelivered runtime rows without dating today's rows", async () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const today = new Date();
+    const expectedDate = new Intl.DateTimeFormat(undefined, {
+      ...(yesterday.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}),
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(yesterday);
+    const retryQueuedMessage = vi.fn().mockRejectedValueOnce(
+      new Error("idempotency key already belongs to a different command request"),
+    );
+    const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+    const contract = buildChatContract({
+      ...base,
+      addOns: {
+        ...base.addOns,
+        queue: {
+          available: true,
+          authority: "runtime",
+          pendingMessages: [
+            {
+              id: "cmd-old-failed",
+              commandId: "cmd-old-failed",
+              content: "yesterday prompt",
+              timestamp: yesterday.getTime(),
+              state: "failed",
+              error:
+                "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+            },
+            {
+              id: "cmd-today-failed",
+              commandId: "cmd-today-failed",
+              content: "today prompt",
+              timestamp: today.getTime(),
+              state: "failed",
+              error: "boot failed",
+            },
+          ],
+          retryQueuedMessage,
+        },
+      },
+    });
+    renderComposerWithAuxiliaryBar(contract);
+
+    expect(screen.getByText(expectedDate)).toBeTruthy();
+    expect(screen.getByText("The agent did not finish starting up in time.")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]!);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/agent's session changed/i);
+    });
+    expect(screen.getByRole("alert").textContent).not.toContain("idempotency key");
+  });
+
   it("never offers the fork when the backend does not declare Steer", () => {
     renderComposer();
     fireEvent.change(screen.getByRole("textbox"), {

@@ -331,3 +331,18 @@ it("stays the same size in a theme's own page with 600 pages", async () => {
   expect(screen.getByRole("button", { name: "Open Plans, 600 pages, something new" })).toBeTruthy();
   expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(10);
 });
+
+it("keeps the kinds in folders in Paper: one is open with its last pages, and leads to all of them", async () => {
+  await wearShipped("paper");
+  const did = renderDecoHome({ readPages: new Map([[PLAN_READ.path, "read"], [REPORT_DOC.path, "read"]]) });
+  fireEvent.click(within(screen.getByRole("region", { name: "Featured page" })).getByRole("button", { name: "Read and comment" }));
+  expect(did.onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "queue-plan" }));
+  const folders = within(screen.getByRole("region", { name: "Page collections" })), plans = folders.getByRole("button", { name: /^Plans ?2/ });
+  expect(plans.getAttribute("aria-expanded")).toBe("true");
+  expect(folders.getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(folders.getByRole("button", { name: "Open Plans" }));
+  expect(did.onOpenSection).toHaveBeenCalledWith("plans");
+  fireEvent.click(plans);
+  expect(plans.getAttribute("aria-expanded")).toBe("false");
+  expect(folders.queryByRole("listitem")).toBeNull();
+});

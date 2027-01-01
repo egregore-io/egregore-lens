@@ -76,9 +76,11 @@
       background-color var(--lens-duration-fast) var(--lens-easing-standard),
       border-color var(--lens-duration-fast) var(--lens-easing-standard);
   }
-  *:hover,
-  *:focus-within,
-  *[data-lens-scrolling="true"] {
+  /* Never the page itself: it holds no bar, and everything in it would be styled anew each time the pointer or the
+     writing mark leaves it. */
+  :where(:root *):hover,
+  :where(:root *):focus-within,
+  :where(:root *)[data-lens-scrolling="true"] {
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   *:hover::-webkit-scrollbar-thumb,

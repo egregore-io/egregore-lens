@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PluginContext } from "./plugin-api";
-import { acquireRuntimeWatch, hasLocalRuntimeWatch, runtimeStreamKnown } from "./runtimeWatchHub";
+import {
+  acquireRuntimeWatch,
+  localRuntimeTargetState,
+  runtimeStreamKnown,
+  subscribeLocalRuntimeTargetState,
+} from "./runtimeWatchHub";
 import { isBridgeOnlyAuthority } from "./bridgeAgents";
 import type { RuntimeReportBinding } from "./runtimeReportState";
 import { createRuntimeSnapshotState, normalizeGatewayUrl, reduceRuntimeSnapshotState, restartRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
@@ -21,7 +26,14 @@ export function useRuntimeSnapshot(
   viewerKey?: string,
 ): RuntimeSnapshotState | undefined {
   const rawGatewayUrl = binding ? normalizeGatewayUrl(binding.gatewayUrl) : "";
-  const localWatch = Boolean(binding && hasLocalRuntimeWatch(ctx, rawGatewayUrl, binding.agentId));
+  const [, onLocalSourceChange] = useState(0);
+  useEffect(
+    () => subscribeLocalRuntimeTargetState(ctx, () => onLocalSourceChange((value) => value + 1)),
+    [ctx],
+  );
+  const localWatch = Boolean(
+    binding && localRuntimeTargetState(ctx, rawGatewayUrl, binding.agentId) === "local",
+  );
   const gatewayUrl = !localWatch && isBridgeOnlyAuthority(rawGatewayUrl) ? "" : rawGatewayUrl;
   const owner = useMemo(
     () => ({ binding: binding && gatewayUrl ? { ...binding, gatewayUrl } : undefined, sourceEpoch, viewerKey, localWatch }),

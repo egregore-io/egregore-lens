@@ -6,6 +6,7 @@ import {
   type ComponentProps,
 } from "react";
 import { toast } from "@/stores/toasts";
+import { useTableColumns } from "./tableColumns";
 
 type ChatMarkdownTableProps = ComponentProps<"table"> & {
   node?: unknown;
@@ -42,9 +43,14 @@ export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
     }
   };
 
-  const table = <table ref={tableRef} {...tableProps}>{children}</table>;
+  const { show, grips, columns, tableStyle } = useTableColumns(tableRef, !box);
+
   return (
-    <div className={box ? `lens-chat-table ${box.className}` : "lens-chat-table"}>
+    <div
+      className={box ? `lens-chat-table ${box.className}` : "lens-chat-table"}
+      onPointerEnter={show}
+      onFocus={show}
+    >
       <button
         className="lens-chat-table__copy"
         onClick={() => void copyTable()}
@@ -52,7 +58,13 @@ export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
       >
         <CopyWord copied={copied} />
       </button>
-      {box ? <div className={box.scrollClassName} tabIndex={0} role="group" aria-label="Table">{table}</div> : table}
+      <div className={box?.scrollClassName ?? "lens-chat-table__scroll"} {...(box && { tabIndex: 0, role: "group", "aria-label": "Table" })}>
+        <table ref={tableRef} {...tableProps} style={{ ...tableProps.style, ...tableStyle }} data-sized={tableStyle ? "" : undefined}>
+          {columns}
+          {children}
+        </table>
+      </div>
+      {grips}
     </div>
   );
 }

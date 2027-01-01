@@ -1,3 +1,14 @@
+/* The room under the header and over the message box changes while one writes. Handed down to every word of a chat, all of them
+   would be styled anew each time: only these ask for it. */
+@property --lens-copilot-top-occlusion { syntax: "*"; inherits: false; }
+@property --lens-copilot-bottom-occlusion { syntax: "*"; inherits: false; }
+@property --fade-top { syntax: "*"; inherits: false; }
+@property --fade-bottom { syntax: "*"; inherits: false; }
+.lens-copilot, .lens-copilot__messages, .lens-copilot__latest, .lens-chat-skeleton-scroller {
+  --lens-copilot-top-occlusion: inherit;
+  --lens-copilot-bottom-occlusion: inherit;
+}
+
 .lens-copilot {
   display: grid;
   position: relative;
@@ -33,6 +44,13 @@
   max-inline-size: var(--lens-chat-max-width);
   margin-block-start: auto;
   margin-inline: auto;
+}
+
+/* What a theme lays beside the end takes no room. */
+.lens-copilot__end {
+  position: relative;
+  flex: none;
+  block-size: 0;
 }
 
 /* A chat opened by its first message starts at the top: the answer goes in below. */

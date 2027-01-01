@@ -1,7 +1,8 @@
 import { FromLine } from "@/ui/design/motion/FromLine";
+import { useSideInRail, WindowSide } from "@/ui/workbench/wholeScreen";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Bell, ChevronRight, CornerLeftUp, FileText, Lightbulb, Link2, ListTodo, MoreHorizontal, Pencil, SquareArrowOutUpRight, SquareKanban, Trash2, Archive, ChartNoAxesColumn, SearchCheck } from "lucide-react";
+import { ArrowLeft, Bell, Check, ChevronRight, CornerLeftUp, FileText, Lightbulb, Link2, ListTodo, MoreHorizontal, Pencil, SquareArrowOutUpRight, SquareKanban, Trash2, Archive, ChartNoAxesColumn, SearchCheck } from "lucide-react";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent,
   DropdownMenuSubTrigger, DropdownMenuTrigger, IconButton, Input,
@@ -13,7 +14,7 @@ import {
   type CommentThreadsProps, type ProjectMeta,
 } from "@/ui/extensions/host";
 import type { ActionTrack } from "@/runtime/types/projects";
-import { useSurfaceFramePlacement, useSurfaceHeader, type SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
+import { useFrameHolds, useSurfaceFramePlacement, useSurfaceHeader, type SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 import { reportKinds, ReportSaved, useBoardReport, type ReportKind } from "../ReportAction";
 import { captureBoardIntent, isDone, itemKind, type BoardIntent } from "./actionBoardColumns";
 import { TicketFrameControls, shownTicket, ticketHeaderDeclaration } from "./actionBoardTicketHeader";
@@ -38,8 +39,11 @@ import { useFocusAfterMenu } from "./useFocusAfterMenu";
 import { Picture } from "@/ui/theme-views/Picture";
 import { TicketOwnerMenu, TicketPriorityMenu, TicketReviewerMenu, TicketStart, TicketStatusMenu, TicketStrip, type TicketClosing } from "./TicketStanding";
 import { usePhoneBoard } from "./usePhoneBoard";
+import { TicketMates } from "./TicketMates";
+import { PhoneSign } from "@/ui/design/patterns/phone";
 import { TicketPlace, type TicketParts } from "./TicketPlace";
 import "./ticketHalves.css";
+import "./ticketPhone.css";
 
 const SUBTASKS_SHOWN = 8;
 /** A part of the page, or the tab of another plug-in by its id. */
@@ -108,6 +112,7 @@ export function TicketHalves(props: TicketHalvesProps) {
   const project = item.egregoreProjectId || null;
   const happened = useTicketHappened(item);
   const tabs = useTicketTabs(item);
+  const inRail = useSideInRail();
   const display = useTicketOwnerDisplay();
   const navigation = useNavigationOptional();
   const layout = useLayoutPortOptional();
@@ -148,8 +153,11 @@ export function TicketHalves(props: TicketHalvesProps) {
   const arrives = view?.id === item.id && view.arrives ? "" : undefined;
 
   const back = sentBack(happened.rows);
+  const inReview = itemKind(item) === "review";
   const askedId = item.activeReview?.reviewerId ?? "";
   const reviewerName = !askedId ? "" : isPersonAssignee(askedId) ? "You" : display(item.egregoreProjectId, askedId).name || askedId;
+  const plannedId = item.plannedReviewerId ?? "";
+  const plannedReviewerName = !plannedId ? "" : isPersonAssignee(plannedId) ? "You" : display(item.egregoreProjectId, plannedId).name || plannedId;
   const word = wordOf(item.egregoreProjectId);
   const live = !isDone(item) && itemKind(item) !== "dropped";
   const waits = live && item.blockedByRefs?.find(Boolean);
@@ -166,14 +174,14 @@ export function TicketHalves(props: TicketHalvesProps) {
   const frame = useContext(TicketFrameControls);
   const placement = useSurfaceFramePlacement();
   const phone = usePhoneBoard();
-  // A window and a phone page have no menu of their own to fold into, nor the link that is in it.
-  const ownMenu = phone || placement === null || placement === "overlay";
+  // A window has no menu of its own to fold into, nor the link that is in it. The phone lists them in the card behind "...".
+  const ownMenu = placement === null || placement === "overlay";
   const extras: Extra[] = [
     ...(item.ref ? [{ id: "board", label: "Show on the board", icon: <SquareKanban aria-hidden="true" />, run: () => void goToSource({ kind: "ticket", alias: item.ref! }, {
       ...(layout ? { layout } : {}), ...(navigation ? { navigation } : {}), ...(runtime ? { runtime } : {}),
     }) }] : []),
     ...(props.onOpenOwn && item.ref ? [{ id: "own", label: "Open in its own tab", icon: <SquareArrowOutUpRight aria-hidden="true" />, run: () => props.onOpenOwn!(item) }] : []),
-    ...(item.ref && ownMenu ? [{ id: "copy", label: "Copy link", icon: <Link2 aria-hidden="true" />, run: () => void navigator.clipboard?.writeText(item.ref!) }] : []),
+    ...(item.ref && (ownMenu || phone) ? [{ id: "copy", label: "Copy link", icon: <Link2 aria-hidden="true" />, run: () => void navigator.clipboard?.writeText(item.ref!) }] : []),
     ...(report ? [{ id: "report", label: "Write a report", icon: <FileText aria-hidden="true" />, menu: (Object.entries(reportKinds) as [ReportKind, string][]).map(([kind, label]) =>
       <DropdownMenuItem key={kind} disabled={report.busy} onSelect={() => void report.run(kind)}>{label}</DropdownMenuItem>) }] : []),
     ...(analytics ? [{ id: "analytics", label: "See it in Analytics", icon: <ChartNoAxesColumn aria-hidden="true" />, run: analytics }] : []),
@@ -202,9 +210,13 @@ export function TicketHalves(props: TicketHalvesProps) {
   useShownHere(declared && shownTicket(item));
   const framed = useSurfaceHeader(declared && {
     ...declared,
-    ...(held ? { identity: { ...declared.identity, mark: <StatusRing status="blocked" /> } } : {}),
+    phoneEdge: true,
+    // On the phone the ring stands large under the name.
+    ...(held || phone ? { identity: { ...declared.identity, mark: phone ? undefined : <StatusRing status="blocked" /> } } : {}),
     items: [
       ...(declared.items ?? []).flatMap((entry): SurfaceHeaderItem[] => entry.id === "assignee" || entry.id === "priority" ? []
+        : entry.id === "edit" && phone ? [{ ...entry, phone: true, content: <PhoneSign label={editing ? "Done" : "Edit"} lit={editing} disabled={Boolean(entry.disabled) || edit.saving}
+          onClick={editing ? edit.save : edit.start}>{editing ? <Check aria-hidden="true" /> : <Pencil aria-hidden="true" />}</PhoneSign> }]
         : entry.id === "edit" && editing ? [{ ...entry, label: "Done", content: done }]
           // The page's own row in the menu says the same.
           : entry.id === "go-to-board" ? [] : [entry]),
@@ -237,6 +249,9 @@ export function TicketHalves(props: TicketHalvesProps) {
   };
 
   const stage = held ? "blocked" : statusStage(item.status, item.egregoreProjectId || "");
+  const reviewerPicker = inReview || live ? <TicketReviewerMenu item={item} planned={!inReview}
+    name={inReview ? reviewerName : plannedReviewerName} candidates={owner.control?.candidates ?? []}
+    onAsk={onPatch ? (reviewerId) => patch({ reviewerId }) : undefined} /> : undefined;
   const parts: TicketParts = {
     Parent: story ? <button type="button" className="ticket-part" {...open(story)}>
       <CornerLeftUp aria-hidden="true" /><span>Part of {story.ref ? `${story.ref}, ` : ""}{actionDisplayTitle(story)}</span>
@@ -245,7 +260,7 @@ export function TicketHalves(props: TicketHalvesProps) {
     Heading: editing ? <TaskTextField line autoFocus className="lens-task-title-field" label="Title" placeholder="Title" value={edit.draft.title}
       control={mentionControl} onChange={(title) => edit.change({ title })} onSave={edit.save} onCancel={edit.escape} />
       : <h2>{actionDisplayTitle(item)}</h2>,
-    Standing: <Standing key={item.id} {...props} held={held}
+    Standing: <Standing key={item.id} {...props} held={held} plannedReviewer={!inReview && plannedId ? reviewerPicker : null}
       onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined}
       onPriority={onPatch ? (priority) => patch({ priority }) : undefined}
       onPromote={item.idea && onPatch ? promote : undefined}
@@ -300,6 +315,7 @@ export function TicketHalves(props: TicketHalvesProps) {
     </p> : edit.dirty ? <TicketStrip actions={<Button size="sm" variant="ghost" disabled={edit.blocked} onClick={edit.start}>Go on</Button>}>
       What you wrote here is not saved.
     </TicketStrip> : null,
+    Mates: <TicketMates item={item} open={open} />,
     Subtasks: progress ? <section className="ticket-parts" aria-label="Subtasks">
       <small>Subtasks, {progress.allDropped ? "none left" : `${progress.done} of ${progress.total} done`}</small>
       <ul>{(wide ? ordered : ordered.slice(0, SUBTASKS_SHOWN)).map((row) => <li key={row.id}>
@@ -322,13 +338,32 @@ export function TicketHalves(props: TicketHalvesProps) {
     </>,
     Filter: <HappenedFilterMenu value={filter} onChange={setFilter} />,
     Details: <TicketFields item={item} projects={props.projects} tracks={props.tracks} manager={props.manager} onPatch={onPatch}
-      reviewer={item.activeReview?.reviewerId} reviewerPicker={itemKind(item) === "review" ? <TicketReviewerMenu item={item} name={reviewerName}
-        candidates={owner.control?.candidates ?? []} onAsk={onPatch ? (reviewerId) => patch({ reviewerId }) : undefined} /> : undefined} madeBy={made?.who} lastSeenAt={happened.rows.at(-1)?.at}
+      reviewer={item.activeReview?.reviewerId} reviewerLabel={inReview ? "Asked to review" : "Reviewer"} reviewerPicker={reviewerPicker} madeBy={made?.who} lastSeenAt={happened.rows.at(-1)?.at}
       status={<StatusOnly key={item.id} {...props} onPromote={item.idea && onPatch ? promote : undefined} />}
       ownerPicker={<TicketOwnerMenu item={item} name={owner.name} owner={owner.control} onOther={owner.assign ? () => setAsking({ id: item.id, what: "owner" }) : undefined} />} />,
   };
   const show = (id: Side) => setView({ id: item.id, side: id });
 
+  // The same side in its place and, while the ticket takes the whole screen, in the right rail.
+  const happenedSide = <WindowSide id="ticket" label={word.charAt(0).toUpperCase() + word.slice(1)} className="ticket-halves" asked={view && view.arrives === undefined ? view : null}>
+    <section className="ticket-story-side" aria-label="What happened">
+      <nav aria-label={inWords(item.egregoreProjectId, "Ticket sections")}>
+        {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null }, ...tabs,
+          { id: "details", label: "Details", mark: null }].map(({ id, label, mark }) =>
+          <button key={id} type="button" aria-pressed={side === id} onClick={() => show(id)}>{label}{mark}</button>)}
+        <span />
+        {side === "updates" ? parts.Filter : null}
+      </nav>
+      {/* They stay in place while another part is shown: what is half written is not lost, and new ones are counted. */}
+      {side === null ? <div className="ticket-side-part"><TicketRowsComing label="Loading what happened" /></div> : null}
+      <div className="ticket-side-part" data-arrives={arrives} hidden={side !== "comments"}>{parts.Comments}</div>
+      {added ? <div className="ticket-side-part">{parts.Tab}</div> : null}
+      {side === "updates" ? <div className="ticket-side-part" data-arrives={arrives}>{parts.Updates}</div> : null}
+      {side === "details" ? parts.Details : null}
+    </section>
+  </WindowSide>;
+
+  useFrameHolds("ticket");
   return <div className="ticket-halves" data-ticket-halves="">
     <TicketOwnerNamesSource projectIds={[item.egregoreProjectId, ...props.subtasks.map((row) => row.egregoreProjectId)]} />
     {framed ? null : <div className="ticket-top">
@@ -343,9 +378,9 @@ export function TicketHalves(props: TicketHalvesProps) {
     </div>}
     <TicketPlace parts={parts} given={{
       place: [props.project, item.ref].filter(Boolean).join(" / "), stage, editing, criteria: criteria.length > 0, comments: said?.open ?? 0,
-      side, show, tabs: tabs.map(({ id, label }) => ({ id, label })), sections: inWords(item.egregoreProjectId, "Ticket sections"), title: actionDisplayTitle(item),
+      side, show, beside: !inRail, tabs: tabs.map(({ id, label }) => ({ id, label })), sections: inWords(item.egregoreProjectId, "Ticket sections"), title: actionDisplayTitle(item),
     }}>
-      <div className="ticket-halves-in">
+      <div className="ticket-halves-in" data-phone-scroll="" data-alone={inRail || undefined}>
         <article className="ticket-what" aria-label={actionDisplayTitle(item)}>
           <Picture kind="stage" name={stage} />
           {parts.Parent}
@@ -359,23 +394,10 @@ export function TicketHalves(props: TicketHalvesProps) {
           {parts.Belongings}
           {parts.Extensions}
         </article>
-        <section className="ticket-story-side" aria-label="What happened">
-          <nav aria-label={inWords(item.egregoreProjectId, "Ticket sections")}>
-            {[{ id: "comments", label: "Comments", mark: said?.open ? <small>{said.open}</small> : null }, { id: "updates", label: "Updates", mark: null }, ...tabs,
-              { id: "details", label: "Details", mark: null }].map(({ id, label, mark }) =>
-              <button key={id} type="button" aria-pressed={side === id} onClick={() => show(id)}>{label}{mark}</button>)}
-            <span />
-            {side === "updates" ? parts.Filter : null}
-          </nav>
-          {/* They stay in place while another part is shown: what is half written is not lost, and new ones are counted. */}
-          {side === null ? <div className="ticket-side-part"><TicketRowsComing label="Loading what happened" /></div> : null}
-          <div className="ticket-side-part" data-arrives={arrives} hidden={side !== "comments"}>{parts.Comments}</div>
-          {added ? <div className="ticket-side-part">{parts.Tab}</div> : null}
-          {side === "updates" ? <div className="ticket-side-part" data-arrives={arrives}>{parts.Updates}</div> : null}
-          {side === "details" ? parts.Details : null}
-        </section>
+        {inRail ? null : happenedSide}
       </div>
     </TicketPlace>
+    {inRail ? happenedSide : null}
   </div>;
 }
 
@@ -404,14 +426,16 @@ function StatusOnly(props: TicketHalvesProps & { onPromote?: () => void }) {
 /** The one line that says how it stands; each word in it can be changed. */
 function Standing(props: TicketHalvesProps & {
   held: boolean;
+  plannedReviewer?: ReactNode;
   onPromote?: () => void;
   onOther?: () => void;
   onPriority?: (priority: ActionItem["priority"]) => void;
   onProject?: () => void;
   onField: () => void;
 }) {
-  const { item, busy, closing, onStatus, owner, project, track, onOther, onPriority, onPromote, onProject, onField, held } = props;
+  const { item, busy, closing, onStatus, owner, project, track, onOther, onPriority, onPromote, onProject, onField, held, plannedReviewer } = props;
   const lifecycle = useOwnLifecycle(props);
+  const phone = usePhoneBoard();
   const [refused, setRefused] = useState<string | null>(null);
   const due = item.dueDate ? new Date(`${item.dueDate.slice(0, 10)}T00:00`) : null;
   const word = (text: string, press?: () => void, title?: string) => press
@@ -420,7 +444,9 @@ function Standing(props: TicketHalvesProps & {
     <div className="ticket-standing" role="group" aria-label="How it stands" aria-busy={lifecycle?.busy}>
       <TicketStatusMenu held={held} item={item} busy={busy} lifecycle={lifecycle} closing={closing} onStatus={onStatus} onPromote={onPromote} />
       <TicketOwnerMenu item={item} name={owner.name} owner={owner.control} onOther={onOther} />
-      <TicketPriorityMenu item={item} onChange={onPriority} />
+      {!phone && plannedReviewer}
+      {/* On the phone it stands under Details: the line has room for whose it is and where. */}
+      {phone ? null : <TicketPriorityMenu item={item} onChange={onPriority} />}
       {project ? word(project, onProject, `Open ${project}`) : null}
       {track ? word(track, onField) : null}
       {due && !Number.isNaN(due.getTime()) ? word(`Due ${due.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}`, onField) : null}

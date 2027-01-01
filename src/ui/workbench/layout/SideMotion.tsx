@@ -1,7 +1,7 @@
 import { carryPictures, picturesIn, type Pictures } from "@/ui/design/motion/pictureMoves";
 import { Component, type RefObject } from "react";
 import { CLEAR, keepScrolled, LaidOnce, partsOf, type Places } from "@/ui/design/motion/laidOnce";
-import { COMES_MS, GOES, GOES_MS, LANDS, canMove } from "@/ui/design/motion/movement";
+import { COMES_MS, GOES, GOES_MS, LANDS, SHIFTS, canMove, shiftsMs } from "@/ui/design/motion/movement";
 import { firstPicture } from "@/ui/design/motion/moving";
 import { edgeMoved, holdDrawing } from "./edgeMoves";
 import { carryTabs, HEAD, headWays, sideStrip } from "./headMoves";
@@ -9,8 +9,11 @@ import { carryTabs, HEAD, headWays, sideStrip } from "./headMoves";
 const CONTENT = ".lens-tiled-content";
 const ROW = ".lens-tiled-content-row";
 const MAIN = `${ROW} > .lens-tiled-main:not([hidden])`;
+const mainOf = (content: HTMLElement) =>
+  content.querySelector<HTMLElement>(`${MAIN}:not([data-behind-maximized])`) ?? content.querySelector<HTMLElement>(MAIN);
 const LEAVING = `${ROW} > .lens-tiled-side[data-leaves]`;
-const SIDE = `${ROW} > .lens-tiled-side:not([hidden], [data-narrow-overlay], [data-leaves])`;
+/** Not the one a whole screen covers: that one lies there unseen, and the side beside the whole screen is another. */
+const SIDE = `${ROW} > .lens-tiled-side:not([hidden], [data-narrow-overlay], [data-leaves], [data-behind-maximized])`;
 /** A pane of the side that has the whole center. */
 const LARGE = `${ROW} [data-in-place="large"]`;
 const FOOT = ":scope > .lens-tiled-dock:not([data-leaves])";
@@ -132,10 +135,12 @@ export class SideMotion extends Component<Props> {
   private stages = new WeakMap<HTMLElement, HTMLElement>();
   /** Until everything stands, or the bar would measure the page once more than needed. */
   private drawsAgain = () => {};
+  private pictureSeen = () => {};
 
   componentWillUnmount() {
     this.gone = true;
     this.drawsAgain();
+    this.pictureSeen();
     this.laid.settle();
   }
 
@@ -151,11 +156,12 @@ export class SideMotion extends Component<Props> {
     const what = moved(was, this.props);
     const content = this.content();
     const row = content?.querySelector<HTMLElement>(ROW);
-    const main = content?.querySelector<HTMLElement>(MAIN);
+    const main = content && mainOf(content);
     const pulled = content?.dataset.sideMotion && !this.laid.moves.length;
     if (!what || !content || !row || !main || (pulled && what !== "large")) return null;
     if (!canMove(content)) {
-      firstPicture();
+      this.pictureSeen();
+      this.pictureSeen = firstPicture();
       return null;
     }
     this.drawsAgain();
@@ -180,12 +186,12 @@ export class SideMotion extends Component<Props> {
     const changed = (["side", "width", "foot", "page", "covered", "large"] as const).some((name) => was[name] !== this.props[name]);
     if (changed) this.turn += 1;
     if (changed && !before) this.drawsAgain();
+    const what = moved(was, this.props);
     if (!before) {
       // Something else happens to these places: whatever still moves is at its end.
-      if (was.covered !== this.props.covered || was.page !== this.props.page || !was.large !== !this.props.large) this.laid.settle();
+      if (was.side !== this.props.side || was.covered !== this.props.covered || was.page !== this.props.page || !was.large !== !this.props.large) this.laid.settle();
       return;
     }
-    const what = moved(was, this.props)!;
     this.laid.settle();
     // The bar draws itself anew in this same step, right after React is done; then everything is measured.
     const turn = this.turn;
@@ -197,7 +203,7 @@ export class SideMotion extends Component<Props> {
       edgeMoved("draw");
       this.laid.onSettle(holdDrawing());
       if (now && what === "foot") this.moveFoot(before, now);
-      else if (now) this.moveSide(before, now, what);
+      else if (now) this.moveSide(before, now, what!);
       if (!this.laid.moves.length) this.laid.settle();
     });
   }
@@ -206,7 +212,7 @@ export class SideMotion extends Component<Props> {
   private measure(before: Before): Now | null {
     const content = this.content();
     const row = content?.querySelector<HTMLElement>(`:scope > ${ROW}`);
-    const main = content?.querySelector<HTMLElement>(MAIN);
+    const main = content && mainOf(content);
     if (!content || !row || !main) return null;
     const side = !this.props.side ? null : content.querySelector<HTMLElement>(LARGE) ?? content.querySelector<HTMLElement>(SIDE);
     const foot = content.querySelector<HTMLElement>(FOOT);
@@ -261,15 +267,37 @@ export class SideMotion extends Component<Props> {
     this.add(content, ground, content.firstElementChild);
   }
 
+  /** A theme that draws the whole window itself has the stage there, and the work area has none of its own. */
+  private themeWindow(): HTMLElement | null {
+    const root = this.props.root.current!, { backgroundImage, backgroundColor } = getComputedStyle(root);
+    return backgroundImage === "none" && CLEAR.test(backgroundColor) ? root.closest<HTMLElement>(".lens-app-shell") : null;
+  }
+
+  /** The plate of a side that gets narrower stands still where it will be, as far as the side reached; only the page goes over it. */
+  private plateStands(piece: HTMLElement, side: HTMLElement, now: DOMRect, away: number) {
+    const look = getComputedStyle(side, "::before"), stage = this.stages.get(piece);
+    if (!stage || look.content === "none" || look.position !== "absolute") return false;
+    const [top, left, right, bottom] = [look.top, look.left, look.right, look.bottom].map((edge) => parseFloat(edge) || 0) as [number, number, number, number];
+    // A fold or a shadow at one edge is no plate.
+    if (left > 0 || right > 0) return false;
+    const stands = stage.getBoundingClientRect(), plate = document.createElement("div");
+    box(plate, now.left + away + left - stands.left, now.top + top - stands.top, now.width - away - left - right, now.height - top - bottom);
+    Object.assign(plate.style, { background: look.background, borderRadius: look.borderRadius, boxShadow: look.boxShadow });
+    stage.append(plate);
+    side.dataset.plateStands = "";
+    this.laid.onSettle(() => { delete side.dataset.plateStands; });
+    return true;
+  }
+
   /** The stage as it is drawn behind everything, on something that moves over the page. */
   private stageOn(piece: HTMLElement, at: DOMRect) {
-    const root = this.props.root.current!;
-    // A theme that draws the whole window itself has the stage there, and the work area has none of its own.
-    const bare = getComputedStyle(root).backgroundImage === "none" && CLEAR.test(getComputedStyle(root).backgroundColor);
-    const stands = place((bare ? root.closest(".lens-app-shell") : null) ?? root);
+    const root = this.props.root.current!, shell = this.themeWindow();
+    const stands = place(shell ?? root);
     const stage = document.createElement("div");
     box(stage, stands.left - at.left, stands.top - at.top, stands.width, stands.height);
-    stage.style.background = "var(--lens-stage-bg)";
+    const drawn = shell && [...shell.children].find((child) => getComputedStyle(child).zIndex === "-1");
+    if (drawn) stage.append(drawn.cloneNode(true));
+    else stage.style.background = "var(--lens-stage-bg)";
     piece.style.overflow = "hidden";
     piece.prepend(stage);
     this.stages.set(piece, stage);
@@ -289,14 +317,16 @@ export class SideMotion extends Component<Props> {
     box(cut, left, 0, to - from, at.height);
     this.stageOn(cut, new DOMRect(from, at.top, to - from, at.height));
     if (!rowStands) cut.style.top = `${row.offsetTop}px`;
+    this.add(row, cut, under?.parentElement === row ? under : null);
     for (const { bar, by } of bars) {
       const held = document.createElement("div");
-      box(held, by - left, 0, at.width - (bars.length > 1 && !by ? LINE : 0), at.height);
+      // The longer one stands still like the stage: going along, it would come out beyond the edge where the window does not end.
+      const stage = by ? this.stages.get(cut)! : null;
+      box(held, -left - (stage?.offsetLeft ?? 0), -(stage?.offsetTop ?? 0), at.width - (bars.length > 1 && !by ? LINE : 0), at.height);
       held.style.overflow = "hidden";
       held.append(bar);
-      cut.append(held);
+      (stage ?? cut).append(held);
     }
-    this.add(row, cut, under?.parentElement === row ? under : null);
     return cut;
   }
 
@@ -350,12 +380,13 @@ export class SideMotion extends Component<Props> {
     const { content, row, side, boxes: { side: now, main: { right: mainEnds }, row: at } } = all;
     const strip = sideStrip(content.ownerDocument);
     const [another, grows] = [what !== "side", what === "large" && Boolean(this.props.large)];
-    const glide = { duration: what === "width" ? GOES_MS : COMES_MS, easing: GOES };
     const end = before.row.right;
     if (side && now) {
       const gap = Math.max(0, now.left - mainEnds);
       const away = (before.front ?? before.side?.box.left ?? before.leaving ?? end + gap) - now.left;
-      const timing = what === "width" ? glide : { duration: COMES_MS, easing: LANDS };
+      // Another page brings another width: the edge, the words of the center and the new page go there together.
+      const timing = what === "width" ? { duration: shiftsMs(away), easing: SHIFTS } : { duration: COMES_MS, easing: LANDS };
+      const glide = what === "width" ? timing : { duration: COMES_MS, easing: GOES };
       // A page that is narrower than its side was: each of its grounds goes on to the edge of the window.
       const grounds = another && away < 0 ? this.groundsOf(side, now) : [];
       this.carryParts(all, before, "x", glide, timing);
@@ -363,11 +394,13 @@ export class SideMotion extends Component<Props> {
       // Until a narrower side has arrived, its ground reaches to the edge of the window.
       const bars = own ? [...(away < 0 ? [{ bar: plain(own), by: -away }] : []), { bar: barPicture(own), by: 0 }] : [];
       const pieces = this.pieces(all, bars, grows ? now.left : mainEnds, side);
-      for (const { top, bottom, color } of grounds) {
-        const more = document.createElement("div");
-        box(more, now.right - (grows ? now.left : mainEnds), top - at.top, -away, bottom - top);
+      const stands = another && !grows && away < 0 && this.themeWindow() && this.plateStands(pieces.at(-1)!, side, now, away);
+      for (const { top, bottom, color } of stands ? [] : grounds) {
+        const more = document.createElement("div"), stage = this.stages.get(pieces.at(-1)!)!, from = stage.getBoundingClientRect();
+        // It stands still: going along, it would come out beyond the edge where the window does not end.
+        box(more, now.right + away - from.left, top - from.top, -away, bottom - top);
         more.style.background = color;
-        pieces.at(-1)!.append(more);
+        stage.append(more);
       }
       if (grows) this.groundAsItWas(all, before);
       else if (away > 0) this.ground(all, before, away, "x");
@@ -383,15 +416,17 @@ export class SideMotion extends Component<Props> {
         if (drawn.length) this.laid.restyle(side, "overflow", "visible");
       }
       // The same page in another width: its words set out from where they stood. Pushed along, they would start out of sight.
-      const stands: Places = new Map([...before.page.keys()].map((element) => [element, place(element)] as const).filter(([, box]) => box.width));
-      const words = this.laid.partWays(now, side, before.page, stands);
+      const places: Places = new Map([...before.page.keys()].map((element) => [element, place(element)] as const).filter(([, box]) => box.width));
+      const words = this.laid.partWays(now, side, before.page, places);
       for (const element of words.keys()) if (element.closest(".lens-picture")) words.delete(element);
       if (words.size) for (const [element, by] of words) this.laid.carry(element, [by, 0], [0, 0], timing);
       else this.laid.carry(side, [away, 0], [0, 0], timing);
       this.endsWith(pieces.map((piece) => this.carryPiece(piece, [away, 0], [0, 0], timing)).at(-1)!);
+      // Both pages are laid out anew first: that time is not taken from the movement.
+      if (what === "width") this.laid.startSeen();
       return;
     }
-    this.carryParts(all, before, "x", glide, { duration: GOES_MS, easing: GOES });
+    this.carryParts(all, before, "x", { duration: COMES_MS, easing: GOES }, { duration: GOES_MS, easing: GOES });
     if (!before.side) return;
     const { node, box: was, slipped, scrolled } = before.side;
     const timing = { duration: GOES_MS, easing: GOES };

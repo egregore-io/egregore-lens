@@ -1,4 +1,4 @@
-"""The pairs of notes the build queue wrote before it knew this plugin.
+"""The pairs of notes a build wrote before it knew this plugin.
 
 They stay on the ticket as they are. Here each run becomes one entry again:
 its two notes belong together by the run number. The forms are the ones the
@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-SOURCE = "lens.ext.build-queue"
+SOURCE = "lens.activity"
 KIND = "build"
 
 _RUN = r"run (?P<run>[0-9a-f]{8,64})"

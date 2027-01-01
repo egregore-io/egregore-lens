@@ -708,7 +708,10 @@ export interface PersistedActionItem {
     receipt?: string | null;
     repro?: string | null;
   } | null;
-  /** Only written: who is asked to review a ticket in review; read in `activeReview`. */
+  /** Output only (D6): standing planned reviewer or project default before review. */
+  plannedReviewerId?: string | null;
+  plannedReviewerSource?: "ticket" | "project" | null;
+  /** Only written: who will review a ticket (or who is asked when in review). */
   reviewerId?: string;
   acceptance_criteria: string;
   origin: ActionItemOrigin;

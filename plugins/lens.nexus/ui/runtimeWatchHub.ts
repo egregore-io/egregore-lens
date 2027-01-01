@@ -51,6 +51,11 @@ export type LocalRuntimeWatchSource = {
    * this computer (not a linked/remote computer or an unverified loopback tunnel).
    */
   isLocalTarget(gatewayUrl: string, agentId: string): boolean;
+  /** Tri-state decision: `pending` while startup has not settled whether this is
+   * a local agent; then no Gateway watch may be started. */
+  localTargetState?(gatewayUrl: string, agentId: string): "local" | "remote" | "pending";
+  /** Called when the local-target decision may have changed. */
+  subscribeLocalTargetState?(listener: () => void): () => void;
   /**
    * Subscribe to live `Agent` SDK snapshots and `live.agent_status` updates for
    * `(gatewayUrl, agentId)` on this computer.
@@ -89,6 +94,26 @@ export function hasLocalRuntimeWatch(
   if (!ctx || !gatewayUrl || !agentId) return false;
   const source = localWatchSources.get(ctx);
   return Boolean(source?.isLocalTarget(normalizeGatewayUrl(gatewayUrl), agentId));
+}
+
+/** The tri-state local-target decision for runtime watch consumers. */
+export function localRuntimeTargetState(
+  ctx: object | null | undefined,
+  gatewayUrl: string | null | undefined,
+  agentId: string | null | undefined,
+): "local" | "remote" | "pending" {
+  if (!ctx || !gatewayUrl || !agentId) return "remote";
+  const source = localWatchSources.get(ctx);
+  if (!source) return "remote";
+  if (typeof source.localTargetState === "function") {
+    return source.localTargetState(normalizeGatewayUrl(gatewayUrl), agentId);
+  }
+  return source.isLocalTarget(normalizeGatewayUrl(gatewayUrl), agentId) ? "local" : "remote";
+}
+
+export function subscribeLocalRuntimeTargetState(ctx: object | null | undefined, listener: () => void): () => void {
+  const source = ctx ? localWatchSources.get(ctx) : undefined;
+  return source?.subscribeLocalTargetState?.(listener) ?? (() => {});
 }
 
 const CANONICAL_INCARNATION_ID_RE = /^ri_[0-9a-f]{64}$/;
@@ -233,6 +258,9 @@ type Entry = {
   stop: (() => void) | null;
   linger: ReturnType<typeof setTimeout> | undefined;
   restart: ReturnType<typeof setTimeout> | undefined;
+  decision?: "local" | "remote" | "pending";
+  sourceEpoch?: number;
+  pendingStop?: (() => void) | undefined;
 };
 
 /** How long a watch outlives its last consumer (a tab switch, a restore). */
@@ -293,10 +321,20 @@ export function acquireRuntimeWatch(
     agentId: target.agentId,
   };
   const localSource = localWatchSources.get(ctx);
-  const useLocalSource = Boolean(
-    localSource?.isLocalTarget(normalizedTarget.gatewayUrl, normalizedTarget.agentId),
-  );
-  if (!useLocalSource && (!ctx.events || isBridgeOnlyAuthority(normalizedTarget.gatewayUrl))) {
+  const stateOf = (
+    source: LocalRuntimeWatchSource | undefined,
+  ): "local" | "remote" | "pending" => {
+    if (!source) return "remote";
+    if (typeof source.localTargetState === "function") {
+      return source.localTargetState(normalizedTarget.gatewayUrl, normalizedTarget.agentId);
+    }
+    return source.isLocalTarget(normalizedTarget.gatewayUrl, normalizedTarget.agentId)
+      ? "local"
+      : "remote";
+  };
+  const decision = stateOf(localSource);
+  const useLocalSource = decision === "local";
+  if (decision === "remote" && (!ctx.events || isBridgeOnlyAuthority(normalizedTarget.gatewayUrl))) {
     return null;
   }
   const map = entriesFor(ctx);
@@ -304,7 +342,7 @@ export function acquireRuntimeWatch(
     normalizedTarget.gatewayUrl,
     normalizedTarget.agentId,
     sourceEpoch ?? null,
-    useLocalSource ? "local-sdk" : "gateway",
+    decision === "pending" ? "pending" : useLocalSource ? "local-sdk" : "gateway",
   ]);
   let entry = map.get(key);
   if (!entry) {
@@ -323,23 +361,75 @@ export function acquireRuntimeWatch(
       stop: null,
       linger: undefined,
       restart: undefined,
+      decision,
+      sourceEpoch,
+      pendingStop: undefined,
     };
-    const started = useLocalSource
-      ? startLocalWatch(entry, localSource!)
-      : startWatch(entry);
-    if (!started) return null;
-    // A newer source epoch retires the same lane's lingering older watch now.
-    for (const other of [...map.values()]) {
-      if (
-        other.key !== key &&
-        other.gatewayUrl === entry.gatewayUrl &&
-        other.agentId === entry.agentId &&
-        other.subscribers.size === 0
-      ) {
-        teardown(other);
+    if (decision === "pending") {
+      let stopped = false;
+      const check = () => {
+        if (stopped) return;
+        const next = stateOf(localSource);
+        if (next === "pending") return;
+        stopped = true;
+        const stopPending = entry!.pendingStop;
+        entry!.pendingStop = undefined;
+        stopPending?.();
+        const nextKey = JSON.stringify([
+          entry!.gatewayUrl,
+          entry!.agentId,
+          entry!.sourceEpoch ?? null,
+          next === "local" ? "local-sdk" : "gateway",
+        ]);
+        const currentMap = entriesFor(entry!.ctx);
+        if (currentMap.get(entry!.key) === entry) currentMap.delete(entry!.key);
+        entry!.key = nextKey;
+        entry!.decision = next;
+        const started = next === "local"
+          ? Boolean(localSource && startLocalWatch(entry!, localSource))
+          : startWatch(entry!);
+        if (!started) {
+          entry!.failed = true;
+          for (const subscriber of [...entry!.subscribers]) subscriber.onFailed();
+          return;
+        }
+        for (const other of [...currentMap.values()]) {
+          if (
+            other !== entry &&
+            other.gatewayUrl === entry!.gatewayUrl &&
+            other.agentId === entry!.agentId &&
+            other.subscribers.size === 0
+          ) {
+            teardown(other);
+          }
+        }
+        currentMap.set(nextKey, entry!);
+      };
+      const stopListening = localSource?.subscribeLocalTargetState?.(check) ?? (() => {});
+      entry.pendingStop = () => {
+        stopped = true;
+        stopListening();
+      };
+      map.set(key, entry);
+      queueMicrotask(() => { if (!stopped) check(); });
+    } else {
+      const started = useLocalSource
+        ? startLocalWatch(entry, localSource!)
+        : startWatch(entry);
+      if (!started) return null;
+      // A newer source epoch retires the same lane's lingering older watch now.
+      for (const other of [...map.values()]) {
+        if (
+          other.key !== key &&
+          other.gatewayUrl === entry.gatewayUrl &&
+          other.agentId === entry.agentId &&
+          other.subscribers.size === 0
+        ) {
+          teardown(other);
+        }
       }
+      map.set(key, entry);
     }
-    map.set(key, entry);
   }
   clearTimeout(entry.linger);
   entry.linger = undefined;
@@ -477,6 +567,8 @@ function restartStates(entry: Entry): void {
 function teardown(entry: Entry): void {
   clearTimeout(entry.linger);
   clearTimeout(entry.restart);
+  entry.pendingStop?.();
+  entry.pendingStop = undefined;
   entry.stop?.();
   entry.stop = null;
   const map = hubs.get(entry.ctx);

@@ -67,7 +67,7 @@
 }
 .ee-insp h2 { font-size: 0.875rem; font-weight: 600; letter-spacing: -0.2px; margin: 0; }
 .ee-itop { padding: 12px 12px 10px 13px; border-bottom: 1px solid var(--lens-border-strong); display: grid; gap: 8px; flex: none; }
-.ee-ibody { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.ee-ibody { flex: 1; min-height: 0; overflow: auto; }
 .ee-ifoot { border-top: 1px solid var(--lens-border-strong); padding: 9px 11px; display: flex; align-items: center; gap: 8px; justify-content: space-between; flex: none; }
 .ee-ifoot small { color: var(--lens-text-muted); font-size: 0.71875rem; display: inline-flex; align-items: center; gap: 6px; }
 .ee-empty { display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; text-align: center; color: var(--lens-text-muted); font-size: 0.78125rem; }
@@ -286,4 +286,10 @@
   .ee-dirtywrap:not(.is-phone) .ee-dirty > b { flex: 1 1 calc(100% - 60px); }
   .ee-dirtywrap:not(.is-phone) .ee-vline { display: none; }
   .ee-dirtywrap:not(.is-phone) .ee-btn { min-height: 40px; }
+}
+
+.lens-ws-right-slot .ee-insp {
+  position: static;
+  width: auto;
+  box-shadow: none;
 }

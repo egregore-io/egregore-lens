@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const layout = { openSurface: vi.fn() };
 let hasLayout = true;
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => (hasLayout ? layout : null) }));
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => (hasLayout ? layout : null), useLayoutOnPress: () => (hasLayout ? layout : null) }));
 vi.mock("@/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/runtime")>()),
   useLensRuntimeOptional: () => null,

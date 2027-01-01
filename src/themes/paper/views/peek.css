@@ -1,0 +1,87 @@
+/* Without a layer, as the look of the peeks themselves (chips.css): what lies in a layer could not reach over it. */
+/* The frame is the piece of paper itself. The sheet of the phone keeps its own. */
+.lens-hovercard-content.lens-peek:has(.pp-peek):not(.lens-phone-sheet) {
+  overflow: visible; border: 0; border-radius: 0; background: none; box-shadow: none; filter: drop-shadow(0 0 1px var(--pp-near)) drop-shadow(0 12px 12px var(--pp-far));
+  &:has([data-paper="ticket"]) { inline-size: min(32rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-paper="agent"]) { inline-size: min(20rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-paper="channel"]) { inline-size: min(30rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-paper="decision"]) { inline-size: min(29rem, 100vw - 1rem); max-inline-size: none; }
+  &:has([data-paper="file"]) { inline-size: min(27rem, 100vw - 1rem); max-inline-size: none; }
+}
+.lens-peek-shell:has(> .pp-peek) { background: none; }
+.pp-peek {
+  --lens-radius-full: 6px;
+  position: relative; display: flex; flex: 0 1 auto; min-block-size: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-xs);
+  & > div { position: relative; flex: 1; display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; background: var(--pp-sheet); }
+  & .pp-peek-bar {
+    display: flex; align-items: center; gap: .375rem; min-block-size: 1.875rem; padding: .625rem .625rem 0 1.125rem;
+    & > span:first-child { display: inline-flex; align-items: center; gap: .3125rem; min-inline-size: 0; margin-inline-end: auto; color: var(--lens-text-muted); font-size: var(--lens-text-note); & > svg { flex: none; inline-size: .9375rem; block-size: .9375rem; } }
+    & > small { min-inline-size: 0; margin-inline-end: auto; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+    & > span:first-child:has(+ small) { margin-inline-end: 0; }
+    & .lens-peek-lead { inline-size: auto; block-size: auto; margin: 0; padding: 0; background: none; & svg { inline-size: 1.125rem; block-size: 1.125rem; } }
+    & .lens-peek-scope { color: inherit; font-size: inherit; }
+    & > :not(span:first-child, small) { flex: none; margin: 0; }
+  }
+  & h2, & .pp-peek-name :is(.lens-peek-title, .lens-peek-who) { display: -webkit-box; overflow: hidden; max-inline-size: none; margin: 0; padding: 0; color: var(--lens-text-primary); font-size: 1.3125rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.15; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+  & h2, & .pp-peek-name { padding: .25rem 1.125rem .5rem; }
+  & .pp-peek-facts { padding: 0 1.125rem .625rem; &:empty { display: none; } & > * { margin: 0; } & .lens-agent-peek-subline + * { margin-block-start: .25rem; } & .lens-peek-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+  & .lens-peek-shell-head + .lens-peek-shell-body > :is(.lens-peek-row-cont, .lens-peek-note, .lens-peek-desc, .lens-peek-latest) { margin: 0; padding: .375rem 1.125rem .625rem; border-block-start: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); }
+}
+
+/* A ticket and its stub. */
+.pp-peek[data-paper="ticket"] {
+  & > div { border-radius: 8px 0 0 8px; mask: radial-gradient(circle 9px at 100% 0, transparent 98%, black) top / 100% 51% no-repeat, radial-gradient(circle 9px at 100% 100%, transparent 98%, black) bottom / 100% 51% no-repeat; }
+  & > aside {
+    flex: 0 0 9.25rem; display: flex; flex-direction: column; align-items: flex-start; gap: .5625rem; min-inline-size: 0; padding: .875rem .75rem .875rem 1rem; border-inline-start: 2px dashed var(--pp-line); border-radius: 0 8px 8px 0; background: var(--pp-sheet); mask: radial-gradient(circle 9px at 0 0, transparent 98%, black) top / 100% 51% no-repeat, radial-gradient(circle 9px at 0 100%, transparent 98%, black) bottom / 100% 51% no-repeat;
+    & > * { max-inline-size: 100%; } & > .lens-picture { inline-size: 100%; aspect-ratio: 1.7; border-radius: 2px; box-shadow: 0 0 0 1px var(--pp-edge), 0 5px 10px -3px var(--pp-near); } & > small { color: var(--lens-text-muted); font-size: var(--lens-text-note); }
+  }
+}
+/* A badge: it hangs on its cord, and the strip to write on tears off. */
+.pp-peek[data-paper="agent"] {
+  & > div {
+    border-radius: 16px 16px 9px 9px; padding-block-start: 1.375rem;
+    &::before { content: ""; position: absolute; inset: 12px auto auto 50%; inline-size: 46px; block-size: 10px; margin-inline-start: -23px; border-radius: 9px; background: var(--pp-desk); box-shadow: inset 0 2px 3px var(--pp-near); }
+  }
+  & .pp-peek-bar { padding-block-start: .25rem; }
+  & .pp-peek-face { display: grid; place-items: center; padding-block: .25rem .5rem; & svg, & img { inline-size: 4.5rem; block-size: 4.5rem; border-radius: 9px; } & > * { inline-size: auto; block-size: auto; margin: 0; padding: 0; background: none; } }
+  & .pp-peek-name { text-align: center; & > *, & .lens-peek-who { inline-size: 100%; } & .lens-peek-who { justify-content: center; font-size: 1.5rem; text-align: center; } }
+  & .pp-peek-facts { text-align: center; & > * { justify-content: center; } }
+  & .lens-peek-shell-body { border-block-start: 1px dashed var(--pp-line); }
+  & .lens-peek-shell-foot { border-block-start: 2px dashed var(--pp-line); border-radius: 0 0 9px 9px; background: var(--pp-under); }
+}
+/* A question: the sheet folds back at both sides, and each answer is a flap of its own. */
+.pp-peek[data-paper="decision"] {
+  padding-inline: 1.375rem;
+  &::before, &::after { content: ""; position: absolute; inset: 0 auto 0 0; inline-size: 1.4375rem; background: linear-gradient(90deg, var(--pp-3), var(--pp-sheet)); clip-path: polygon(0 11px, 100% 0, 100% 100%, 0 calc(100% - 11px)); }
+  &::after { inset: 0 0 0 auto; background: linear-gradient(-90deg, var(--pp-2), var(--pp-sheet)); clip-path: polygon(0 0, 100% 11px, 100% calc(100% - 11px), 0 100%); }
+  & .pp-peek-name { text-align: center; }
+  & .pp-peek-facts > * { justify-content: center; text-align: center; }
+  & .lens-peek-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .625rem; padding: .5rem 1.125rem .875rem; & > :not(.lens-peek-option) { grid-column: 1 / -1; } }
+  & .lens-peek-option {
+    display: grid; justify-items: center; align-content: center; gap: .25rem; min-block-size: 4rem; padding: .625rem .75rem; border: 0; border-radius: 2px 2px 12px 2px; background: linear-gradient(100deg, var(--pp-3), var(--pp-sheet)); box-shadow: 0 0 0 1px var(--pp-line), 0 6px 8px -5px var(--pp-near); color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 540; text-align: center; overflow-wrap: anywhere;
+    &:nth-child(even) { background: linear-gradient(-100deg, var(--pp-2), var(--pp-sheet)); }
+    &:hover:not(:disabled) { box-shadow: 0 0 0 1.5px var(--lens-accent), 0 6px 8px -5px var(--pp-near); }
+    &[aria-pressed="true"] { background: var(--lens-key-face); color: var(--lens-key-ink); }
+    &:last-of-type:nth-child(odd) { grid-column: 1 / -1; min-block-size: 2.75rem; }
+  }
+  & .lens-peek-shell-foot { border-block-start: 2px dashed var(--pp-line); background: var(--pp-under); }
+}
+/* A channel: what was said last hangs on a line. */
+.pp-peek[data-paper="channel"] {
+  & > div { border-radius: 3px; background: var(--pp-under); }
+  & .lens-peek-shell-body { padding-block-end: .5rem; }
+  & .lens-peek-msgs {
+    position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); align-items: start; gap: .875rem .75rem; margin: 0; padding: 1.125rem 1.125rem .625rem;
+    &::before { content: ""; position: absolute; inset: .25rem 0 auto; block-size: 1.375rem; border: solid var(--pp-hang); border-width: 0 0 1.5px; border-radius: 0 0 50% 50% / 0 0 100% 100%; }
+    & > * { position: relative; min-inline-size: 0; margin: 0; padding: 1rem .75rem .75rem; border: 0; border-radius: 2px 2px 14px 2px; background: var(--pp-sheet); box-shadow: 0 8px 12px -8px var(--pp-near), 0 1px 3px var(--pp-far); &::before { content: ""; position: absolute; inset: -9px auto auto 50%; inline-size: 9px; block-size: 24px; border-radius: 2px; background: var(--pp-peg); box-shadow: 1px 3px 4px var(--pp-near); } &:nth-child(even) { margin-block-start: .5rem; background: var(--pp-1); } }
+  }
+}
+/* A page with its corner folded over. */
+.pp-peek[data-paper="file"] {
+  & > div { clip-path: polygon(0 0, calc(100% - 30px) 0, 100% 30px, 100% 100%, 0 100%); &::before { content: ""; position: absolute; inset: 0 0 auto auto; z-index: 1; inline-size: 30px; block-size: 30px; background: var(--lens-surface-selected); clip-path: polygon(0 0, 100% 100%, 0 100%); } }
+  & .pp-peek-bar { padding-inline-end: 2.25rem; }
+  & .lens-peek-shell-body { padding-inline: 1.125rem; & > .lens-peek-note { padding-inline: 0; } }
+}
+@container (max-width: 26rem) { .pp-peek[data-paper="decision"] .lens-peek-options { grid-template-columns: minmax(0, 1fr); } }
+/* On the phone the peek is the sheet that comes up from below: one column, without cut edges. */
+:root[data-lens-phone] .pp-peek { flex-direction: column; padding: 0; &::before, &::after { content: none; } & > div, & > aside { clip-path: none; mask: none; border-radius: 0; } & .pp-peek-bar { padding-inline-end: 2.75rem; } &[data-paper="ticket"] > aside { flex: none; flex-flow: row wrap; border: 0; border-block-start: 2px dashed var(--pp-line); & > .lens-picture { display: none; } } }

@@ -206,7 +206,7 @@
   .markdown-body .lens-chat-code {
     margin: 0.9rem 0;
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
-    border-radius: var(--lens-radius-control);
+    border-radius: var(--lens-box-corner, var(--lens-radius-control));
     background: var(--lens-bg-tertiary);
     overflow: hidden;
     box-shadow: 0 1px 2px color-mix(in srgb, var(--lens-chrome-bg) 40%, transparent);
@@ -330,16 +330,23 @@
     white-space: pre;
   }
 
-  /* Copyable transcript tables: the chip floats over the header row and
-     shows on hover. */
+  /* "Copy" has a line of its own over the table, in the space that is there
+     anyway, so it never lies on a heading. It shows on hover. */
   .markdown-body .lens-chat-table {
     position: relative;
+    margin-block: -0.875rem 1.2em;
+    padding-block-start: 0.875rem;
+  }
+
+  .markdown-body .lens-chat-table:first-child {
+    margin-block-start: 0;
   }
 
   .markdown-body .lens-chat-table__copy {
-    position: absolute;
-    top: 0.3rem;
-    right: 0;
+    display: flex;
+    width: max-content;
+    height: 1.25rem;
+    margin: -0.625rem 0 0.125rem auto;
     opacity: 0;
     transition: opacity var(--lens-duration-fast, 120ms) ease;
   }
@@ -347,6 +354,63 @@
   .markdown-body .lens-chat-table:hover .lens-chat-table__copy,
   .markdown-body .lens-chat-table__copy:focus-visible {
     opacity: 1;
+  }
+
+  /* A table wider than the text scrolls in its own box. */
+  .markdown-body .lens-chat-table__scroll {
+    overflow-x: auto;
+  }
+
+  .markdown-body .lens-chat-table__scroll > table {
+    margin: 0;
+  }
+
+  .markdown-body .lens-chat-table__scroll > table :is(th, td) {
+    max-inline-size: 24rem;
+    overflow-wrap: break-word;
+  }
+
+  .markdown-body .lens-chat-table__scroll > table[data-sized] :is(th, td) {
+    max-inline-size: none;
+    overflow-wrap: anywhere;
+  }
+
+  .markdown-body .lens-chat-table__scroll th {
+    position: relative;
+  }
+
+  /* The line between two headings, to drag. */
+  .markdown-body .lens-chat-table__grip {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 0.75rem;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast, 120ms) ease;
+  }
+
+  .markdown-body .lens-chat-table__grip::after {
+    content: "";
+    position: absolute;
+    inset-block: 0.25rem;
+    inset-inline-end: 0;
+    border-inline-end: 1px solid var(--lens-border-strong);
+  }
+
+  .markdown-body .lens-chat-table:hover .lens-chat-table__grip,
+  .markdown-body .lens-chat-table__grip:is(:focus-visible, :active) {
+    opacity: 1;
+  }
+
+  .markdown-body .lens-chat-table__grip:is(:hover, :focus-visible, :active)::after {
+    border-inline-end: 2px solid var(--lens-text-primary);
+  }
+
+  .markdown-body .lens-chat-table__grip:focus-visible {
+    outline: none;
   }
 
   .markdown-body pre.lens-chat-code-block {
@@ -384,7 +448,7 @@
     border-bottom: 1px solid var(--lens-md-accent-line);
     color: var(--lens-text-muted);
     font-family: var(--lens-font-code);
-    font-size: 0.8462em; /* wire: 11px at the 13px table */
+    font-size: max(0.8462em, var(--lens-text-note));
     font-weight: 600;
     letter-spacing: 0.06em;
     line-height: 1;

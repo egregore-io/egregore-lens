@@ -7,7 +7,6 @@ import math
 import os
 import re
 import shutil
-import struct
 import subprocess
 import tempfile
 import threading
@@ -16,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from .ffmpeg_runtime import ensure_ffmpeg, locate_ffmpeg
+from .media_file import HEAD_SIZE, abandoned, pack_head, require_room, unpack_head
 
-HEADER = struct.Struct(">I24s")
 SAMPLE_VIDEO = Path(__file__).resolve().parent.parent / "assets" / "context.webm"
 FPS_BASE = 30.0
 
@@ -27,11 +26,12 @@ def _read_media_to_temp(space_root: Path, media_id: str, dest: Path) -> Path:
     if not src.is_file() or src.is_symlink():
         raise FileNotFoundError(f"Missing media copy {media_id}")
     with open(src, "rb") as stream:
-        size, _mime = HEADER.unpack(stream.read(HEADER.size))
+        size, _mime = unpack_head(stream.read(HEAD_SIZE))
+        require_room(dest.parent, size)
         with open(dest, "wb") as out:
             remaining = size
             while remaining > 0:
-                buf = stream.read(min(256 * 1024, remaining))
+                buf = stream.read(min(1024 * 1024, remaining))
                 if not buf:
                     raise ValueError("Incomplete media file")
                 out.write(buf)
@@ -43,13 +43,14 @@ def _store_media_from_file(space_root: Path, src: Path, mime: str = "video/mp4")
     size = src.stat().st_size
     if size <= 0:
         raise ValueError("Empty render output")
+    require_room(space_root, size)
     key = uuid.uuid4().hex
     part = space_root / f"{key}.part"
     final = space_root / f"{key}.media"
     try:
         with open(part, "wb") as out, open(src, "rb") as inp:
-            out.write(HEADER.pack(size, mime.encode()))
-            shutil.copyfileobj(inp, out, 256 * 1024)
+            out.write(pack_head(size, mime))
+            shutil.copyfileobj(inp, out, 1024 * 1024)
             out.flush()
             os.fsync(out.fileno())
         os.replace(part, final)
@@ -382,7 +383,11 @@ class RenderManager:
         return initial
 
     def _run_job(self, space_root: Path, job_id: str, req: dict[str, Any]) -> None:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="lens-video-render-"))
+        # Beside the media: the folder for temporary files is held in RAM on many computers.
+        self.runtime_root.mkdir(parents=True, exist_ok=True)
+        for path in abandoned(self.runtime_root, "render-*"):
+            shutil.rmtree(path, ignore_errors=True)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="render-", dir=self.runtime_root))
         try:
             # 1. Ensure ffmpeg/ffprobe (system first, else pinned LGPL auto-download into plugin runtime).
             loc = locate_ffmpeg(self.runtime_root)

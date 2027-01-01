@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // (Operator, item 4): an ordinary open replaces main's one thing; the
-// explicit way to tab something in is the right-click "Open as tab in main".
+// explicit way to tab something in is the right-click "Open tab".
 // A ticket chip's menu offers it; it adds the ticket beside main's one thing
 // (main = [chat, ticket]) and the pane's strip shows. Real layout store.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -49,8 +49,8 @@ afterEach(async () => {
   await act(async () => undefined);
 });
 
-describe("a ticket chip's Open as tab in main", () => {
-  it("adds the ticket beside main's one thing, and the strip shows", async () => {
+describe("a ticket chip's Open tab", () => {
+  it.each(["menu", "Ctrl+click", "middle click"])("adds the ticket beside the chat just once via %s", async (gesture) => {
     render(
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
@@ -68,9 +68,17 @@ describe("a ticket chip's Open as tab in main", () => {
     const chat = port!.state.regions.main.activeSurfaceId!;
     expect(leafTabIds(mainPaneLeaf(port!.state)!)).toEqual([chat]);
 
+    if (gesture === "menu") {
+      fireEvent.contextMenu(chip());
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Open tab" }));
+    } else if (gesture === "Ctrl+click") {
+      fireEvent.click(chip(), { ctrlKey: true });
+    } else {
+      fireEvent(chip(), new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    }
+    expect(port!.state.regions.main.activeSurfaceId).toBe("task:T-42");
     fireEvent.contextMenu(chip());
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open as tab in main" }));
-
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open" }));
     const state = port!.state;
     const leaf = mainPaneLeaf(state)!;
     expect(leafTabIds(leaf)).toEqual([chat, "task:T-42"]);
@@ -80,9 +88,9 @@ describe("a ticket chip's Open as tab in main", () => {
   });
 });
 
-// (item 5, Sender): "Open as tab in main" on a thing that is open
+// (item 5, Sender): "Open tab" on a thing that is open
 // in a floating window brings that same instance into main as a tab.
-describe("Open as tab in main brings a floating target into main", () => {
+describe("Open tab brings a floating target into main", () => {
   it("the floating instance joins main as a tab, same id, no longer floating", () => {
     render(
       <WorkbenchEngineProvider>

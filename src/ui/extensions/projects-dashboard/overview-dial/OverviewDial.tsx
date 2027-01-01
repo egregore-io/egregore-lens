@@ -2,6 +2,7 @@
 // the dial, and below it a card for each part of the project. All of it stands
 // in one window. An opened card takes the room below the big card, nothing
 // else moves.
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { Picture } from "@/ui/theme-views/Picture";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, MessagesSquare } from "lucide-react";
@@ -297,7 +298,7 @@ function ChangesCard({ projectId, tickets, open, turn, now, nameOf, changes, day
   const titles = useMemo(() => new Map(tickets.map(ticket => [ticket.id, ticket])), [tickets]);
   const row = (change: Change) => {
     const by = nameOf(change.actor), ticket = change.ticketId ? titles.get(change.ticketId) : undefined;
-    return <Line key={change.id} sign={<><time>{new Date(change.at).toLocaleTimeString("en-GB", { hour: "numeric", minute: "2-digit" })}</time><StageSign stage={STAGE_OF[change.kind]} /></>}
+    return <Line key={change.id} sign={<><time>{timeOfDay(change.at, { hour: "numeric", minute: "2-digit" }, "en-GB")}</time><StageSign stage={STAGE_OF[change.kind]} /></>}
       title={ticket?.title ?? (change.kind === "new" ? change.title : change.ref ?? "Ticket")} detail={[changeWord(change.kind), by].filter(Boolean).join(", ")}
       face={by && <span title={by}><Identicon seed={by} /></span>} onClick={ticket && (() => onOpen(ticket.id))} />;
   };

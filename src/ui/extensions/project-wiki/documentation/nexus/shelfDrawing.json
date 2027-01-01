@@ -1,0 +1,168 @@
+{
+ "says": "Nexus stands in the middle. Press a part to see what it does, and to open its documentation.",
+ "height": 404,
+ "zones": [
+  {
+   "name": "Plugins of Nexus",
+   "x": 0,
+   "y": 218,
+   "w": 100,
+   "h": 186
+  }
+ ],
+ "parts": {
+  "sdk": {
+   "name": "SDK",
+   "note": "Nexus as functions",
+   "sign": "code",
+   "tone": "yours",
+   "x": 0,
+   "y": 40,
+   "w": 26,
+   "h": 62,
+   "says": "Your own programs use it to talk to Nexus.",
+   "documentation": "sdk"
+  },
+  "nexus": {
+   "name": "Nexus",
+   "note": "Connects agents, programs and computers",
+   "sign": "hex",
+   "main": true,
+   "x": 37,
+   "y": 40,
+   "w": 26,
+   "h": 62,
+   "says": "Runs in the background and connects everything.",
+   "documentation": "nexus"
+  },
+  "gateway": {
+   "name": "Gateway",
+   "note": "The door to phones and other computers",
+   "sign": "door",
+   "tone": "plugin",
+   "x": 74,
+   "y": 40,
+   "w": 26,
+   "h": 62,
+   "says": "Lets phones and other computers in. A plugin as well.",
+   "documentation": "gateway"
+  },
+  "proxy": {
+   "name": "Proxy",
+   "note": "Between the agents and the models",
+   "sign": "pipe",
+   "tone": "plugin",
+   "x": 3,
+   "y": 252,
+   "w": 29,
+   "h": 56,
+   "says": "Stands between an agent and its model, if you want it.",
+   "documentation": "proxy"
+  },
+  "accounts": {
+   "name": "Accounts",
+   "note": "Sign-ins and their use",
+   "sign": "key",
+   "tone": "plugin",
+   "x": 35.5,
+   "y": 252,
+   "w": 29,
+   "h": 56,
+   "says": "Knows the sign-ins, and which agent uses which.",
+   "documentation": "accounts"
+  },
+  "identities": {
+   "name": "Identities",
+   "note": "Permanent identities of agents",
+   "sign": "person",
+   "tone": "plugin",
+   "x": 68,
+   "y": 252,
+   "w": 29,
+   "h": 56,
+   "says": "Keeps who an agent is, also when it moves.",
+   "documentation": "identities"
+  },
+  "recorder": {
+   "name": "PACT recorder",
+   "note": "Writes conversations down",
+   "sign": "store",
+   "tone": "plugin",
+   "x": 19.25,
+   "y": 328,
+   "w": 29,
+   "h": 56,
+   "says": "Writes finished conversations into files.",
+   "documentation": "recorder"
+  },
+  "hub": {
+   "name": "MCP hub",
+   "note": "Tools that all agents share",
+   "sign": "list",
+   "tone": "plugin",
+   "x": 51.75,
+   "y": 328,
+   "w": 29,
+   "h": 56,
+   "says": "Shares tools among all agents.",
+   "documentation": "hub"
+  }
+ },
+ "lines": [
+  {
+   "from": "sdk",
+   "to": "nexus",
+   "word": "asks",
+   "sides": "rl",
+   "out": [
+    0,
+    0
+   ],
+   "in": [
+    0,
+    0
+   ],
+   "shift": [
+    0,
+    -13
+   ]
+  },
+  {
+   "from": "gateway",
+   "to": "nexus",
+   "word": "asks",
+   "sides": "lr",
+   "out": [
+    0,
+    0
+   ],
+   "in": [
+    0,
+    0
+   ],
+   "shift": [
+    0,
+    -13
+   ]
+  },
+  {
+   "from": "nexus",
+   "to": "accounts",
+   "word": "asks, tells",
+   "sides": "bt",
+   "out": [
+    0,
+    0
+   ],
+   "in": [
+    0,
+    0
+   ],
+   "shift": [
+    6,
+    0
+   ]
+  }
+ ],
+ "ways": []
+}

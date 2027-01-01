@@ -1618,3 +1618,47 @@ button.nx-brief-event:focus-visible {
     transition: none;
   }
 }
+
+/* On the phone it is a page: the parts stand in one line under the keys, and what is open flows below. */
+html[data-lens-phone] .nx-brief-rail {
+  display: block; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; padding-inline: var(--phone-side); color: var(--lens-text-readable); font-size: var(--phone-read);
+  background: linear-gradient(200deg, color-mix(in srgb, var(--lens-brief-tint, var(--nx-brief-agent-color)) 22%, var(--phone-ground)), var(--phone-ground) 15rem) no-repeat, var(--phone-ground);
+  & .nx-brief-head { gap: 16px; padding: 6px 0 16px; }
+  & .nx-brief-head .lens-phone-title { flex: 1; min-width: 0; min-height: 0; padding: 0; }
+  & .nx-brief-avatar-slot, & .nx-brief-avatar-slot :is(.nx-ap-face, .nx-ap-face > svg, .nx-ap-face > img, .nx-brief-avatar) { width: 62px; height: 62px; }
+  & .nx-brief-actions { display: flex; gap: 8px; margin: 0; padding: 0; border: 0; }
+  & .nx-brief-action-btn { flex: 1 1 auto; min-height: var(--phone-press); border-radius: var(--lens-radius-full); background: none; box-shadow: inset 0 0 0 1px var(--lens-border-strong); border: 0; font-size: 0.96875rem; font-weight: 520; &.is-icon { flex: none; width: var(--phone-press); } }
+  & .nx-brief-parts { display: flex; flex-direction: column; border: 0; }
+  & .nx-brief-tab { display: none; }
+  & .nx-brief-column {
+    container-type: normal; order: -1; flex: none; flex-direction: row; align-items: center; gap: 20px; height: 48px; margin: 8px calc(var(--phone-side) * -1) 4px; padding: 0 var(--phone-side); overflow-x: auto; scrollbar-width: none;
+    & > hr { display: none; }
+    & > button { display: flex; flex: none; flex-direction: row-reverse; gap: 6px; align-items: center; align-content: normal; width: auto; height: var(--phone-press); padding: 0; border-radius: 0; color: var(--lens-text-muted); overflow: visible; &:hover { background: none !important; } &[aria-pressed="true"] { box-shadow: inset 0 -2px var(--lens-text-primary); color: var(--lens-text-primary); & small { font-weight: 560; } } }
+    & svg { display: none; }
+    & small { display: block; color: inherit; font-size: 1rem; }
+    & span { gap: 4px; min-height: 0; align-self: center; }
+    & b { color: inherit; font-size: var(--phone-small); font-weight: 400; }
+  }
+  & :is(.nx-brief-body, .nx-brief-subview) { display: block; margin: 0; padding: 4px 0 32px; border: 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+  & .nx-brief-list { overflow: visible; }
+  & .nx-brief-headline { font-size: 1.125rem; font-weight: 560; }
+  & .nx-brief-compact-btn { min-height: var(--phone-press); padding-inline: 18px; border-radius: var(--lens-radius-full); box-shadow: inset 0 0 0 1px var(--lens-border-strong); background: none; font-size: 0.96875rem; font-weight: 520; }
+  & .nx-brief-tiles { display: block; margin: 12px 0 0; }
+  & .nx-brief-tile { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: var(--phone-sheet-row); padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  & .nx-brief-tile-label { color: var(--lens-text-primary); font-size: var(--phone-name); font-weight: 520; }
+  & .nx-brief-tile-value { color: var(--lens-text-muted); font-size: 0.9375rem; font-weight: 400; }
+  & .nx-brief-row { min-height: var(--phone-sheet-row); padding: 6px 0; border: 0; &:hover { background: none; } }
+  & .nx-brief-rows { border: 0; margin: 0; & > .nx-brief-row > svg:first-child { display: none; } }
+  & .nx-brief-row-label { color: var(--lens-text-primary); font-size: var(--phone-name); font-weight: 520; }
+  & .nx-brief-row-meta { font-size: 0.9375rem; }
+  & .nx-brief-control { min-height: var(--phone-sheet-row); & b { font-size: var(--phone-name); font-weight: 520; } & small { font-size: var(--phone-small); } }
+  & .nx-brief-row { display: flex; align-items: center; gap: 14px; & > .nx-brief-row-meta { flex: 1; min-width: 0; text-align: end; } }
+  & .nx-brief-part-title { display: none; }
+  & .nx-brief-group-title { margin: var(--phone-group-above) 0 4px; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+  & :is(.nx-brief-fact, .nx-brief-item, .nx-brief-file-row, .nx-brief-helper-row, .nx-brief-message) { min-height: 56px; border: 0; & b { font-size: var(--phone-name); font-weight: 520; } & small { font-size: var(--phone-small); } }
+  & :is(.nx-brief-fact, .nx-brief-item) button { display: inline-flex; align-items: center; min-height: var(--phone-press); padding-inline: 16px; border-radius: var(--lens-radius-full); }
+  & .nx-brief-segmented button { min-height: var(--phone-press); font-size: 0.96875rem; }
+  & .nx-brief-find { min-height: var(--phone-press); border-radius: 22px; & input { font-size: max(16px, 1rem); } }
+  & .nx-brief-note { font-size: var(--phone-read); color: var(--lens-text-muted); }
+  & .nx-brief-full-btn { min-height: var(--phone-press); border-radius: var(--lens-radius-full); }
+}

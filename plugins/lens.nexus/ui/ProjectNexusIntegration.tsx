@@ -1,3 +1,5 @@
+import { openButtonHandlers } from "@/ui/design/primitives/overlays";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { NewsRings } from "@/ui/design/motion/Rings";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -117,6 +119,7 @@ import { classifyRuntimeTransport } from "./sessionRuntimeMode";
 import {
   avatarForMember,
   isRosterCurrentForAuthority,
+  localAgentLink,
   isThreadsCurrentForAuthority,
   type DestructiveAgentConsent,
   membershipThread,
@@ -125,7 +128,7 @@ import {
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { exactAgentSideChatTarget, exactThreadSideChatTarget } from "./exactAgentSideChat";
 import { loopTargetGateway } from "./loopsApi";
-import { LoopsPage } from "./LoopsPage";
+import { ProjectJobs } from "./JobsPageDeco";
 import { jobTargetMember } from "./JobParts";
 import { memberBinding } from "./components/AgentActionsMenu";
 import { Identicon, identiconMark } from "./identicon";
@@ -396,7 +399,8 @@ export function resolveNexusLink(
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) {
     return { state: "unavailable", reason: "Nexus is not connected" };
   }
-  if (link.source !== gatewayUrl) {
+  if (link.source !== gatewayUrl && (link.kind !== NEXUS_AGENT_LINK_KIND ||
+      !localAgentLink(snapshot, link.source, { agentId: link.target_id }))) {
     return { state: "unavailable", reason: "Linked on another Gateway" };
   }
   if (link.kind === NEXUS_AGENT_LINK_KIND) {
@@ -772,20 +776,20 @@ function deliveryRefused(reason: string): ProjectCommentDeliveryResult {
 function commentRecipient(
   link: ProjectIntegrationRuntimeLink,
   snapshot: NexusSnapshot,
-): { member: NexusMember } | { refused: string } {
+): { member: NexusMember; gatewayUrl: string } | { refused: string } {
   if (link.kind !== NEXUS_AGENT_LINK_KIND) return { refused: "Only linked agents receive comments" };
   if (link.source === null || link.source === undefined) return { refused: UNRESOLVED_COPY };
   const status = snapshot.status;
   const gatewayUrl = status?.connected ? status.gatewayUrl : null;
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) return { refused: "Nexus is not connected" };
-  if (link.source !== gatewayUrl) return { refused: "Linked on another Gateway" };
+  if (link.source !== gatewayUrl && !localAgentLink(snapshot, link.source, { agentId: link.target_id })) return { refused: "Linked on another Gateway" };
   const targetId = link.target_id.trim();
   if (!targetId) return { refused: "Not on this Gateway" };
   const exact = snapshot.members.find(
     (member) => !isHumanMember(member) && !isRemoteMember(member) && member.agentId === targetId,
   );
   if (!exact || !exact.agentId?.trim()) return { refused: "Not on this Gateway" };
-  return { member: exact };
+  return { member: exact, gatewayUrl };
 }
 
 /**
@@ -817,7 +821,7 @@ export async function sendProjectNexusComment(
       message: input.message,
       ...(input.voiceContext && { voiceContext: input.voiceContext }),
       idempotencyKey: input.idempotencyKey,
-      gatewayUrl: input.link.source!,
+      gatewayUrl: resolved.gatewayUrl,
     });
   } catch {
     return { status: "unknown", reason: DM_LOST };
@@ -898,7 +902,7 @@ function resolveFileOwnerRosterRow(
   return (
     rows.find(
       (agent) =>
-        agent.gatewayUrl === input.gatewayUrl &&
+        (agent.gatewayUrl === input.gatewayUrl || localAgentLink(snapshot, input.gatewayUrl, input)) &&
         agent.agentId === input.agentId &&
         agent.node === input.node,
     ) ?? null
@@ -1105,7 +1109,7 @@ export function ProjectNexusIntegrationView(props: ProjectNexusProps) {
         ? [`agent:${resolution.member.name}`]
         : [`thread:${resolution.thread.name}`];
     });
-    return <LoopsPage key={projectId} backend={ui.ctx.backend} projectId={projectId} projectName={props.projectName} targets={targets} targetLabels={targetLabels} wakeTargets={gateway ? wakeTargets : []}
+    return <ProjectJobs key={projectId} backend={ui.ctx.backend} projectId={projectId} projectName={props.projectName} targets={targets} targetLabels={targetLabels} wakeTargets={gateway ? wakeTargets : []}
       gatewayUrl={snapshot.status?.gatewayUrl ?? undefined}
       onOpenAllJobs={ui.ctx.nav ? () => ui.ctx?.nav?.openSurface("nexus", { view: "loops" }, { title: "Nexus" }) : undefined}
       onOpenAgent={ui.ctx.nav ? target => {
@@ -1972,7 +1976,7 @@ function ProjectNexusLinksView({
   );
 
   const handleOpenAgentInRail = useCallback(
-    (member: NexusMember, gateway: string | null, floating = false) => {
+    (member: NexusMember, gateway: string | null) => {
       const target = resolveCurrentAgentOpenAuthority({
         snapshot: ui.store.getSnapshot(),
         capturedGatewayUrl: gateway,
@@ -1980,9 +1984,7 @@ function ProjectNexusLinksView({
         member,
       });
       if (!target) return;
-      if (floating) {
-        ui.openAgentSessionInRail?.(target.name, target.authority, "float");
-      } else if (typeof ui.openAgentSessionInRail === "function") {
+      if (typeof ui.openAgentSessionInRail === "function") {
         ui.openAgentSessionInRail(target.name, target.authority);
       } else if (typeof ui.openSideChat === "function") {
         const openMode =
@@ -2404,7 +2406,7 @@ type LinkedAgentRowProps = LinkRowProps & {
   renaming: AgentRenameState;
   onOpenAgentInMain: (member: NexusMember, gateway: string | null) => void;
   onOpenAgentAsTabInMain: (member: NexusMember, gateway: string | null) => void;
-  onOpenAgentInRail: (member: NexusMember, gateway: string | null, floating?: boolean) => void;
+  onOpenAgentInRail: (member: NexusMember, gateway: string | null) => void;
   onSetAgentJobRole?: (member: NexusMember, jobRoleId: string | null, gateway: string | null) => Promise<void> | void;
   onRenameAgent: (member: NexusMember) => void;
   onKillAgent: (member: NexusMember) => void;
@@ -2627,7 +2629,6 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
   }
 
   const allowRemoteOwner = !remoteMember || isOwnerPeerLink(remotePeerLink);
-  const remoteOpenMode = allowRemoteOwner ? "session" : "dm";
   const durableAgentId = member?.agentId?.trim();
   const handleSetJobRole =
     member && !remoteMember && !cached && durableAgentId && onSetAgentJobRole
@@ -2711,11 +2712,9 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
         remoteMachineNode={remoteNode}
         onOpenMachineInSettings={(node) => openMachineInSettingsCommand(ui, node)}
         allowRemoteLifecycle={remoteMember && allowRemoteOwner}
-        openMode={remoteOpenMode}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenAsTabInMain={() => onOpenAgentAsTabInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
-        onFloat={() => onOpenAgentInRail(member, gateway, true)}
         currentJobRole={member.jobRole}
         onSetJobRole={
           handleSetJobRole
@@ -2795,6 +2794,7 @@ const LinkedAgentRow = memo(function LinkedAgentRow({
       menuItem={menuItem}
       jobRoleMenuItem={jobRoleDropdownItem}
       contextMenu={contextMenu}
+      onOpenTab={contextMenu && member ? () => onOpenAgentAsTabInMain(member, gateway) : undefined}
       agentDetailsPeek={agentDetailsPeek}
       relatedThreads={onThreads && member ? (
         <IconButton variant="ghost" size="icon-sm" title="Related threads" aria-label={`Threads with ${member.name}`}
@@ -2979,13 +2979,13 @@ function UnreadMark({ mark }: { mark: RailUnreadMark | null }) {
   return (
     <NewsRings count={!mark ? 0 : mark.kind === "count" ? mark.count : mark.atLeast ?? 1}>
       {mark && words ? <span className="nx-project-unread" data-kind={mark.kind} aria-hidden="true" title={words.detail}>
-        {mark.kind === "count" ? mark.count : null}
+        {mark.kind === "count" ? <bdi>{mark.count}</bdi> : null}
       </span> : null}
     </NewsRings>
   );
 }
 
-function LinkRow({ link, resolution, unread, label, selected, onSelect, children, menuItem, jobRoleMenuItem, extraMenuItem, contextMenu, relatedThreads, agentDetailsPeek, jobRoleLabel, isManager, waitingRequests = 0, pending, onRemove }:
+function LinkRow({ onOpenTab, link, resolution, unread, label, selected, onSelect, children, menuItem, jobRoleMenuItem, extraMenuItem, contextMenu, relatedThreads, agentDetailsPeek, jobRoleLabel, isManager, waitingRequests = 0, pending, onRemove }:
   LinkRowProps & {
     label: string;
     children: ReactNode;
@@ -2994,6 +2994,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
     extraMenuItem?: ReactNode;
     relatedThreads?: ReactNode;
     contextMenu?: ReactNode;
+    onOpenTab?: () => void;
     agentDetailsPeek?: Omit<AgentDetailsPeekProps, "children" | "suppressOpen">;
     jobRoleLabel?: string | null;
     isManager?: boolean;
@@ -3001,6 +3002,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   }
 ) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const phone = usePhoneLayout();
   const stateText = resolutionText(resolution);
   const peekScope = useContext(RowPeekScope);
   const external = link.source !== null && link.provider_id === null;
@@ -3019,7 +3021,8 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   const mainButton = (
     <button
       type="button" className="nx-project-link-main" aria-pressed={selected}
-      aria-label={`${label}, ${description}`} title={agentDetailsPeek ? undefined : title} onClick={() => onSelect(link.id)}
+      aria-label={`${label}, ${description}`} title={agentDetailsPeek ? undefined : title}
+      {...openButtonHandlers(() => onSelect(link.id), phone ? undefined : onOpenTab)}
     >
       {content}
     </button>

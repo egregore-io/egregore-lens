@@ -930,7 +930,7 @@
     flex-direction: column;
   }
 
-  .lens-market-card-divide > * + * {
+  .lens-market-card-divide > :where(:not(:first-child)) {
     border-top: 1px solid var(--lens-border-subtle);
   }
 

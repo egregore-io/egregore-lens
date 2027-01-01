@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VideoEditor } from "./VideoEditor";
 import { sampleProject } from "./Project";
 import { createWorkspace } from "./useEditorWorkspace";
@@ -529,6 +529,38 @@ it("cuts sounds independently in the timeline (drop, fade, split, remove, undo) 
   clickTab("Sound");
   fireEvent.click(screen.getByRole("button", { name: "Library" }));
   expect(screen.getByRole("button", { name: "Put Harbour bell into the film" })).toBeTruthy();
+});
+
+it("takes a video opened from Files in, however long and wide, as a film of its own and leaves the film in work as it was", async () => {
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:film", revokeObjectURL: () => {} }));
+  const element = HTMLVideoElement.prototype;
+  vi.spyOn(element, "videoWidth", "get").mockReturnValue(5120);
+  vi.spyOn(element, "videoHeight", "get").mockReturnValue(1440);
+  vi.spyOn(element, "duration", "get").mockReturnValue(3 * 3600);
+  vi.spyOn(element, "src", "set").mockImplementation(function (this: HTMLVideoElement) {
+    queueMicrotask(() => this.onloadeddata?.(new Event("loadeddata")));
+  });
+  let saved: { projects: Array<{ project: { name: string }; cut: unknown }> } | null = null;
+  const putMedia = vi.fn(async () => "m1");
+  const store: import("./storage").VideoStorage = {
+    load: async <T,>() => ({ revision: 0, state: saved as T | null }),
+    save: async (state: unknown, revision: number) => { saved = structuredClone(state) as typeof saved; return revision + 1; },
+    putMedia,
+    getMedia: async () => new Blob(),
+  };
+  const inWork = createWorkspace(sampleProject(), true);
+  const film = new File([new Uint8Array([1, 2, 3])], "harbour.mp4", { type: "video/mp4" });
+  Object.defineProperty(film, "size", { value: 6e9 });
+  let left: File | null = film;
+  const handedFile = { name: film.name, take: () => { const file = left; left = null; return file ? Promise.resolve(file) : null; } };
+
+  render(<VideoEditor store={store} initialProjects={[inWork]} handedFile={handedFile} />);
+
+  await screen.findByRole("button", { name: "harbour.mp4" });
+  expect(putMedia).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(saved?.projects.map(({ project }) => project.name)).toEqual([inWork.project.name, "harbour.mp4"]));
+  expect(saved!.projects[0]!.cut).toEqual(inWork.cut);
+  vi.restoreAllMocks();
 });
 
 it("shows no channel mixer until a sound layer is highlighted, then opens its channel strip, presets, solo, and whole-film dial", () => {

@@ -107,6 +107,7 @@ type Found = Awaited<ReturnType<ReturnType<typeof discussionLookup>>>;
 
 /** One connection to Nexus. It ends with the login, the daemon or Lens. */
 export type DiscussionVisit = {
+  daemonBootId?: string;
   id: number;
   store: LensStoreTransport;
   /** The Gateway as the recipients of comments name it. */
@@ -344,6 +345,7 @@ export function sharedDiscussionsHost(parts: Parts) {
   const delivery = commentDelivery({
     messages: parts.messages, person: personNow, elsewhere, warn,
     source: () => visit?.source ?? null, live: currentId,
+    boot: () => visit?.daemonBootId,
     localGateway: () => visit?.localGateway ?? null,
     deliveryStatesEnabled: deliveryStatesOn,
     address: (entryId, recipients) => comments.address(entryId, recipients),
@@ -472,7 +474,7 @@ export function sharedDiscussionsHost(parts: Parts) {
       } });
       return { ...await find(query), owner: owner! };
     }
-    return { right, feed, now: { id: right.live() ?? 0, store, source, localGateway: local?.url ?? null, links, lookup,
+    return { right, feed, now: { id: right.live() ?? 0, store, source, daemonBootId: found.daemonBootId, localGateway: local?.url ?? null, links, lookup,
       name: async agentId => humanAgentName(await name(agentId), agentId),
       ticket: key => boardOwner(board, live, "task", key),
       async resolve(discussion) {

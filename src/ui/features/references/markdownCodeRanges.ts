@@ -5,6 +5,11 @@ type MarkdownNode = ReturnType<typeof fromMarkdown> | ReturnType<typeof fromMark
 
 /** Preserve CommonMark delimiters and opaque blocks when a plain-text surface handles inline code. */
 export function markdownCodeRanges(text: string): SourceRange[] {
+  return readMarkdownCodeRanges(text).ranges;
+}
+
+/** The same ranges, and where each outermost block starts. */
+export function readMarkdownCodeRanges(text: string): { ranges: SourceRange[]; blockStarts: number[] } {
   const ranges: SourceRange[] = [];
   function visit(node: MarkdownNode) {
     const { type, position } = node;
@@ -19,6 +24,7 @@ export function markdownCodeRanges(text: string): SourceRange[] {
       for (const child of node.children) visit(child);
     }
   }
-  visit(fromMarkdown(text));
-  return ranges;
+  const tree = fromMarkdown(text);
+  visit(tree);
+  return { ranges, blockStarts: tree.children.flatMap(({ position }) => position?.start.offset ?? []) };
 }

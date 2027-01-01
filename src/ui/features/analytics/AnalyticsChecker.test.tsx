@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const { buildFeatures } = vi.hoisted(() => ({
+  buildFeatures: { egregoreChatEnabled: true, paneSplittingEnabled: true },
+}));
+vi.mock("@/lib/buildFeatures", () => buildFeatures);
+
 import type { LensAnalyticsRuntime } from "@/runtime";
 import { AnalyticsChecker, trendRows } from "./AnalyticsChecker";
 import { createFixtureAnalytics, fixtureSummary } from "./analyticsFixtures";
@@ -10,7 +16,10 @@ import { REQUEST_LOG_PAGE } from "./RequestLog";
 
 vi.mock("@/ui/workbench/routing/paneActivation", () => ({ requestPaneActivation: vi.fn() }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  buildFeatures.egregoreChatEnabled = true;
+});
 
 function spied(opts: Parameters<typeof createFixtureAnalytics>[0] = {}) {
   const base = createFixtureAnalytics(opts);
@@ -218,6 +227,20 @@ describe("Analytics Checker", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Egregore Context" }));
     expect(onSource).toHaveBeenCalledWith("egregore");
+  });
+
+  it("hides the legacy source choice when the switch is off while keeping Analytics", async () => {
+    buildFeatures.egregoreChatEnabled = false;
+    const api = spied();
+    render(<AnalyticsChecker api={api} onSource={vi.fn()} />);
+    await screen.findByText("50M");
+    expect(screen.getByRole("button", { name: "Analytics (Proxy + All)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Egregore Context" })).toBeNull();
+
+    cleanup();
+    render(<AnalyticsChecker api={null} onSource={vi.fn()} />);
+    expect(screen.getByText("Analytics isn't available here")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Egregore Context" })).toBeNull();
   });
 
   it("is honest when the runtime has no analytics", () => {

@@ -1123,6 +1123,15 @@ Consumers must reread the ticket. Ticket JSON exposes the latest 100 structured
 events in `doneCheck` and the most recent successful attributed commit time.
 Ordinary notes cannot supply these facts.
 
+Before review, `lens-cmd projects ticket create`, `update` and `status` accept
+`--reviewer`. A planned reviewer uses an active `reviewed_by` link without
+`roundRef`. Clearing it with `none` restores the project role policy's
+`reviewer`. Ticket and change views show the plan without granting verdict
+authority or notifying the reviewer. Entering review asks that reviewer once.
+An explicit reviewer on entry overrides the plan for that round only. Existing
+rounds keep their reviewer when the policy changes. A builder conflict or
+unavailable planned reviewer is reported on the ticket and to the project PM.
+
 `lens-cmd projects ticket done-check REF yes|no [--request ID] [--note TEXT]`
 and the Action Board MCP tool `done_check` share `projects.ticket_done_check`.
 The assignee alone may answer the outstanding unexpired request. First answer

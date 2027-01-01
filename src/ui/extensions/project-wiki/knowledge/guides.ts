@@ -55,20 +55,6 @@ export const GUIDES: readonly Guide[] = [
     { id: "start", name: "Start", say: "Bring in a film and make the first cut.", questions: asked("Bring in a film", "Make a cut") },
     { id: "developers", name: "Developers", say: "How the plugin is built.", questions: asked("The parts of it") },
   ] },
-  { id: "nexus", name: "Nexus", project: "Nexus", art: "specs", mark: "nexus", say: "The part underneath: it runs your agents and lets them talk to each other.", chapters: [
-    { id: "start", name: "Start", say: "Install it once, then forget it is there.", questions: asked("Install Nexus", "Start your first agent") },
-    { id: "messages", name: "Messages", say: "How one agent reaches another, and how you know it arrived.", questions: asked("Did it arrive?", "What if Nexus crashes?", "The agent is busy", "What does the word mean?") },
-    { id: "computers", name: "Computers", say: "Two machines, one set of agents.", questions: asked("Link two computers", "Use several accounts") },
-    { id: "trouble", name: "Trouble", say: "Start with what you see on the screen.", questions: asked("An agent does not answer", "An older Nexus is running") },
-    { id: "developers", name: "Developers", say: "The parts, and how to extend them.", questions: asked("The parts of Nexus", "Add an agent program", "Write a script") },
-  ] },
-  { id: "accounts", name: "Accounts", project: "Nexus", art: "documents", say: "Several sign-ins, and which agent uses which.", chapters: [
-    { id: "start", name: "Start", say: "Add a sign-in and give it to an agent.", questions: asked("Add an account", "Give it an agent") },
-    { id: "developers", name: "Developers", say: "How it chooses an account.", questions: asked("The rules") },
-  ] },
-  { id: "proxy", name: "Proxy", project: "Nexus", art: "rcas", say: "Stands between agents and models. You do not need it to use Nexus.", chapters: [
-    { id: "developers", name: "Developers", say: "What passes through it, and who may change it.", questions: asked("What it is for", "Reference") },
-  ] },
   { id: "pactree", name: "Pactree", project: "Pactree", art: "decisions", say: "Keeps conversations as a tree one can go back in.", chapters: [
     { id: "developers", name: "Developers", say: "How the tree is built.", questions: asked("What it is for", "Reference") },
   ] },
@@ -78,6 +64,9 @@ const plain = (name: string) => name.trim().toLowerCase().replace(/^egregore[\s-
 /** The guides of one project, told by its name: "Lens" and "Egregore Lens" are the same. Most projects have none. */
 export const guidesOf = (projectName: string | null | undefined): readonly Guide[] =>
   projectName ? GUIDES.filter(guide => plain(guide.project) === plain(projectName)) : [];
+
+/** Nexus and what is added to it have a documentation of their own (../documentation) instead of guides. */
+export const hasDocumentation = (projectName: string | null | undefined): boolean => Boolean(projectName) && plain(projectName!) === "nexus";
 
 /** A section of the project is named with letters, digits and dashes only. The slash keeps a section called "Knowledge Base" apart from the guides. */
 const ROOT = "knowledge-base/";

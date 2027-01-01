@@ -35,6 +35,17 @@
 // - Turns with an explicit `turnId` NEVER cross-join with another `turnId` by
 //   step, stepId, callId, messageId, or time.
 
+import type { NexusCompactionEpisode } from "./sessionStreamStore";
+
+export function liveCompaction(payload: Record<string, unknown>): NexusCompactionEpisode | undefined {
+  const operationId = asTrimmedNullable(payload.operationId);
+  const source = asTrimmedNullable(payload.source);
+  const phase = payload.phase;
+  if (!operationId || !source || (phase !== "started" && phase !== "ended")) return;
+  const summary = phase === "ended" && asStr(payload.summary);
+  return { operationId, source, phase, ...(summary ? { summary } : {}) };
+}
+
 export type TurnPieceSource = "pact" | "wal" | "snapshot" | "live";
 
 /** Return the non-empty helper/subagent id attached to an object, if any. */
@@ -80,6 +91,7 @@ export type RenderedTurnSegment =
       fullBytes: number | null;
       messageId: string | null;
       clientMessageId: string | null;
+      compaction?: NexusCompactionEpisode | null;
       turnOrigin: string | null;
       isMeta: boolean;
       wakeupSource: string | null;
@@ -133,6 +145,7 @@ export type TurnTableHistoryBlock = Readonly<{
   input: string;
   output: string;
   status: string | null;
+  compaction?: NexusCompactionEpisode | null;
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
@@ -205,6 +218,7 @@ export type TurnTableConversationRow = {
   turnFailed?: boolean;
   messageId?: string | null;
   clientMessageId?: string | null;
+  compaction?: NexusCompactionEpisode | null;
   turnOrigin?: string | null;
   isMeta?: boolean;
   wakeupSource?: string | null;
@@ -234,6 +248,7 @@ type StoredPiece = {
   finished: boolean;
   messageId: string | null;
   clientMessageId: string | null;
+  compaction?: NexusCompactionEpisode | null;
   turnOrigin: string | null;
   isMeta: boolean;
   wakeupSource: string | null;
@@ -264,6 +279,7 @@ export type SavedTurnsWatermark = Readonly<{
 }>;
 
 type InternalTurn = {
+  endedOnBridge?: boolean;
   continuesBefore: boolean;
   durablePage: boolean;
   turnId: string;
@@ -787,6 +803,14 @@ export class BridgeTurnTable {
     return [...out];
   }
 
+  runningGapId(): string | undefined {
+    for (const turn of this.turns.values()) {
+      // Use the same coverage as the visible warning, including merged tools,
+      // aggregate ranges and the unread prefix of a paged turn.
+      if (!turn.ended && !turn.saved && this.renderInternalTurn(turn).holes.length) return turn.turnId;
+    }
+  }
+
   snapshotGapIds(): string[] {
     // A recording receipt alone cannot fill missing text in the renderer.
     const ids: string[] = [];
@@ -1162,6 +1186,16 @@ export class BridgeTurnTable {
 
   turnCount(): number {
     return this.turns.size;
+  }
+
+  /** A saved-only historical gap is not a reason to keep reading the head. */
+  unconfirmedLiveEnd(): string | null {
+    let latest: InternalTurn | undefined;
+    for (const turn of this.turns.values()) {
+      if (turn.endedOnBridge && turn.ended && !turn.saved &&
+          (!latest || turn.orderIndex > latest.orderIndex)) latest = turn;
+    }
+    return latest?.turnId ?? null;
   }
 
   unsavedTurnCount(): number {
@@ -2240,6 +2274,7 @@ export class BridgeTurnTable {
         outcome === "error" ||
         outcome === "failed";
 
+      turn.endedOnBridge = true;
       let changed = !turn.ended || turn.active;
       turn.ended = true;
       turn.active = false;
@@ -2475,6 +2510,7 @@ export class BridgeTurnTable {
       finished: false,
       messageId,
       clientMessageId,
+      ...(isCompaction ? { compaction: liveCompaction(payload) } : {}),
       turnOrigin,
       isMeta,
       wakeupSource,
@@ -2910,6 +2946,7 @@ export class BridgeTurnTable {
               finished: historyTurn.complete === false ? false : blockFinished,
               messageId: isUser ? msgId || null : null,
               clientMessageId: msg.clientMessageId ?? null,
+              ...(block.compaction ? { compaction: block.compaction } : {}),
               turnOrigin: block.turnOrigin ?? null,
               isMeta: block.isMeta === true,
               wakeupSource: block.wakeupSource ?? null,
@@ -3007,6 +3044,7 @@ export class BridgeTurnTable {
           finished: historyTurn.complete === false ? false : blockFinished,
           messageId: isUser ? msgId || null : null,
           clientMessageId: msg.clientMessageId ?? null,
+          ...(block.compaction ? { compaction: block.compaction } : {}),
           turnOrigin: block.turnOrigin ?? null,
           isMeta: block.isMeta === true,
           wakeupSource: block.wakeupSource ?? null,
@@ -3162,6 +3200,7 @@ export class BridgeTurnTable {
         fullBytes: piece.fullBytes,
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
+        ...(piece.compaction ? { compaction: piece.compaction } : {}),
         turnOrigin: piece.turnOrigin,
         isMeta: piece.isMeta,
         wakeupSource: piece.wakeupSource,
@@ -3218,6 +3257,7 @@ export class BridgeTurnTable {
               fullBytes: piece.fullBytes,
               messageId: piece.messageId,
               clientMessageId: piece.clientMessageId,
+              ...(piece.compaction ? { compaction: piece.compaction } : {}),
               turnOrigin: piece.turnOrigin,
               isMeta: piece.isMeta,
               wakeupSource: piece.wakeupSource,
@@ -3252,6 +3292,7 @@ export class BridgeTurnTable {
             fullBytes: piece.fullBytes,
             messageId: piece.messageId,
             clientMessageId: piece.clientMessageId,
+            ...(piece.compaction ? { compaction: piece.compaction } : {}),
             turnOrigin: piece.turnOrigin,
             isMeta: piece.isMeta,
             wakeupSource: piece.wakeupSource,
@@ -3304,6 +3345,7 @@ export class BridgeTurnTable {
         fullBytes: piece.fullBytes,
         messageId: piece.messageId,
         clientMessageId: piece.clientMessageId,
+        ...(piece.compaction ? { compaction: piece.compaction } : {}),
         turnOrigin: piece.turnOrigin,
         isMeta: piece.isMeta,
         wakeupSource: piece.wakeupSource,
@@ -3360,6 +3402,7 @@ export class BridgeTurnTable {
     const turn = existing ?? this.getOrCreateTurn(turnId, info.startedAt ?? 0, null);
     if (turn.saved && !turn.snapshotTruncated) return false;
     let changed = !existing;
+    if (info.ended) turn.endedOnBridge = true;
     if (info.ended && !turn.ended) {
       turn.ended = true;
       turn.active = false;
@@ -3590,6 +3633,7 @@ export class BridgeTurnTable {
           ...(seg.turnFailed ? { turnFailed: true } : {}),
           ...(seg.messageId ? { messageId: seg.messageId } : {}),
           ...(seg.clientMessageId ? { clientMessageId: seg.clientMessageId } : {}),
+          ...(seg.compaction ? { compaction: seg.compaction } : {}),
           ...(seg.turnOrigin ? { turnOrigin: seg.turnOrigin } : {}),
           ...(seg.isMeta ? { isMeta: true } : {}),
           ...(seg.wakeupSource ? { wakeupSource: seg.wakeupSource } : {}),

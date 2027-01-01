@@ -356,7 +356,7 @@ describe("remote DM composer and waiting-for-peer status", () => {
         expect(deliveryStatusOf("queued hello")).toBeNull();
         expect(
           deliveryStatusOf("queued second")?.querySelector(".lens-chat-user-delivery-label")?.textContent,
-        ).toBe("Not delivered · peer refused the DM");
+        ).toMatch(/^Not delivered · .+ · peer refused the DM$/);
       });
       expect(deliveryStatusOf("queued second")?.getAttribute("data-delivery-status")).toBe("not_delivered");
       // The existing Not delivered line keeps its Resend action.

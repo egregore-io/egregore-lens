@@ -1,6 +1,8 @@
 import { useLayoutEffect, type HTMLAttributes, type ReactNode } from "react";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
 import { useSettingsLook } from "./settingsLook";
 import { RowButton } from "./settingControls";
 import "./settingRows.css";
@@ -61,6 +63,7 @@ export function SettingLine({ label, hint, rowId, lead, stacked, wide, onOpen, c
 /** A page inside a page: the way back, its name and one line. */
 export function InnerHead({ back, onBack, title, say }: { back: string; onBack: () => void; title?: ReactNode; say?: ReactNode }) {
   const onInner = useSettingsLook()?.onInner;
+  usePhonePreview(usePhoneLayout(), onBack);
   useLayoutEffect(() => {
     onInner?.(true);
     return () => onInner?.(false);

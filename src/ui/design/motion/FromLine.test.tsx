@@ -3,13 +3,13 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FromLine } from "./FromLine";
 
-type Move = { element: Element; from: Keyframe; onfinish?: () => void };
+type Move = { element: Element; from: Keyframe; waits: number; onfinish?: () => void };
 let moves: Move[] = [];
 let measured: (() => void) | null = null;
 beforeEach(() => {
   moves = [];
-  Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-    const move = { element: this, from: frames[0], cancel: vi.fn() };
+  Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+    const move = { element: this, from: frames[0], waits: timing.delay ?? 0, cancel: vi.fn(), pause: vi.fn(), play: vi.fn() };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;
@@ -39,4 +39,11 @@ it("while it closes one still reads what it said, and then nothing is left", () 
   act(() => moves.at(-1)!.onfinish!());
   expect(container.textContent).toBe("Text");
   expect(container.querySelector("i")).toBeNull();
+});
+
+it("a notice that comes waits for nothing", () => {
+  const { rerender } = render(<Page notice={null} />);
+  rerender(<Page notice="The reviewer sent it back" />);
+  act(() => measured!());
+  expect(moves.map(({ waits }) => waits)).toEqual([0, 0]);
 });

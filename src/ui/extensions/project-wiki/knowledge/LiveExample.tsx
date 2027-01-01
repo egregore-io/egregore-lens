@@ -65,13 +65,13 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /** A file one can only read and copy. */
-export function CodeBlock({ name, children: text }: { name: string; children: string }) {
+export function CodeBlock({ name, ending = "", children: text }: { name: string; /** Where the name is a language and no file: what tells its colours. */ ending?: string; children: string }) {
   const { seen, probe } = useLineColours(text, DARK);
   const coloured = /\.(css|json)$/.test(name) && seen.some(line => line.length);
   return (
     <figure className="kb-code">
       <div className="kb-code-head"><span>{name}</span><CopyButton text={text} /></div>
-      <div className="kb-edit" data-swatches={coloured || undefined}>{coloured && <Gutter seen={seen} />}<pre>{colouredCode(name, text)}</pre></div>
+      <div className="kb-edit" data-swatches={coloured || undefined}>{coloured && <Gutter seen={seen} />}<pre>{colouredCode(name + ending, text)}</pre></div>
       {probe}
     </figure>
   );

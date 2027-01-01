@@ -1,3 +1,4 @@
+import { useSteadyHandle } from "@/lib/steadyHandle";
 import { usePhoneHistory } from "@/lib/phoneHistory";
 import {
   createContext,
@@ -86,6 +87,7 @@ export type Navigation = {
 };
 
 const NavigationContext = createContext<Navigation | null>(null);
+const NavigationOnPressContext = createContext<Navigation | null>(null);
 
 /**
  * Focus the follow-active main chat surface, opening it if absent.
@@ -569,6 +571,26 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             navProvenance: markNavDriven("to"),
           });
         },
+        openSettings: () => {
+          const open = surfaceIdsInTree(layout.state.regions.main.tree)
+            .map((id) => layout.state.surfaces[id])
+            .find((surface) => surface?.kind === "settings");
+          if (open) {
+            focusSurfaceWhereItLives(layout, open);
+            return;
+          }
+          clearMaximizeIfCovering(layout);
+          const input: SurfaceOpenInput = {
+            kind: "settings",
+            title: "Settings",
+            regionAffinity: "main",
+            placement: "tab",
+            navProvenance: markNavDriven("to"),
+          };
+          // A tab of its own: it never takes the place of the one in front.
+          if (layout.openTab) layout.openTab(input, { target: "main", asTab: true });
+          else layout.openSurface(input);
+        },
         openTerminalSurface: (entry) => {
           openWorkAreaTab(layout, {
             kind: "terminal",
@@ -848,15 +870,22 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <NavigationContext.Provider value={value}>
-      {children}
-    </NavigationContext.Provider>
+    <NavigationOnPressContext.Provider value={useSteadyHandle(value)}>
+      <NavigationContext.Provider value={value}>
+        {children}
+      </NavigationContext.Provider>
+    </NavigationOnPressContext.Provider>
   );
 }
 
 /** Null outside a NavigationProvider (a leaf that degrades instead of throwing). */
 export function useNavigationOptional(): Navigation | null {
   return useContext(NavigationContext);
+}
+
+/** The same for a part that only acts on a press: it is not drawn again when the person goes somewhere else. */
+export function useNavigationOnPress(): Navigation | null {
+  return useContext(NavigationOnPressContext);
 }
 
 export function useNavigation(): Navigation {

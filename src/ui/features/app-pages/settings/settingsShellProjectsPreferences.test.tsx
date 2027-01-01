@@ -146,7 +146,7 @@ describe("Projects preferences in the shell", () => {
         document.querySelector('[data-settings-row="projects-sync"]')?.getAttribute("data-settings-highlight"),
       ).toBe("true"),
     );
-    expect(fixture.to).toHaveBeenCalledWith({ kind: "takeover", viewDefId: "settings", params: {} });
+    expect(fixture.to).toHaveBeenCalledWith({ kind: "settings" });
 
     fixture.set("appearance");
     act(() => {

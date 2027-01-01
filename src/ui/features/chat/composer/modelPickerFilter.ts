@@ -84,3 +84,17 @@ export function selectModels(
   }
   return { filteredGroups, totalMatches, shownMatches };
 }
+
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** What a row says: the name first and whole. Where the model comes from stands beside it once,
+ *  and the id only when it tells more than the name does. */
+export function modelRowText(model: ProviderGroup["models"][number]): { name: string; beside?: string } {
+  const from = model.id.slice(0, model.id.lastIndexOf("/") + 1);
+  const name = from && model.label.length > from.length && model.label.toLowerCase().startsWith(from.toLowerCase())
+    ? model.label.slice(from.length)
+    : model.label;
+  if (model.version) return { name, beside: model.version };
+  if (plain(model.id.slice(from.length)) === plain(name)) return { name, beside: from.slice(0, -1) || undefined };
+  return { name, beside: model.id };
+}

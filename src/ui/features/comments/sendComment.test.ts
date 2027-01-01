@@ -297,7 +297,7 @@ it("waits for the committed address, then reuses its exact message and dispatch 
   expect(host.send).not.toHaveBeenCalled();
   expect(port.recordReceipt).not.toHaveBeenCalled();
   acknowledge();
-  expect(await first).toMatchObject([{ ok: false }]);
+  expect(await first).toMatchObject([{ ok: false, pending: true }]);
   expect(await sendComment(args)).toMatchObject([{ ok: true }]);
   expect(host.send.mock.calls).toEqual([
     [bot, { text: "stored envelope", key: dispatchKey }],

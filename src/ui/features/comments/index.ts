@@ -46,7 +46,7 @@ export {
 export { sendComment, resolveCommentRecipients, allTargetsOf } from "./sendComment";
 export { blockForLine, blockPlacement, selectionPlacement, sourceLines, threadInBlock } from "./fileComments";
 export { documentNoteMentionsFor } from "./DocumentNote";
-export { useCommentVoice } from "./commentVoice";
+export { captureIntoEmpty, useCommentVoice } from "./commentVoice";
 export { CommentMic } from "./CommentMic";
 export { CommentRecipientPicker, type CommentRecipientPickerProps } from "./CommentRecipientPicker";
 export { useCommentMentions, type CommentMentionControl } from "./CommentMentions";

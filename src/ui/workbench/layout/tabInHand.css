@@ -30,10 +30,10 @@
 
   & * { cursor: grabbing !important; } /* lens-style-allow: one pointer over everything while a tab is carried */
   & :is(iframe, webview) { pointer-events: none; }
-  & :is([data-drag-tab], .lens-header-add-pane) { transition: translate 160ms cubic-bezier(0.2, 0, 0, 1); }
+  & :is([data-drag-tab], .lens-tab-card, .lens-header-add-pane) { transition: translate 160ms cubic-bezier(0.2, 0, 0, 1); }
 }
 [data-tab-away] { visibility: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
-  :root[data-tab-in-hand] :is([data-drag-tab], .lens-header-add-pane) { transition: none; }
+  :root[data-tab-in-hand] :is([data-drag-tab], .lens-tab-card, .lens-header-add-pane) { transition: none; }
 }

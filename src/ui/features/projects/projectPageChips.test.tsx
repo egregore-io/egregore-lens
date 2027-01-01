@@ -9,7 +9,7 @@ import { resetReferenceDataForTests } from "@/ui/features/references/chips/refer
 const navMock = vi.hoisted(() => ({ to: vi.fn() }));
 vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>()),
-  useNavigationOptional: () => ({ to: navMock.to }),
+  useNavigationOptional: () => ({ to: navMock.to }), useNavigationOnPress: () => ({ to: navMock.to }),
 }));
 
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";

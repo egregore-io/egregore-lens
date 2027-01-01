@@ -3,6 +3,7 @@
 import { memo, useState, type ReactNode } from "react";
 import { Archive, Bell, Bot, ChevronRight, CircleAlert, Clock, Eye, MessageCircle, MessagesSquare, RefreshCw, RotateCcw, SlidersHorizontal, Terminal } from "lucide-react";
 import type { ChatEvent, ChatEventKind } from "../rendering/chatEvents";
+import { DisclosureBody } from "../rows/tool-call/DisclosureBody";
 import { lasted } from "./Steps";
 import { plural } from "./stepWords";
 import { InlineText } from "./tagCards";
@@ -56,7 +57,11 @@ function Goes({ event, onInspect }: { event: ChatEvent; onInspect(session: strin
 
 function More({ event }: { event: ChatEvent }) {
   const [raw, setRaw] = useState(false);
-  if (event.plain) return <pre className="lens-chat-output-text">{event.text}</pre>;
+  if (event.originalNote) return <div className="lens-chat-event-more">
+    <div className="lens-chat-step-words" style={{ whiteSpace: "pre-wrap" }}>{event.text}</div>
+    {event.source && <details><summary>Show original</summary><pre className="lens-chat-raw">{event.source}</pre></details>}
+  </div>;
+  if (event.plain) return <div className="lens-chat-output-text lens-chat-event-text">{event.text}</div>;
   return (
     <div className="lens-chat-event-more">
       {raw ? <pre className="lens-chat-raw">{event.source}</pre> : <>
@@ -83,7 +88,7 @@ export function EventStep({ event, rowId, onInspect }: DrawEvent) {
           : <div className="lens-chat-step-row">{words}</div>}
         <Goes event={event} onInspect={onInspect} />
       </div>
-      {open ? <More event={event} /> : null}
+      {hasMore(event) ? <DisclosureBody open={open}><More event={event} /></DisclosureBody> : null}
     </li>
   );
 }
@@ -115,9 +120,9 @@ export const EventLine = memo(function EventLine({ events, onInspect }: {
           : <div className="lens-chat-work-line">{words}</div>}
         {several ? null : <Goes event={event} onInspect={onInspect} />}
       </div>
-      {!open ? null : several
+      {more ? <DisclosureBody open={open}>{several
         ? <ol className="lens-chat-steps">{events.map((one, index) => <EventStep key={index} {...one} onInspect={onInspect} />)}</ol>
-        : <More event={event} />}
+        : <More event={event} />}</DisclosureBody> : null}
     </div>
   );
 }, (before, after) => before.onInspect === after.onInspect && before.events.length === after.events.length &&

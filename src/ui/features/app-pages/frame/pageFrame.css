@@ -29,7 +29,7 @@
     cursor: text;
     &:focus-within { box-shadow: 0 0 0 1.5px var(--lens-border-strong); }
     & svg { flex: none; width: 0.9375rem; height: 0.9375rem; }
-    & kbd { font: inherit; font-size: 0.78125rem; color: var(--lens-text-faint); }
+    & kbd { font: inherit; font-size: var(--lens-text-note); color: var(--lens-text-faint); }
   }
   .lens-set .lens-page-find input {
     flex: 1;
@@ -71,7 +71,7 @@
     cursor: pointer;
     & > :is(svg, img, span:empty) { flex: none; width: 1.0625rem; height: 1.0625rem; }
     & svg { color: var(--lens-text-muted); }
-    & small { margin-inline-start: auto; font-size: 0.78125rem; color: var(--lens-text-faint); }
+    & small { margin-inline-start: auto; font-size: var(--lens-text-note); color: var(--lens-text-faint); }
     &:hover { color: var(--lens-text-primary); background: var(--set-wash); }
     &[aria-current] {
       color: var(--lens-text-primary);
@@ -202,7 +202,7 @@
 
 /* A page that brings its own list along, as wide as the room it gets. */
 @layer lens-features {
-  :root:not([data-lens-mobile]) .lens-tiled-main:has(.lens-page-frame) { --lens-plate-radius: 14px; }
+  :root:not([data-lens-mobile]) .lens-tiled-main[data-page-frame] { --lens-plate-radius: 14px; }
   .lens-page-frame { container: lens-page-frame / inline-size; display: flex; height: 100%; min-height: 0; background: var(--lens-bg-primary); }
   :is(.lens-page-side, .lens-page-main) { background: var(--lens-plate-light, var(--lens-plate-top-light)); }
   .lens-page-side { box-sizing: border-box; flex: none; width: 17rem; min-height: 0; border-inline-end: 1px solid var(--lens-border-subtle); }
@@ -214,4 +214,12 @@
     .lens-page-main > .lens-page-bar { display: flex; position: static; }
     .lens-page-drawing { right: 0.375rem; }
   }
+}
+
+/* On the phone the page runs from edge to edge under the head, and its title is the large one. */
+html[data-lens-phone] {
+  & .lens-page-main:not([data-fills]) { height: 100%; background: var(--phone-ground); }
+  & .lens-page-col { max-width: none; padding: 0 var(--phone-side) 32px; overflow: visible; & > * > .lens-phone-title, & > .lens-phone-title { margin-inline: calc(var(--phone-side) * -1); } }
+  & .phone-page-line { min-height: var(--phone-sheet-row); }
+  & .phone-page-line > .lens-phone-row-lead { width: 22px; & :is(svg, img) { width: 19px; height: 19px; color: var(--lens-text-secondary); } }
 }

@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { NeedCards } from "@/ui/extensions/projects-dashboard/NeedCards";
 import { MovingList } from "./MovingList";
 import { StackMotion } from "./StackMotion";
 
@@ -11,7 +12,7 @@ const shown = new Map<string, Keyframe[]>();
 beforeEach(() => {
   moves = [];
   Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
-    const move: Move = { name: this.textContent!, from: frames[0], to: frames.at(-1)!, timing, cancel: vi.fn() };
+    const move = { name: this.textContent!, from: frames[0], to: frames.at(-1)!, timing, cancel: vi.fn(), effect: { getTiming: () => timing } };
     moves.push(move);
     shown.set(move.name, frames);
     return move as unknown as Animation;
@@ -103,6 +104,10 @@ it("one opens while the other closes: the open one is uncovered and what stands 
   });
   const { rerender } = render(<Cards open="a" />);
   rerender(<Cards open="c" />);
+  const shuts = document.querySelector<HTMLElement>("[data-leaves]")!;
+  expect([shuts.textContent, shuts.style.height, shuts.inert]).toEqual(["a", "100px", true]);
+  expect(move("a")!.to.clipPath).toContain("inset(27px 0px 60px 0px");
+  expect(new Set(moves.map(({ timing }) => timing.duration))).toEqual(new Set([200]));
   expect(move("b")!.from.translate).toBe("0px 60px");
   expect(moves.filter(({ name }) => name === "c").map(({ from }) => from.clipPath ?? from.translate)).toEqual(["inset(0 0 60px 0)", "0px 60px"]);
 });
@@ -120,6 +125,21 @@ it("one that was answered fades, and the others wait until it is nearly gone", (
   expect(move("b")!.timing.delay).toBe(90);
   act(() => move("b")!.onfinish!());
   expect(screen.queryByText("a")).toBeNull();
+});
+
+it("a card that waits for somebody rises, and the whole page below it makes room", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const cards = document.querySelectorAll("li:not([data-leaves])").length;
+    if (this.tagName === "FOOTER") return new DOMRect(0, cards * 40, 200, 40);
+    return new DOMRect(0, this instanceof HTMLLIElement ? [...this.parentElement!.children].indexOf(this) * 40 : 0, 200, 40);
+  });
+  const Page = ({ cards }: { cards: string[] }) => <div><section><NeedCards keys={cards} open={null}>{cards.map((card) => <li key={card}>{card}</li>)}</NeedCards></section><footer>below</footer></div>;
+  const { rerender } = render(<Page cards={["a"]} />);
+  rerender(<Page cards={["a", "new"]} />);
+  expect(move("new")!.from).toEqual({ opacity: 0, translate: "0 10px" });
+  expect(move("new")!.timing.delay ?? 0).toBe(0);
+  expect(move("below")!.from.translate).toBe("0px -40px");
+  expect(move("below")!.timing.duration).toBe(240);
 });
 
 const News = ({ rows, end = "first" }: { rows: string[]; end?: "first" | "last" }) => <MovingList as="ul" news={end} keys={rows}>{rows.map((row) => <li key={row}>{row}</li>)}</MovingList>;

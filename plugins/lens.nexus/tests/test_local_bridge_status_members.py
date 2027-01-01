@@ -292,3 +292,64 @@ def test_loopback_tunnel_keeps_its_own_roster_and_member_stream():
         assert backend._covers_member_events(url)
         asyncio.run(backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(enabled=False), app))
         assert not backend._covers_member_events(url)
+
+
+def test_phone_and_desktop_keep_their_own_status_and_roster(monkeypatch) -> None:
+    from lens.electron_bridge import _invoke_response
+
+    from lens_nexus_plugin.backend import PluginCommandError
+    from lens.runtime.command import mobile_caller
+
+    remote = "https://remote.example:4100"
+    backend = NexusBackend(_DummyHost({"gatewayChoice": "manual", "gatewayUrl": remote}))
+    app = SimpleNamespace(agent_list=AsyncMock())
+    gateway_started = asyncio.Event()
+    release_gateway = asyncio.Event()
+
+    async def gateway():
+        gateway_started.set()
+        await release_gateway.wait()
+        from lens.plugin import PluginCommandError
+        raise PluginCommandError("Gateway offline", kind="unavailable")
+
+    async def dispatch(command, args, handle):
+        if command == "nexus.set_local_bridge_mode":
+            await backend.set_local_bridge_mode(NexusLocalBridgeModeArgs(**args), handle)
+            return True
+        if mobile_caller.get():
+            with pytest.raises(PluginCommandError, match="local chats"):
+                backend._sdk_roster(handle, remote)
+        status = await backend.status(NexusEmptyArgs(), handle)
+        return [getattr(status, "error", status), backend._sdk_roster(handle), backend._uses_bridge("bridge://local")]
+
+    monkeypatch.setattr("lens.runtime.command.dispatch", dispatch)
+    monkeypatch.setattr(backend, "_status_from_local_bridge", AsyncMock(return_value="bridge"))
+    monkeypatch.setattr(backend, "_resolve_gateway", gateway)
+    monkeypatch.setattr(backend, "_is_warm_local_restart_awaiting_proof", lambda url: False)
+
+    async def run():
+        async def invoke(mobile, enabled=None):
+            message = {"id": 1, "mobile": mobile, "command": "nexus.status", "args": {"mobile": not mobile}}
+            if enabled is not None:
+                message.update(command="nexus.set_local_bridge_mode", args={"enabled": enabled, "agentsSubscribed": True})
+            reply = await _invoke_response(message, app)
+            assert reply["ok"], reply
+            return reply["result"]
+
+        await invoke(False, False)
+        desktop = asyncio.create_task(invoke(False))
+        await asyncio.wait_for(gateway_started.wait(), 2)
+        await invoke(True, True)
+        assert await invoke(True) == ["bridge", True, True]
+        assert not backend._agents_subscribed
+        assert not backend._local_bridge_mode
+        release_gateway.set()
+        assert (await desktop)[0] == "Gateway offline"
+        await invoke(False, True)
+        await invoke(True, False)
+        assert backend._agents_subscribed
+        assert await invoke(False) == ["Gateway offline", False, True]
+        assert backend._local_bridge_mode
+        assert backend._is_remote_gateway_override()
+
+    asyncio.run(run())

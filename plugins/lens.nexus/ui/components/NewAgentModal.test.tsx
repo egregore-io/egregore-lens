@@ -39,6 +39,7 @@ function makeUi() {
   const refresh = vi.fn();
   const send = vi.fn().mockResolvedValue(undefined);
   const ui = {
+    readHarnessAvailability: async () => null,
     store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh },
     ctx: { backend: { invoke }, fail: vi.fn() },
     archivedThreadNames: () => new Set<string>(),
@@ -85,6 +86,7 @@ describe("NewAgentModal — per-harness launches", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: harness,
         name: `test-${harness}`,
+        headless: true,
         initialPrompt: BOOT,
       });
     });
@@ -133,7 +135,7 @@ describe("NewAgentModal — launch option contract", () => {
           const { onLaunched } = renderModal(ui);
           nameAgent("launch-contract-agent");
           fireEvent.click(screen.getByRole("radio", { name: kind }));
-          if (headless) fireEvent.click(screen.getByRole("button", { name: /Headless/ }));
+          if (!headless) fireEvent.click(screen.getByRole("button", { name: /Headed PTY/ }));
           if (withPrompt) {
             fireEvent.click(screen.getByRole("button", { name: "+ Add initial prompt" }));
             fireEvent.change(screen.getByLabelText("Initial prompt"), {
@@ -185,22 +187,18 @@ describe("NewAgentModal — scenarios", () => {
     expect(launchButton().disabled).toBe(false);
   });
 
-  it("Headless mode sends headless:true; Headed PTY (default) omits it", async () => {
+  it("uses the only supported mode when the home launcher has no preloaded programs", async () => {
     const { ui, invoke } = makeUi();
+    ui.readHarnessAvailability = vi.fn().mockResolvedValue({ harnesses: [
+      { kind: "claude", launchable: { headed: true, headless: false } },
+    ] });
     renderModal(ui);
-
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: /Headless/ })).toBeNull());
     nameAgent("sender");
-    fireEvent.click(screen.getByRole("button", { name: /Headless/ }));
     fireEvent.click(launchButton());
-
-    await vi.waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith("agent_launch", {
-        kind: "claude",
-        name: "sender",
-        initialPrompt: BOOT,
-        headless: true,
-      });
-    });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_launch", {
+      kind: "claude", name: "sender", initialPrompt: BOOT,
+    }));
   });
 
   it("project and working directory ride the launch body; no role is sent", async () => {
@@ -224,6 +222,7 @@ describe("NewAgentModal — scenarios", () => {
         name: "sender",
         cwd: "/repo",
         project: "lens",
+        headless: true,
         initialPrompt: BOOT,
       });
     });
@@ -248,6 +247,7 @@ describe("NewAgentModal — scenarios", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
         name: "sender",
+        headless: true,
         initialPrompt: `${BOOT}\n\nRead the plan.`,
       });
     });
@@ -272,6 +272,7 @@ describe("NewAgentModal — scenarios", () => {
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
       name: "sender",
+      headless: true,
       initialPrompt: BOOT,
     });
     // Joins use the LAUNCH RESULT name (daemon may stage a_* identities).

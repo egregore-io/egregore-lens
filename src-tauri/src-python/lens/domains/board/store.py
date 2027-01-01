@@ -731,7 +731,7 @@ def list_review_rounds_conn(conn: Any, item_id: str) -> list[dict[str, Any]]:
         rev_row = conn.execute(
             """
             SELECT to_ref, metadata_json FROM board_links
-            WHERE from_id = ? AND kind = 'reviewed_by' AND to_type = 'agent'
+            WHERE from_id = ? AND kind = 'reviewed_by' AND to_type IN ('agent', 'person')
               AND json_extract(metadata_json, '$.roundRef') = ?
             ORDER BY created_at DESC LIMIT 1
             """,
@@ -1186,6 +1186,7 @@ def _row_to_item_with_maps(
     alias: str | None,
     active_review: dict[str, Any] | None,
     link_proj: dict[str, Any],
+    planned_reviewer: tuple[str | None, str | None] = (None, None),
 ) -> dict[str, Any]:
     (
         item_id,
@@ -1238,6 +1239,8 @@ def _row_to_item_with_maps(
         "linkedDocs": link_proj["linkedDocs"],
         "decision": json.loads(dec_json) if dec_json and dec_json != "null" else None,
         "activeReview": active_review,
+        "plannedReviewerId": planned_reviewer[0],
+        "plannedReviewerSource": planned_reviewer[1],
         "statusChangedAt": coerce_epoch_seconds(status_changed_at, default=None),
         "completedAt": coerce_epoch_seconds(completed_at, default=None),
         "revision": int(revision),
@@ -1265,6 +1268,11 @@ def _rows_to_items_batch(
         else batch_project_active_reviews_conn(conn, item_ids)
     )
     links_by_item = _batch_project_item_links_conn(conn, item_ids)
+    planned_meta = {
+        str(r[0]): (str(r[9]).strip() if r[9] else None, str(r[7] or "").strip() or None)
+        for r in rows
+    }
+    planned_map = batch_project_planned_reviewers_conn(conn, planned_meta)
     out: list[dict[str, Any]] = []
     for row in rows:
         iid = str(row[0])
@@ -1274,6 +1282,7 @@ def _rows_to_items_batch(
                 alias=aliases.get(iid),
                 active_review=resolved_reviews.get(iid),
                 link_proj=links_by_item.get(iid) or _empty_link_projection(),
+                planned_reviewer=planned_map.get(iid, (None, None)),
             )
         )
     return out
@@ -1281,11 +1290,14 @@ def _rows_to_items_batch(
 
 def _row_to_item(conn: Any, row: tuple[Any, ...]) -> dict[str, Any]:
     item_id = str(row[0])
+    pid = str(row[9]).strip() if row[9] else None
+    owner_id = str(row[7] or "").strip() or None
     return _row_to_item_with_maps(
         row,
         alias=_primary_alias(conn, item_id),
         active_review=project_active_review_conn(conn, item_id),
         link_proj=_project_item_links_conn(conn, item_id),
+        planned_reviewer=project_planned_reviewer_conn(conn, item_id, project_id=pid, owner_id=owner_id),
     )
 
 
@@ -1869,7 +1881,7 @@ def update_item(
             active_rev = project_active_review_conn(conn, item_id)
             if not active_rev or not active_rev.get("reviewerId") or active_rev.get("verdict"):
                 default_rev = _default_reviewer_for_item_conn(
-                    conn,
+                    conn, item_id=item_id,
                     project_id=new_project,
                     owner_id=new_owner,
                     metadata=new_meta,
@@ -3176,15 +3188,19 @@ def is_person(actor_id: str | None) -> bool:
 def _default_reviewer_for_item_conn(
     conn: Any,
     *,
+    item_id: str,
     project_id: str | None,
     owner_id: str | None,
     metadata: dict[str, Any] | None,
 ) -> str | None:
     """Resolve the default reviewer for an item entering review without an explicit reviewer.
 
-    Respects a pre-filled metadata reviewerId first, otherwise reads the project's
-    policy reviewer, and never returns the item's owner/builder.
+    Prefer the planned ticket link, then a pre-filled metadata reviewerId, then the project's
+    policy reviewer. Never return the item's builder.
     """
+    planned = get_planned_reviewer_conn(conn, item_id)
+    if planned:
+        return None if same_actor_conn(conn, project_id, planned, owner_id) else planned
     clean_owner = str(owner_id or "").strip().lower()
     meta_rev = str((metadata or {}).get("reviewerId") or "").strip()
     if meta_rev:
@@ -3231,6 +3247,194 @@ def _recheck_active_review_for_owner_conn(
         allow_default=False,
     )
     return True
+
+
+def same_actor_conn(conn: Any, project_id: str | None, left: str | None, right: str | None) -> bool:
+    """True when ``left`` and ``right`` name the same person or agent."""
+    a = str(left or "").strip()
+    b = str(right or "").strip()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if is_person(a) or is_person(b):
+        return is_person(a) and is_person(b)
+    if a.casefold() == b.casefold():
+        return True
+    try:
+        from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_name
+
+        if is_durable_agent_id(a) and is_durable_agent_id(b):
+            return False
+        la = resolve_agent_display_name(conn, a, project_id=project_id or None)
+        lb = resolve_agent_display_name(conn, b, project_id=project_id or None)
+        if la and lb and la.casefold() == lb.casefold():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def get_planned_reviewer_conn(conn: Any, item_id: str) -> str | None:
+    """Return the ticket's standing planned reviewer from its active ``reviewed_by`` link (without ``roundRef``)."""
+    row = conn.execute(
+        """
+        SELECT to_ref FROM board_links
+        WHERE from_id = ? AND kind = 'reviewed_by' AND state = 'active'
+          AND to_type IN ('agent', 'person')
+          AND json_extract(metadata_json, '$.roundRef') IS NULL
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+        """,
+        (item_id,),
+    ).fetchone()
+    if not row or not row[0]:
+        return None
+    clean = str(row[0]).strip()
+    return clean or None
+
+
+def set_planned_reviewer_conn(
+    conn: Any,
+    *,
+    item_id: str,
+    reviewer_id: str,
+    actor: str = "user",
+) -> bool:
+    """Set or clear a ticket's standing planned reviewer via a ``reviewed_by`` link (no ``roundRef``).
+    Returns True when the stored planned reviewer link changed."""
+    clean = str(reviewer_id or "").strip()
+    if is_person(clean):
+        clean = "you"
+    existing_rows = conn.execute(
+        """
+        SELECT id, to_ref FROM board_links
+        WHERE from_id = ? AND kind = 'reviewed_by' AND state = 'active'
+          AND json_extract(metadata_json, '$.roundRef') IS NULL
+        ORDER BY created_at DESC, rowid DESC
+        """,
+        (item_id,),
+    ).fetchall()
+    if clean and len(existing_rows) == 1 and str(existing_rows[0][1] or "").strip() == clean:
+        return False
+    if not clean and not existing_rows:
+        return False
+    now = time.time()
+    next_old_state = "superseded" if clean else "removed"
+    for (link_id, _old_ref) in existing_rows:
+        conn.execute(
+            "UPDATE board_links SET state = ?, updated_at = ? WHERE id = ?",
+            (next_old_state, now, str(link_id)),
+        )
+    if clean:
+        _insert_link_conn(
+            conn,
+            from_id=item_id,
+            kind="reviewed_by",
+            to_type="person" if is_person(clean) else "agent",
+            to_ref=clean,
+            to_version=None,
+            metadata={"planned": True, "origin": "manual", "actor": actor},
+            now=now,
+        )
+    return True
+
+
+def resolve_planned_reviewer_conn(
+    conn: Any,
+    item_id: str,
+    *,
+    project_id: str | None = None,
+    owner_id: str | None = None,
+) -> dict[str, Any]:
+    """Resolve who will review ``item_id`` before review: explicit ticket link first,
+    otherwise the project's ``reviewer``. Reports whether that reviewer is the builder."""
+    from lens.domains.projects import role_policies
+
+    ticket_rev = get_planned_reviewer_conn(conn, item_id)
+    proj_rev: str | None = None
+    if project_id:
+        proj_rev = role_policies.resolve_project_default_reviewer_conn(conn, project_id)
+    effective = ticket_rev or proj_rev
+    source = "ticket" if ticket_rev else ("project" if proj_rev else None)
+    same_as_builder = bool(
+        effective
+        and owner_id
+        and same_actor_conn(conn, project_id, effective, owner_id)
+    )
+    return {
+        "reviewerId": effective,
+        "source": source,
+        "ticketReviewerId": ticket_rev,
+        "projectReviewerId": proj_rev,
+        "sameAsBuilder": same_as_builder,
+    }
+
+
+def project_planned_reviewer_conn(
+    conn: Any,
+    item_id: str,
+    *,
+    project_id: str | None = None,
+    owner_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return ``(plannedReviewerId, plannedReviewerSource)`` safe to show before review
+    (never returns the ticket's own builder)."""
+    res = resolve_planned_reviewer_conn(conn, item_id, project_id=project_id, owner_id=owner_id)
+    if not res["reviewerId"] or res["sameAsBuilder"]:
+        return None, None
+    return res["reviewerId"], res["source"]
+
+
+def batch_project_planned_reviewers_conn(
+    conn: Any,
+    items_meta: dict[str, tuple[str | None, str | None]],
+) -> dict[str, tuple[str, str]]:
+    """Batch-project ``{item_id: (plannedReviewerId, source)}`` for a board page."""
+    if not items_meta:
+        return {}
+    from lens.domains.projects import role_policies
+
+    item_ids = list(items_meta.keys())
+    ticket_planned: dict[str, str] = {}
+    for offset in range(0, len(item_ids), 500):
+        chunk = item_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT from_id, to_ref FROM board_links
+            WHERE from_id IN ({placeholders})
+              AND kind = 'reviewed_by' AND state = 'active'
+              AND to_type IN ('agent', 'person')
+              AND json_extract(metadata_json, '$.roundRef') IS NULL
+            ORDER BY created_at DESC, rowid DESC
+            """,
+            chunk,
+        ).fetchall()
+        for from_id, to_ref in rows:
+            fid = str(from_id)
+            clean = str(to_ref or "").strip()
+            if fid and clean and fid not in ticket_planned:
+                ticket_planned[fid] = clean
+
+    project_ids = {str(pid).strip() for pid, _ in items_meta.values() if str(pid or "").strip()}
+    project_defaults = role_policies.batch_default_reviewers_conn(conn, project_ids)
+
+    out: dict[str, tuple[str, str]] = {}
+    conflicts = {}
+    for iid, (pid, owner_id) in items_meta.items():
+        ticket_rev = ticket_planned.get(iid)
+        proj_rev = project_defaults.get(str(pid).strip()) if pid else None
+        effective = ticket_rev or proj_rev
+        if not effective:
+            continue
+        source = "ticket" if ticket_rev else "project"
+        pair = (pid, effective, owner_id)
+        if pair not in conflicts:
+            conflicts[pair] = same_actor_conn(conn, *pair)
+        if conflicts[pair]:
+            continue
+        out[iid] = (effective, source)
+    return out
 
 
 def ask_reviewer_conn(conn: Any, *, item_id: str, reviewer_id: str, actor: str, status: str) -> None:
@@ -3286,7 +3490,7 @@ def start_review_round_conn(
     now = max(time.time(), review_seconds(before["updatedAt"]) + 0.001)
     if reviewer_id is None and allow_default and before.get("type") == "ticket":
         reviewer_id = _default_reviewer_for_item_conn(
-            conn,
+            conn, item_id=item_id,
             project_id=before.get("projectId"),
             owner_id=before.get("owner"),
             metadata=before.get("metadata"),

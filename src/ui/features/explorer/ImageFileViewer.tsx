@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useFileLooks } from "@/lib/fileChanges";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { PictureDock } from "./FileDock";
+import { OpenInEditor } from "./OpenInEditor";
 
 const SIZES = [25, 50, 75, 100, 125, 150, 200, 300, 400];
 
@@ -122,7 +123,9 @@ export function ImageFileViewer({ file, dock }: {
       {dock ? (
         <PictureDock percent={size.percent} onNote={dock.onNote} onFit={() => go(100)}
           onSmaller={at > 0 ? () => go(SIZES[at - 1]!) : null}
-          onLarger={at < SIZES.length - 1 ? () => go(SIZES[at + 1]!) : null} />
+          onLarger={at < SIZES.length - 1 ? () => go(SIZES[at + 1]!) : null}>
+          <OpenInEditor file={file} />
+        </PictureDock>
       ) : null}
     </>
   );

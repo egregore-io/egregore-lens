@@ -15,7 +15,11 @@ import { projectAuthor } from "./projectActivityDisplay";
 import { HorizonPerson } from "./ProjectHorizon";
 import { ChevronRight, MessagesSquare, Plus, Rocket, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Button, Input } from "@/ui/design/primitives";
+import { Button, Input, StatusRingGlyph } from "@/ui/design/primitives";
+import { PhoneChips, PhoneGroup, PhoneMany, PhoneSegments } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { ticketStage } from "@/ui/features/references/chips/ticketStatus";
+import { PhoneThreads } from "./PhoneThreads";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   CommentThreads,
@@ -170,6 +174,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   onOpen(taskId: string, commentThreadId: string): void;
 }) {
   const baseId = useId();
+  const phone = usePhoneLayout();
   const deco = useDecoConversation();
   // Another layout that the person chose for this project stays theirs.
   const themed = useDrawnByTheme("threads") && deco;
@@ -320,6 +325,32 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
     baseId={`${baseId}-${visible.indexOf(selected)}`} onLaunch={onLaunch}
     onClose={() => select(null)} onOpenPage={onOpenPage} onOpen={onOpen} entries={visible} onSelect={select} />,
   };
+  if (phone) {
+    const reading = chosen ? visible.find(item => item.key === expanded) : undefined;
+    return <PhoneThreads query={query} onQuery={setQuery} narrowed={Boolean(source || lastAuthor || agent || filter !== "open")}
+      choices={<>
+        <PhoneGroup title="Show" />
+        <PhoneSegments<typeof filter> label="Show" value={filter} choices={FILTERS.map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) }))} onChange={setFilter} />
+        <PhoneGroup title="About" />
+        <PhoneChips label="About" value={source ?? "any"} onChange={id => setSource(id === "any" ? null : id as Source)}
+          choices={[{ id: "any", label: "Everything" }, ...groups.map(group => ({ id: group.kind as string, label: sources[group.kind].name }))]} />
+        {names.length > 1 && <>
+          <PhoneGroup title="Who wrote last" />
+          <PhoneMany label="Who wrote last" chosen={new Set(lastAuthor ? [lastAuthor] : [])} choices={names.map(id => ({ id, label: id }))} onToggle={name => setLastAuthor(lastAuthor === name ? "" : name)} />
+        </>}
+        {agent && <button type="button" className="lens-phone-all" onClick={() => setAgent("")}>Not only {agent}</button>}
+      </>}
+      problems={parts.Problems} nothing={!visible.length && ready && (needle ? "No thread like that." : emptyText)}
+      threads={visible.map(entry => ({
+        key: entry.key, title: entry.title, at: entry.activityAt > 0 ? formatRelativeTime(entry.activityAt) : "",
+        line: [entry.ref || sources[entry.kind].name, `${entry.row.count} ${entry.row.count === 1 ? "comment" : "comments"}`, entry.state === "closed" && "closed"].filter(Boolean).join(", "),
+        mark: entry.kind === "task" ? <StatusRingGlyph stage={ticketStage(entry.row.task)} /> : <SourceMark kind={entry.kind} />,
+        // A ticket's own page holds the thread; the others are read in a sheet.
+        open: () => entry.kind === "task" ? onOpen(entry.row.task.id, entry.row.threadId) : select(entry.key),
+      }))}
+      reading={reading && { title: reading.title, close: () => select(null), body: <SelectedThread onOpenDecision={onOpenDecision} operator={operator} key={reading.key} entry={reading} projectId={projectId}
+        baseId={`${baseId}-reading`} onLaunch={onLaunch} onClose={() => select(null)} onOpenPage={onOpenPage} onOpen={onOpen} entries={visible} onSelect={select} /> }} />;
+  }
   const controls = <>
       <div className="pc-thread-filters">
         {(!deco || filters || filter !== (source ? "all" : "open")) && parts.Status}
@@ -483,6 +514,11 @@ function SelectedThread({ onOpenDecision, operator, entry, entries, projectId, b
     </div>
     {!deco && sidebar}
   </>;
+}
+
+function SourceMark({ kind }: { kind: Source }) {
+  const { Icon } = sources[kind];
+  return <Icon aria-hidden="true" size={20} />;
 }
 
 function ReadProblem({ text, retryLabel, onRetry }: { text: string; retryLabel: string; onRetry?: () => void }) {

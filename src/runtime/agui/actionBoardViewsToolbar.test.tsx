@@ -7,7 +7,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
-import * as phoneBoard from "@/ui/extensions/action-board/usePhoneBoard";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
 import { ActionBoardHeaderControls, ActionBoardProjectView, ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
@@ -21,7 +20,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabReplacing: () => null,
   useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
-  useLayoutPortOptional: () => ({ closeRegion: vi.fn() }),
+  useLayoutPortOptional: () => ({ closeRegion: vi.fn() }), useLayoutOnPress: () => ({ closeRegion: vi.fn() }),
   useOpenExtensionSurface: () => vi.fn(),
   getMessages: async () => [],
 }));
@@ -100,26 +99,6 @@ describe("board views", () => {
     // The grouping belongs to the List only.
     fireEvent.click(toolbar.getByRole("button", { name: "Board" }));
     expect(toolbar.queryByRole("group", { name: "Group by" })).toBeNull();
-  });
-
-  it("shows one phone panorama, follows the chosen stage and preserves quick add", async () => {
-    vi.spyOn(phoneBoard, "usePhoneBoard").mockReturnValue(true);
-    render(<Bridge><div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div></Bridge>);
-    await tab().findByText("Wire it");
-    const group = tab().getByRole("group", { name: "Filter by stage" });
-    const lane = within(group).getByRole("button", { name: "In review 1" });
-    expect(group.querySelectorAll(".ab-strip")).toHaveLength(1);
-    const strip = group.querySelector(".ab-strip")!;
-    expect(strip.getAttribute("data-stage")).toBe("open");
-    fireEvent.click(lane);
-    expect(strip.getAttribute("data-stage")).toBe("review");
-    expect(lane.getAttribute("aria-pressed")).toBe("true");
-    expect(tab().queryByText("Wire it")).toBeNull();
-    expect(tab().getByText("Ship it")).toBeTruthy();
-    fireEvent.click(lane);
-    expect(strip.getAttribute("data-stage")).toBe("open");
-    expect(tab().getByText("Wire it")).toBeTruthy();
-    expect(within(group).getByRole("button", { name: "Add a ticket to Todo" })).toBeTruthy();
   });
 
   it("filters in place by stage, keeps the project scope and can reveal completed tickets", async () => {

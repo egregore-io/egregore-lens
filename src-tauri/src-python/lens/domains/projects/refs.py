@@ -83,6 +83,10 @@ def _ref_lookup_sync(ref: str, prefix: str, number: int, comment_number: int | N
         from lens.domains.board import store as board_store
         from lens.domains.projects._agent_identity import is_durable_agent_id, resolve_agent_display_name
 
+        planned, source = board_store.project_planned_reviewer_conn(
+            conn, task.id, project_id=task.egregoreProjectId, owner_id=task.assignee.id,
+        )
+        updates.update(plannedReviewerId=planned, plannedReviewerSource=source)
         active_review = board_store.project_active_review_conn(conn, task.id)
         if active_review is not None:
             last_v = active_review.get("lastVerdict")

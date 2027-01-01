@@ -51,6 +51,7 @@ export type DecisionNoteSendResult =
       ok: true;
       threadRef: string;
       sentTo: readonly string[];
+      pending?: readonly string[];
       notSent: readonly DecisionNoteFailure[];
       unreachable: readonly DecisionNoteUnreachable[];
     }
@@ -96,6 +97,7 @@ function unreachableOf(outcome: CommentSendOutcome): DecisionNoteUnreachable | n
 /** The per-recipient result of one send, from the outcomes `sendComment` returned. */
 export function decisionNoteOutcome(threadRef: string, outcomes: readonly CommentSendOutcome[]) {
   const sentTo: string[] = [];
+  const pending: string[] = [];
   const notSent: DecisionNoteFailure[] = [];
   const unreachable: DecisionNoteUnreachable[] = [];
   for (const outcome of outcomes) {
@@ -103,11 +105,15 @@ export function decisionNoteOutcome(threadRef: string, outcomes: readonly Commen
       sentTo.push(outcome.label);
       continue;
     }
+    if (outcome.pending) {
+      pending.push(outcome.label);
+      continue;
+    }
     const skipped = unreachableOf(outcome);
     if (skipped) unreachable.push(skipped);
     else notSent.push({ label: outcome.label, error: outcome.error ?? "Nexus did not send it." });
   }
-  return { ok: true as const, threadRef, sentTo, notSent, unreachable };
+  return { ok: true as const, threadRef, sentTo, notSent, unreachable, ...(pending.length ? { pending } : {}) };
 }
 
 export function useDecisionNoteSender({

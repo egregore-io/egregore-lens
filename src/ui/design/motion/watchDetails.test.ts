@@ -2,14 +2,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { watchDetails } from "./watchDetails";
 
-type Move = { name: string; from: Keyframe; to: Keyframe; onfinish?: () => void; cancel: () => void };
+type Move = { name: string; from: Keyframe; to: Keyframe; onfinish?: () => void; cancel: () => void; pause: () => void; play: () => void };
 let moves: Move[] = [];
 let forget = () => {};
 beforeEach(() => {
   moves = [];
   vi.useFakeTimers();
   Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-    const move: Move = { name: this.id, from: frames[0], to: frames.at(-1)!, cancel: vi.fn() };
+    const move: Move = { name: this.id, from: frames[0], to: frames.at(-1)!, cancel: vi.fn(), pause: vi.fn(), play: vi.fn() };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;

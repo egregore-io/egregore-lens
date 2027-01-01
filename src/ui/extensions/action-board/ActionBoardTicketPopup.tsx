@@ -6,7 +6,7 @@
 // came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
 // (Step 6: no separate createPortal or competing host registry).
 import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
   AgentLaneOpened,
@@ -19,7 +19,7 @@ import {
   type OverlayRenderProps,
 } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
-import { useOutOf } from "@/ui/design/motion/useOutOf";
+import { useOutOf, WindowLeaves } from "@/ui/design/motion/useOutOf";
 import {
   canDockTicketPopup,
   closeTicketPopup,
@@ -67,7 +67,11 @@ function insideOwnedPortal(target: Node): boolean {
  */
 export function ActionBoardTicketModal({ overlayId }: OverlayRenderProps<"ticket-popup">) {
   useTicketOpenCue();
-  const popup = useTicketPopup();
+  const open = useTicketPopup();
+  const leaves = useContext(WindowLeaves);
+  const shown = useRef(open);
+  if (!leaves) shown.current = open;
+  const popup = shown.current;
   if (!popup) return null;
   return (
     <Suspense fallback={<SurfacePending />}>
@@ -85,7 +89,7 @@ export function registerTicketPopupOverlay(): void {
     "ticket-popup",
     ActionBoardTicketModal,
     { escape: true, backdrop: true },
-    { bandClassName: "lens-ticket-popup-layer" },
+    { bandClassName: "lens-ticket-popup-layer", takenApartLater: true },
   );
 }
 
@@ -213,6 +217,32 @@ function TicketPopup({
     return () => window.removeEventListener("keydown", onKey);
   }, [close, isTopModal]);
 
+  // Closing only takes the window away: the ticket in it is not drawn once more for that.
+  const ticket = useMemo(() => (
+    <SurfaceFrame
+      frameKey={`ticket-popup:${popup.taskId}`}
+      placement="overlay"
+      title={popup.taskRef ?? "Task"}
+      generalAlwaysVisible
+      policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Task", handlers: { close } })}
+      className="lens-ticket-popup-frame"
+      data-frame-owns-identity="true"
+    >
+      <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(dock ? { dock } : {}), ...(goToActionBoard ? { goToActionBoard } : {}) }}>
+        <AgentLaneOpened.Provider value={closeForNavigation}>
+          <ActionBoardTicketDetail
+            taskId={popup.taskId}
+            initialTask={popup.initialTask}
+            initialThreadRef={popup.threadRef ?? popup.origin?.threadRef}
+            showBack={false}
+            outsideBoard={Boolean(popup.outsideBoard)}
+            onClose={close}
+          />
+        </AgentLaneOpened.Provider>
+      </TicketFrameControls.Provider>
+    </SurfaceFrame>
+  ), [close, closeForNavigation, dock, goToActionBoard, popup]);
+
   return (
     <div
       ref={dialog}
@@ -223,28 +253,7 @@ function TicketPopup({
       tabIndex={-1}
       data-ticket-popup={popup.taskId}
     >
-      <SurfaceFrame
-        frameKey={`ticket-popup:${popup.taskId}`}
-        placement="overlay"
-        title={popup.taskRef ?? "Task"}
-        generalAlwaysVisible
-        policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Task", handlers: { close } })}
-        className="lens-ticket-popup-frame"
-        data-frame-owns-identity="true"
-      >
-        <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(dock ? { dock } : {}), ...(goToActionBoard ? { goToActionBoard } : {}) }}>
-          <AgentLaneOpened.Provider value={closeForNavigation}>
-            <ActionBoardTicketDetail
-              taskId={popup.taskId}
-              initialTask={popup.initialTask}
-              initialThreadRef={popup.threadRef ?? popup.origin?.threadRef}
-              showBack={false}
-              outsideBoard={Boolean(popup.outsideBoard)}
-              onClose={close}
-            />
-          </AgentLaneOpened.Provider>
-        </TicketFrameControls.Provider>
-      </SurfaceFrame>
+      {ticket}
     </div>
   );
 }

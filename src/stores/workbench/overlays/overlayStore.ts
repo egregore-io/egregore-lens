@@ -107,6 +107,11 @@ export function consumeSkipOverlayFocusRestore(id: string): boolean {
   return true;
 }
 
+/** True when this overlay closes because something opens in another place. */
+export function closesForNavigation(id: string): boolean {
+  return skipFocusRestoreIds.has(id);
+}
+
 /** Mark an open overlay so its unmount will NOT restore focus to its opener. */
 export function suppressOverlayFocusRestore(id: string): void {
   skipFocusRestoreIds.add(id);

@@ -1,5 +1,5 @@
 {
-  "$comment": "The themes that Settings shows first. `theme_id` null is Obsidian Void. `day` is the name in light, where it has one of its own. The colours called palettes are in src/palettes.",
+  "$comment": "The themes that Settings shows first. `theme_id` null is Obsidian Void. `day` is the name in light, where it has one of its own. `side` is how it is first worn, where it was drawn for one of them. The colours called palettes are in src/palettes.",
   "themes": [
     {
       "kind": "theme",
@@ -30,6 +30,7 @@
     {
       "kind": "theme",
       "id": "deep-sea",
+      "side": "dark",
       "name": "Deep Sea",
       "desc": "Sculptures of fine lines, turning slowly in deep water.",
       "swatches": [
@@ -42,6 +43,7 @@
     {
       "kind": "theme",
       "id": "paper",
+      "side": "light",
       "name": "Paper",
       "desc": "Cut paper, by lamplight and by day.",
       "swatches": [

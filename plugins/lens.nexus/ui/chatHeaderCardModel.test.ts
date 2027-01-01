@@ -155,6 +155,20 @@ describe("chatHeaderCardModel", () => {
     });
   });
 
+  it("names the limit the percent counts against when it is lower than the model's window", () => {
+    const label = (used: number, percent: number) => deriveContextFullness(
+      runtimeWithContext({
+        usedPercent: { value: percent, provenance: "native" },
+        usedTokens: { value: used, provenance: "derived", basis: "input_plus_cache" },
+        effectiveCapacityTokens: { value: 1_000_000, provenance: "native" },
+      }),
+      false,
+    );
+    expect(label(348_000, 87)).toMatchObject({ usedPercent: 87, tokensLabel: "348k of 400k tokens" });
+    expect(label(348_000, 35)).toMatchObject({ tokensLabel: "348k of 1M tokens" });
+    expect(label(30_000, 8)).toMatchObject({ tokensLabel: "30k tokens" });
+  });
+
   it("never fabricates context fullness when offline or unreported", () => {
     expect(deriveContextFullness(null, true)).toEqual({ kind: "offline" });
     expect(deriveContextFullness(null, false)).toEqual({ kind: "unreported" });

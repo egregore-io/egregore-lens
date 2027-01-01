@@ -82,6 +82,8 @@ const context = {
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
   panePickerPlacements: enumValues("panePickerPlacement"),
+  panePickerHues: enumValues("panePickerHue"),
+  panePickerDrawings: enumValues("panePickerDrawing"),
   referenceKindFields: fieldNames(defs.referenceKind),
   referenceKindGrammars: defs.referenceKind.properties.grammar.enum,
   referenceKindIdPattern: defs.referenceKind.properties.id.pattern,
@@ -187,6 +189,8 @@ export const AGENT_TOOL_TIMEOUT_MAX = ${c.agentToolTimeoutMax};
 export const AGENT_TOOL_TIMEOUT_DEFAULT = ${c.agentToolTimeoutDefault};
 const AGENT_TOOLS_MAX_ITEMS = ${c.agentToolsMaxItems};
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
+export const PANE_PICKER_HUES = ${json(c.panePickerHues)} as const;
+export const PANE_PICKER_DRAWINGS = ${json(c.panePickerDrawings)} as const;
 const REFERENCE_KIND_FIELDS = ${json(c.referenceKindFields)} as const;
 export const REFERENCE_KIND_GRAMMARS = ${json(c.referenceKindGrammars)} as const;
 const REFERENCE_KIND_ID_PATTERN = new RegExp(${q(c.referenceKindIdPattern)});
@@ -374,7 +378,10 @@ export interface PluginFileEditorContribution {
   title: string;
   extensions: readonly string[];
   binaryCapable: boolean;
-  maxEditBytes: number;
+  /** Always there for an editor without a surface of its own. */
+  maxEditBytes?: number;
+  /** The file is only shown; a button opens this surface of the plugin, which is handed the file. */
+  surface?: string;
   wholeScreen?: PluginFileEditorWholeScreenDeclaration;
 }
 
@@ -391,12 +398,23 @@ export interface PluginPeekContribution {
 export type PluginPanePickerRegion = ${c.panePickerRegions.map((value) => q(value)).join(" | ")};
 export type PluginPanePickerPlacement = ${c.panePickerPlacements.map((value) => q(value)).join(" | ")};
 
+export type PluginPanePickerHue = (typeof PANE_PICKER_HUES)[number];
+export type PluginPanePickerDrawing = (typeof PANE_PICKER_DRAWINGS)[number];
+
 export interface PluginPanePickerContribution {
   id: string;
   title: string;
   description?: string;
   icon?: string;
   category?: string;
+  /** Place among the entries before the person chose an order. Lower comes first. */
+  order?: number;
+  /** False: waits under "Not on this page" until the person adds it. */
+  atFirst?: boolean;
+  hue?: PluginPanePickerHue;
+  drawing?: PluginPanePickerDrawing;
+  /** The plugin binds a source of rows with \`ctx.panePicker.bind\`. */
+  live?: boolean;
   capabilities?: readonly string[];
   surfaceId: string;
   defaultRegion?: PluginPanePickerRegion;
@@ -1012,6 +1030,14 @@ export function validateRawPluginManifest(
           "panePickerPlacementInvalid",
         );
       }
+      if (
+        (panePicker.order !== undefined && !Number.isInteger(panePicker.order)) ||
+        [panePicker.atFirst, panePicker.live].some((value) => value !== undefined && typeof value !== "boolean") ||
+        (panePicker.hue !== undefined && !(PANE_PICKER_HUES as readonly unknown[]).includes(panePicker.hue)) ||
+        (panePicker.drawing !== undefined && !(PANE_PICKER_DRAWINGS as readonly unknown[]).includes(panePicker.drawing))
+      ) {
+        return fail(folder, locus, "panePickerLookInvalid");
+      }
       if (panePicker.params !== undefined && !isRecord(panePicker.params)) {
         return fail(folder, \`\${locus}.params\`, "panePickerParamsInvalid");
       }
@@ -1099,13 +1125,16 @@ export function validateRawPluginManifest(
       if (typeof editor.binaryCapable !== "boolean") {
         return fail(folder, \`\${locus}.binaryCapable\`, "fileEditorBinaryCapableInvalid");
       }
-      if (
+      if ((editor.surface === undefined || editor.maxEditBytes !== undefined) && (
         typeof editor.maxEditBytes !== "number" ||
         !Number.isInteger(editor.maxEditBytes) ||
         editor.maxEditBytes < 1 ||
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
-      ) {
+      )) {
         return fail(folder, \`\${locus}.maxEditBytes\`, "fileEditorMaxEditBytesInvalid");
+      }
+      if (editor.surface !== undefined && !seenSurfaceIds.has(stringValue(editor.surface) ?? "")) {
+        return fail(folder, \`\${locus}.surface\`, "fileEditorSurfaceUnknown", \`unknown surface "\${String(editor.surface)}"\`);
       }
       if (editor.wholeScreen !== undefined) {
         const ws = editor.wholeScreen;
@@ -2000,6 +2029,8 @@ AGENT_TOOL_TIMEOUT_MAX = ${c.agentToolTimeoutMax}
 AGENT_TOOL_TIMEOUT_DEFAULT = ${c.agentToolTimeoutDefault}
 AGENT_TOOLS_MAX_ITEMS = ${c.agentToolsMaxItems}
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
+PANE_PICKER_HUES = frozenset(${pyTuple(c.panePickerHues)})
+PANE_PICKER_DRAWINGS = frozenset(${pyTuple(c.panePickerDrawings)})
 REFERENCE_KIND_FIELDS = frozenset(${pyTuple(c.referenceKindFields)})
 REFERENCE_KIND_GRAMMARS = frozenset(${pyTuple(c.referenceKindGrammars)})
 REFERENCE_KIND_ID_PATTERN = re.compile(${q(c.referenceKindIdPattern)})
@@ -2151,6 +2182,11 @@ class PanePickerContribution(_Model):
     description: str | None = None
     icon: str | None = None
     category: str | None = None
+    order: int | None = None
+    at_first: bool = Field(default=True, alias="atFirst")
+    hue: Literal${pyLiteral(c.panePickerHues)} | None = None
+    drawing: Literal${pyLiteral(c.panePickerDrawings)} | None = None
+    live: bool = False
     capabilities: list[str] = Field(default_factory=list)
     surface_id: str = Field(alias="surfaceId")
     default_region: Literal${pyLiteral(c.panePickerRegions)} | None = Field(
@@ -2177,7 +2213,8 @@ class FileEditorContribution(_Model):
     title: str = Field(min_length=1)
     extensions: list[str] = Field(min_length=1)
     binary_capable: bool = Field(alias="binaryCapable")
-    max_edit_bytes: int = Field(ge=1, le=${c.fileEditorMaxEditBytesMax}, alias="maxEditBytes")
+    max_edit_bytes: int | None = Field(default=None, ge=1, le=${c.fileEditorMaxEditBytesMax}, alias="maxEditBytes")
+    surface: str | None = None
 
 
 class PeekContribution(_Model):
@@ -2593,6 +2630,17 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             default_placement = pane_picker_record.get("defaultPlacement")
             if default_placement is not None and default_placement not in ("tab", "split"):
                 return _gate(folder, f"{locus}.defaultPlacement", "panePickerPlacementInvalid")
+            order = pane_picker_record.get("order")
+            if (
+                (order is not None and (isinstance(order, bool) or not isinstance(order, int)))
+                or any(
+                    key in pane_picker_record and not isinstance(pane_picker_record[key], bool)
+                    for key in ("atFirst", "live")
+                )
+                or ("hue" in pane_picker_record and pane_picker_record["hue"] not in PANE_PICKER_HUES)
+                or ("drawing" in pane_picker_record and pane_picker_record["drawing"] not in PANE_PICKER_DRAWINGS)
+            ):
+                return _gate(folder, locus, "panePickerLookInvalid")
             params = pane_picker_record.get("params")
             if params is not None and not isinstance(params, dict):
                 return _gate(folder, f"{locus}.params", "panePickerParamsInvalid")
@@ -2686,13 +2734,20 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if not isinstance(editor_record.get("binaryCapable"), bool):
                 return _gate(folder, f"{locus}.binaryCapable", "fileEditorBinaryCapableInvalid")
             max_edit_bytes = editor_record.get("maxEditBytes")
-            if (
+            if ("surface" not in editor_record or "maxEditBytes" in editor_record) and (
                 not isinstance(max_edit_bytes, int)
                 or isinstance(max_edit_bytes, bool)
                 or max_edit_bytes < 1
                 or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
             ):
                 return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
+            if "surface" in editor_record and _string(editor_record.get("surface")) not in seen_surface_ids:
+                return _gate(
+                    folder,
+                    f"{locus}.surface",
+                    "fileEditorSurfaceUnknown",
+                    f'unknown surface "{editor_record.get("surface")}"',
+                )
             editor_ws = editor_record.get("wholeScreen")
             if editor_ws is not None:
                 ws_rec = _record(editor_ws)

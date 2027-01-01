@@ -10,6 +10,8 @@ import { AuxActionCardPager } from "../composer/AuxActionCardFrame";
 import { AskUserThread } from "./AskUserThread";
 import { useAskUserState, type AskUserElementPayload, type AskUserInstance } from "./useAskUserState";
 import { postAskUserAnswers } from "./postAskUserAnswers";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { useOfferOwnWords } from "../interactive/ownWords";
 import { useAskUserPost } from "./useAskUserPost";
 import type {
   InteractiveElementDescription,
@@ -20,6 +22,7 @@ import {
   answerText,
   questionValue,
   MAX_OTHER_CHARS,
+  collectAnswers,
   type AskUserAnswers,
   type AskUserQuestion,
   type AskUserQuestionDraft,
@@ -337,6 +340,33 @@ function AskUserBody({ instance }: InteractiveElementRenderProps<AskUserElementP
     if (!sendPrompt || !answered) return;
     void post(() => postAskUserAnswers(sendPrompt, key, set, answers));
   }
+  // On the phone the message box takes one's own words, and its round key sends what is chosen.
+  const phone = usePhoneLayout();
+  const inBox = useOfferOwnWords(key, phone && sendPrompt ? {
+    ready: answered > 0,
+    sending,
+    label: openPage(answers) < 0 ? "Send answers" : "Next question",
+    async answer(text) {
+      const question = set.questions[pageIndex]!;
+      const next = { ...drafts[question.id]!, other: text, skipped: false, ...(question.multiSelect ? {} : { selected: [] }) };
+      setAskUserQuestionDraft(key, question.id, next);
+      return go(collectAnswers(set, { ...drafts, [question.id]: next }));
+    },
+    send() { void go(answers); },
+  } : null);
+  /** The next question without an answer, or -1. One that was skipped wants none. */
+  function openPage(given: AskUserAnswers) {
+    return set.questions.findIndex((question, page) => page !== pageIndex && !drafts[question.id]!.skipped && questionValue(given, question.id) === undefined);
+  }
+  async function go(given: AskUserAnswers): Promise<boolean> {
+    if (!sendPrompt) return false;
+    const next = openPage(given);
+    if (next >= 0) {
+      goToPage(next);
+      return true;
+    }
+    return post(() => postAskUserAnswers(sendPrompt, key, set, given));
+  }
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (!sendPrompt || sending || event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing ||
         event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.repeat) return;
@@ -357,6 +387,7 @@ function AskUserBody({ instance }: InteractiveElementRenderProps<AskUserElementP
       className="lens-ask"
       data-phase={phase}
       data-paged={paged ? "true" : "false"}
+      data-in-box={inBox ? "" : undefined}
       data-testid="ask-user-element"
       onKeyDown={onKeyDown}
     >

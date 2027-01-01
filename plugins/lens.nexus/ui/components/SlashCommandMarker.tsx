@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 
 export const NEXUS_SLASH_COMMAND_KIND = "nexus_slash_command";
@@ -180,7 +181,7 @@ function formatCommandClock(timestamp: number | null | undefined): string | null
   }
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return null;
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return timeOfDay(date);
 }
 
 export function SlashCommandMarker({ metadata, timestamp }: SpecialChatRowRendererProps) {

@@ -21,6 +21,12 @@ const {
 const net = require("node:net");
 const { createNexusSupervisor, probeDaemonIpcEndpoint } = require("./nexusSupervisor.cjs");
 
+function mockAbsentTaskLookup(bin, args, cb) {
+  if (bin !== "powershell.exe" || !args.at(-1).includes("Schedule.Service")) return false;
+  cb(null, "-2147024894", "");
+  return true;
+}
+
 function makeTempDir(prefix = "lens-win-svc-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -129,6 +135,7 @@ test("Windows service controller installs versioned runtime, upgrades with pruni
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       commands.push({ bin, args: [...args] });
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         if (!registeredTaskXml) {
@@ -364,6 +371,7 @@ test("Windows service falls back to launching nexus-tray directly when Task Sche
     healthTimeoutMs: 500,
     healthPollMs: 10,
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Create") {
         cb(new Error("ERROR: Access is denied."), "", "ERROR: Access is denied.");
         return;
@@ -463,6 +471,7 @@ test("Windows service upgrade refuses to commit or prune when stop fails and old
     healthPollMs: 10,
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Query") {
         if (!taskXml) {
           cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -526,6 +535,7 @@ test("Windows service surfaces autostartWarning when schtasks /Run is denied and
     healthTimeoutMs: 300,
     healthPollMs: 10,
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Query") {
         if (!taskXml) {
           cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -566,6 +576,27 @@ test("Windows service surfaces autostartWarning when schtasks /Run is denied and
     assert.match(saved.autostartWarning, /scheduled task/i);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Windows task lookup distinguishes missing tasks and paths from denied or unavailable service", async () => {
+  for (const [result, missing] of [
+    ["-2147024894", true], // file not found
+    ["-2147024893", true], // path not found
+    ["-2147024891", false], // access denied
+    ["-2147023174", false], // RPC server unavailable
+    ["", false], // task exists but XML could not be read
+  ]) {
+    const ctrl = createWindowsServiceController({
+      platform: "win32",
+      execFileFn: (file, args, opts, cb) => {
+        if (file === "schtasks.exe") return cb(new Error("Fehler"), "", "Fehler");
+        cb(null, result + "\r\n", "");
+      },
+    });
+    const info = await ctrl.queryTaskXml();
+    assert.equal(info.confirmedMissing, missing, result);
+    assert.equal(info.queryError === null, missing, result);
   }
 });
 
@@ -627,6 +658,7 @@ test("Windows service rollback restores scheduled task to A when /Create B succe
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Query") {
         if (!registeredTaskXml) {
           cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -706,6 +738,7 @@ test("Windows service upgrade refuses to commit or prune when prior healthy daem
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Query") {
         if (!registeredTaskXml) {
           cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -774,6 +807,7 @@ test("Windows service rollback launches A directly with stale autostart warning 
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (file, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(file, args, cb)) return;
       if (file === "schtasks.exe" && args[0] === "/Query") {
         if (!registeredTaskXml) {
           cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -893,6 +927,7 @@ test("Windows bundled service upgrades running 0.3.7 child of old Lens cleanly a
       return allowConfirm;
     },
     execFile: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       commandLog.push({ bin, args: [...args] });
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         if (!registeredTaskXml) {
@@ -1103,6 +1138,7 @@ test("Windows bundled service leaves foreign Nexus (another home or another user
       user: "BOX\\otheruser",
     }),
     execFile: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       commands.push({ bin, args: [...args] });
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -1148,6 +1184,7 @@ test("Windows bundled service fails closed and asks before stopping when active-
       return false;
     },
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       commands.push({ bin, args: [...args] });
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -1263,6 +1300,7 @@ test("Windows bundled service defers indeterminate ipc_timeout health probe and 
       return false;
     },
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       commands.push({ bin, args: [...args] });
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
@@ -1290,6 +1328,7 @@ test("Windows bundled service defers indeterminate ipc_timeout health probe and 
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     confirmUpgradeWithActiveAgents: async () => true,
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
         return;
@@ -1500,6 +1539,7 @@ test("Windows ownership verifies real SIDs, production home-specific FNV pipe na
     healthTimeoutMs: 120,
     healthPollMs: 10,
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
         return;
@@ -1528,6 +1568,7 @@ test("Windows ownership verifies real SIDs, production home-specific FNV pipe na
     healthTimeoutMs: 120,
     healthPollMs: 10,
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "whoami.exe" && args[0] === "/user") {
         cb(null, '"BOX\\op","S-1-5-21-111-222-333-1001"\r\n', "");
         return;
@@ -1610,6 +1651,7 @@ test("real probeDaemonIpcEndpoint distinguishes malformed and unreadable manifes
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
         return;
@@ -1637,6 +1679,7 @@ test("real probeDaemonIpcEndpoint distinguishes malformed and unreadable manifes
     healthTimeoutMs: 120,
     healthPollMs: 10,
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
         return;
@@ -1704,6 +1747,7 @@ test("Windows production-shaped endpoint without pid/user verifies pipe server o
     healthPollMs: 10,
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "schtasks.exe" && args[0] === "/Query") {
         cb(new Error("not found"), "", "ERROR: The system cannot find the file specified.");
         return;
@@ -1733,6 +1777,7 @@ test("Windows production-shaped endpoint without pid/user verifies pipe server o
     healthPollMs: 10,
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "whoami.exe" && args[0] === "/user") {
         cb(null, '"BOX\\op","S-1-5-21-111-222-333-1001"\r\n', "");
         return;
@@ -1770,6 +1815,7 @@ test("Windows production-shaped endpoint without pid/user verifies pipe server o
     sleepFn: async () => {},
     queryWorkingAgents: async () => ({ ok: true, workingAgents: [] }),
     execFileFn: (bin, args, _opts, cb) => {
+      if (mockAbsentTaskLookup(bin, args, cb)) return;
       if (bin === "whoami.exe" && args[0] === "/user") {
         cb(null, '"BOX\\op","S-1-5-21-111-222-333-1001"\r\n', "");
         return;

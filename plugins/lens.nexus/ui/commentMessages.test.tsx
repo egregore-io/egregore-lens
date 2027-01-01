@@ -114,7 +114,7 @@ describe("reading the messages", () => {
     }
     const block = `<nexus from="Ada" kind="human" scope="dm" id="m_1">${await sent()}</nexus>`;
     expect(readableTurn(`<nexus-batch n="2">${block}\n<nexus from="bot" id="m_2">plain</nexus></nexus-batch>`))
-      .toBe('Ada: Commented on plan.md\n<nexus from="bot" id="m_2">plain</nexus>');
+      .toBe('Ada: Commented on plan.md\nplain');
     expect(readableTurn("Hello")).toBe("Hello");
   });
 

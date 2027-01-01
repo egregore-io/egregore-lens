@@ -7,6 +7,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
+function isolateInstaller(mod, root, script) {
+  return script.replaceAll(mod.INSTALL_DIR, path.join(root, "opt/egregore-lens"))
+    .replaceAll("/etc/apparmor.d", path.join(root, "etc/apparmor.d"));
+}
+
 async function loadModule() {
   const modPath = path.resolve(__dirname, "..", "scripts", "build-electron-deb.mjs");
   return import(pathToFileURL(modPath).href);
@@ -158,7 +163,7 @@ test("postinst skips auto-launch when two active local Wayland users exist even 
     });
 
     const postinstPath = path.join(tmp, "postinst");
-    await fs.writeFile(postinstPath, mod.renderPostinstScript(), { mode: 0o755 });
+    await fs.writeFile(postinstPath, isolateInstaller(mod, tmp, mod.renderPostinstScript(binDir, tmp)), { mode: 0o755 });
 
     const launchLog = path.join(tmp, "launch.log");
     await fs.writeFile(
@@ -266,4 +271,28 @@ test("lens-cmd from a package runs the packaged code with the packaged Python, a
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("Debian installation exposes the bundled Nexus and leaves a replacement command alone", async t => {
+  const mod = await loadModule();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lens-cli-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const bin = path.join(root, "bin");
+  const daemon = path.join(root, "resources/nexus/bin/nexus");
+  const command = path.join(bin, "nexus");
+  await fs.mkdir(bin);
+  await fs.mkdir(path.dirname(daemon), { recursive: true });
+  await fs.symlink(process.execPath, daemon);
+  for (const name of ["ln", "readlink", "rm"]) await fs.symlink("/usr/bin/" + name, path.join(bin, name));
+  const env = { PATH: bin, LENS_DEB_NO_AUTOSTART: "1" };
+  const configure = () => execFileSync("/bin/sh", ["-c", isolateInstaller(mod, root, mod.renderPostinstScript(bin, root)), "postinst", "configure"], { env });
+  const remove = () => execFileSync("/bin/sh", ["-c", isolateInstaller(mod, root, mod.renderPostrmScript(bin, root)), "postrm", "remove"], { env });
+  configure();
+  assert.equal(execFileSync("nexus", ["--version"], { env, encoding: "utf8" }).trim(), process.version);
+  remove();
+  await assert.rejects(fs.lstat(command), { code: "ENOENT" });
+  await fs.symlink("/opt/user/nexus", command);
+  configure();
+  remove();
+  assert.equal(await fs.readlink(command), "/opt/user/nexus");
 });

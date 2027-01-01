@@ -84,7 +84,7 @@ async function chooseRename() {
 }
 
 describe("Nexus agent context actions", () => {
-  it("reserves a phone hold for the exact live sheet, leaving one tap and the More menu independent", async () => {
+  it("opens the menu when a row is held on the phone, with the settings of exactly that live agent in it", async () => {
     const gatewayUrl = "https://example.test";
     const scope = { gatewayUrl, sessionId: "s_drafter0001", agentId: "a_drafter" };
     const open = vi.fn();
@@ -94,7 +94,7 @@ describe("Nexus agent context actions", () => {
     }
     document.documentElement.dataset.lensMobile = "1";
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
-    vi.stubGlobal("PointerEvent", MouseEvent);
+    vi.stubGlobal("PointerEvent", class extends MouseEvent { pointerId = 1; });
     try {
       const customSnapshot = {
         ...snapshot, status: { ...snapshot.status!, gatewayUrl }, sourceEpoch: 3, rosterEpoch: 3,
@@ -109,18 +109,26 @@ describe("Nexus agent context actions", () => {
       fireEvent.pointerCancel(row);
       act(() => vi.advanceTimersByTime(800));
       expect(openAgentSession).not.toHaveBeenCalled();
-      // A source switch between pointer down and the hold must not retarget.
-      fireEvent.pointerDown(row, { button: 0 });
+      const settings = () => {
+        fireEvent.pointerDown(row, { button: 0 });
+        act(() => vi.advanceTimersByTime(800));
+        fireEvent.pointerUp(row);
+        // The finger lifts over an entry of the menu that has just opened under it.
+        fireEvent.click(screen.getByRole("menuitem", { name: "Open" }), { detail: 1 });
+        return screen.getByRole("menuitem", { name: "Agent settings" });
+      };
+      // A source switch between the hold and the choice must not retarget.
+      const stale = settings();
+      expect(screen.queryByRole("menuitem", { name: "Open tab" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Open in rail" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "Rename agent" })).toBeTruthy();
       customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 4;
+      fireEvent.click(stale);
       act(() => vi.advanceTimersByTime(800));
-      fireEvent.pointerUp(row);
-      fireEvent.click(row, { detail: 1 });
       expect(openAgentSession).not.toHaveBeenCalled();
       customSnapshot.sourceEpoch = customSnapshot.rosterEpoch = 3;
-      fireEvent.pointerDown(row, { button: 0 });
+      fireEvent.click(settings());
       act(() => vi.advanceTimersByTime(800));
-      fireEvent.pointerUp(row);
-      fireEvent.click(row, { detail: 1 });
       expect(openAgentSession).toHaveBeenCalledExactlyOnceWith("drafter", scope);
       const lane = render(<Lane epoch={2} />);
       lane.rerender(<Lane epoch={3} node="remote" />);
@@ -150,10 +158,10 @@ describe("Nexus agent context actions", () => {
     fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
 
     expect(
-      await screen.findByRole("menuitem", { name: "Open agent session in main" }),
+      await screen.findByRole("menuitem", { name: "Open" }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("menuitem", { name: "Open agent session in rail" }),
+      screen.getByRole("menuitem", { name: "Open in rail" }),
     ).toBeTruthy();
     expect(
       screen.getByRole("menuitem", { name: "Rename agent" }),

@@ -1,0 +1,31 @@
+/* Without a layer, as the look of the page itself (firstChat.css): what lies in a layer could not reach over it. */
+.ds-view.ds-start {
+  position: relative; isolation: isolate; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; flex: 1 0 auto; min-block-size: 100%; box-sizing: border-box; padding: 4.5rem 1.5rem clamp(2.5rem, 9cqb, 6rem); background: var(--ds-deep); container: ds-start / inline-size;
+  & > .ds-start-over {
+    position: absolute; inset: 0; z-index: -1; overflow: hidden;
+    & > i { position: absolute; inset: 0 0 26%; max-inline-size: 56rem; margin-inline: auto; background: linear-gradient(var(--ds-beam), transparent); clip-path: polygon(38% 0, 62% 0, 100% 100%, 0 100%); }
+    & > canvas { position: absolute; inset: 0 0 auto; inline-size: 100%; block-size: min(66%, 36rem); }
+  }
+  & > .nx-first-mark { position: absolute; inset: 1.25rem auto auto; inline-size: min(56.25rem, 100% - 3rem); block-size: 1.75rem; margin: 0; opacity: .8; }
+  & > .nx-first-talk { position: relative; z-index: 2; display: grid; justify-items: center; gap: 1.25rem; box-sizing: border-box; inline-size: min(41.25rem, 100%); max-inline-size: none; margin: 0; padding: 0; & > * { min-inline-size: 0; max-inline-size: 100%; } }
+  & h1 { font-size: clamp(2.125rem, 6.4cqi, 4.25rem); text-align: center; }
+  /* The plate one writes on. */
+  & .ds-start-write {
+    box-sizing: border-box; inline-size: 100%; padding: .5rem; border-radius: 26px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop);
+    &:focus-within { box-shadow: inset 0 0 0 1.5px var(--lens-accent), 0 34px 60px -28px var(--ds-drop); }
+    & > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem .75rem; padding: .125rem .75rem .25rem; }
+    & .nx-first-greeting { margin: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); font-weight: 400; letter-spacing: 0; line-height: 1.5; text-align: start; }
+  }
+  & :is(.nx-first-form, .nx-first-composer, .nx-first-well) { box-sizing: border-box; inline-size: 100%; max-inline-size: none; margin: 0; }
+  & .nx-first-well {
+    flex-wrap: wrap; align-items: center; gap: .25rem; padding: .375rem; border: 0; border-radius: 0; background: none; box-shadow: none;
+    & textarea { order: -1; flex: 1 0 100%; box-sizing: border-box; min-block-size: 3.75rem; font-size: 1.125rem; line-height: 1.5; }
+    & button { border-radius: 99px; }
+    & button.nx-first-send { margin-inline-start: auto; border-radius: 50%; &:enabled { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+  }
+  /* What can be done at once floats below it, each at its own height. */
+  & .nx-first-roles { inline-size: auto; margin: 0; padding: 0; }
+  & .nx-first-role-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem .625rem; & button { min-block-size: 2.25rem; padding: 0 1.0625rem; border: 0; border-radius: 99px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge); color: var(--lens-text-primary); &:nth-child(even) { translate: 0 .625rem; } &:hover { background: var(--ds-lit); } &[aria-pressed="true"] { background: var(--lens-key-face); color: var(--lens-key-ink); } } }
+  & .nx-first-role-project { margin-block-start: 1.25rem; justify-content: center; text-align: center; }
+}
+@container ds-start (max-width: 480px) { .ds-view.ds-start .nx-first-role-grid button:nth-child(even) { translate: none; } }

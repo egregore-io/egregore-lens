@@ -40,7 +40,7 @@ function Sites({ open = true, notes = false, active = true }: { open?: boolean; 
   const list = useRef<PaneListHandle>(null);
   const [query, setQuery] = useState("");
   const [notesShown, setNotesShown] = useState(notes);
-  const pane = useListPane({ name: "sites", root, list, active, nothingOpen: !open });
+  const pane = useListPane({ name: "sites", tab: { id: "sites", label: "Sites" }, root, list, active, nothingOpen: !open });
   return (
     <div ref={root}>
       <button type="button" onClick={() => pane.show("find")}>Search</button>

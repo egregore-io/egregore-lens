@@ -36,20 +36,22 @@ function ListButton({ wide, shown, onToggle }: { wide: boolean; shown: boolean; 
 }
 
 /** The bar of a pane with no page in it: its name, and the list. */
-export function StartBar(list: { wide: boolean; shown: boolean; onToggle: () => void }) {
+export function StartBar({ hosted, ...list }: { hosted: boolean; wide: boolean; shown: boolean; onToggle: () => void }) {
   return (
     <div className="browser-bar" data-shown="">
-      <ListButton {...list} />
+      {hosted ? null : <ListButton {...list} />}
       <strong>Browser</strong>
     </div>
   );
 }
 
-export function BrowserBar({ tab, status, controls, wide, listShown, shown, pinned, sitePinned, editing, asPhone, othersAwake, focus, ...on }: {
+export function BrowserBar({ tab, status, controls, wide, listHosted, listShown, shown, pinned, sitePinned, editing, asPhone, othersAwake, focus, ...on }: {
   tab: BrowserTab;
   status: PageStatus;
   controls: PageControls;
   wide: boolean;
+  /** The list stands in the left rail, which has its own button. */
+  listHosted: boolean;
   listShown: boolean;
   shown: boolean;
   /** The bar stands above the page and stays. */
@@ -85,7 +87,7 @@ export function BrowserBar({ tab, status, controls, wide, listShown, shown, pinn
   return (
     <div className="browser-bar" role="toolbar" aria-label="Address and controls" data-shown={shown ? "" : undefined}
       {...(shown ? {} : { inert: "" })} {...focus}>
-      <ListButton wide={wide} shown={listShown} onToggle={on.onToggleList} />
+      {listHosted ? null : <ListButton wide={wide} shown={listShown} onToggle={on.onToggleList} />}
       <BarButton icon={ArrowLeft} label="Back" title="Back, Alt+Left" disabled={!back} onClick={back ?? undefined} />
       {wide || forward ? (
         <BarButton icon={ArrowRight} label="Forward" title="Forward, Alt+Right" disabled={!forward} onClick={forward ?? undefined} />

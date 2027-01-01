@@ -224,3 +224,119 @@ it("keeps the slower safety poll for legacy jobs", async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(f.invoke).toHaveBeenCalledTimes(2);
 });
+
+it("surfaces an error after 8 seconds when inventory does not answer", async () => {
+  vi.useFakeTimers();
+  const f = setup();
+  f.invoke.mockReturnValue(new Promise(() => {}));
+  const { result } = f.mount();
+  expect(result.current.error).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(7999); });
+  expect(result.current.error).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(result.current.error).toBe("Could not check this computer right now.");
+});
+
+it("surfaces an error instead of waiting forever when a connected local source lacks sourceGeneration, and recheck refreshes status and recovers", async () => {
+  vi.useFakeTimers();
+  const f = setup();
+  Reflect.deleteProperty(f.snapshot.status, "sourceGeneration");
+  const refreshStore = vi.fn(async () => {});
+  const ui = {
+    ctx: { backend: { invoke: f.invoke } },
+    store: { getSnapshot: () => f.snapshot, refresh: refreshStore },
+  } as unknown as NexusUi;
+  contexts.push(ui);
+  const { result, rerender } = renderHook(() => useProgramInstall(ui, true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2499); });
+  expect(f.invoke).not.toHaveBeenCalled();
+  expect(result.current.error).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(result.current.error).toBe("Could not check this computer right now.");
+  // Explicit recheck clears error, requests fresh status, and re-arms the 2.5s timer.
+  await act(async () => { result.current.recheck?.(); });
+  expect(refreshStore).toHaveBeenCalledTimes(1);
+  expect(result.current.error).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(result.current.error).toBe("Could not check this computer right now.");
+  // When fresh status arrives with a generation, retry invokes harness_installations under it.
+  refreshStore.mockImplementationOnce(async () => {
+    Object.assign(f.snapshot.status, { sourceGeneration: "recovered-gen" });
+  });
+  await act(async () => { result.current.recheck?.(); });
+  expect(refreshStore).toHaveBeenCalledTimes(2);
+  rerender();
+  await act(async () => {});
+  expect(f.invoke).toHaveBeenCalledWith("harness_installations", {
+    expectedGatewayUrl: status.gatewayUrl,
+    expectedSourceGeneration: "recovered-gen",
+  });
+  expect(result.current.available).toBe(true);
+  expect(result.current.error).toBeNull();
+});
+
+it("uses bridge://local for local program checks even when status.gatewayUrl resolved to an unregistered loopback Gateway", async () => {
+  const bridgeStatus = {
+    connected: true,
+    recordingMode: "bridge" as const,
+    gatewayUrl: "http://127.0.0.1:4100",
+    localGatewayUrl: "http://127.0.0.1:4100",
+    sourceGeneration: "dd28703658b04c54a98ef57d3724afaa",
+  };
+  const snapshot = { status: bridgeStatus, errors: {} };
+  const invoke = vi.fn().mockResolvedValue(inventory());
+  const ui = { ctx: { backend: { invoke } }, store: { getSnapshot: () => snapshot } } as unknown as NexusUi;
+  contexts.push(ui);
+  const { result } = renderHook(() => useProgramInstall(ui, true));
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith("harness_installations", {
+    expectedGatewayUrl: "bridge://local",
+    expectedSourceGeneration: "dd28703658b04c54a98ef57d3724afaa",
+  });
+  expect(result.current.available).toBe(true);
+  expect(result.current.error).toBeNull();
+  invoke.mockResolvedValueOnce(job);
+  await act(async () => { result.current.start("claude"); });
+  expect(invoke).toHaveBeenLastCalledWith("harness_install_action", {
+    expectedGatewayUrl: "bridge://local",
+    expectedSourceGeneration: "dd28703658b04c54a98ef57d3724afaa",
+    kind: "claude",
+    action: "start",
+  });
+  invoke.mockResolvedValueOnce(inventory(login));
+  await act(async () => { installEvent(ui, { gatewayUrl: "bridge://local", job: login }); });
+  expect(result.current.job?.state).toBe("signing_in");
+});
+
+it("waits without showing an error while a cold status read is still in flight", async () => {
+  vi.useFakeTimers();
+  const bridgeStatus = {
+    connected: true,
+    recordingMode: "bridge" as const,
+    gatewayUrl: "bridge://local",
+  };
+  const snapshot: { status: Record<string, unknown>; errors: Record<string, unknown> } = {
+    status: { ...bridgeStatus },
+    errors: {},
+  };
+  const store = { getSnapshot: () => snapshot, statusInFlight: true };
+  const invoke = vi.fn().mockResolvedValue(inventory());
+  const ui = { ctx: { backend: { invoke } }, store } as unknown as NexusUi;
+  contexts.push(ui);
+  const { result, rerender } = renderHook(() => useProgramInstall(ui, true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(result.current.error).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(result.current.error).toBeNull();
+  // When the in-flight status read arrives with sourceGeneration, inventory runs cleanly with zero flash.
+  store.statusInFlight = false;
+  snapshot.status = { ...bridgeStatus, sourceGeneration: "arrived-late" };
+  rerender();
+  await act(async () => {});
+  expect(invoke).toHaveBeenCalledWith("harness_installations", {
+    expectedGatewayUrl: "bridge://local",
+    expectedSourceGeneration: "arrived-late",
+  });
+  expect(result.current.error).toBeNull();
+  expect(result.current.available).toBe(true);
+});

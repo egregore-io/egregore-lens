@@ -79,8 +79,8 @@ export function TicketStage({ item }: { item: ActionItem }) {
   </div>;
 }
 
-export function BoardProgress({ item, subtasks = [], compact, list, card }: {
-  item: ActionItem; subtasks?: readonly ActionItem[]; compact?: boolean; list?: boolean; card?: boolean;
+export function BoardProgress({ item, subtasks = [], card }: {
+  item: ActionItem; subtasks?: readonly ActionItem[]; card?: boolean;
 }) {
   const review = item.activeReview;
   const update = updateLine(item);
@@ -101,25 +101,23 @@ export function BoardProgress({ item, subtasks = [], compact, list, card }: {
       <span>{update}</span>{!card && <small>{formatRelativeTime(item.latestUpdate.createdAt)}</small>}
     </span>}
     {needsMockup(item) && <span>Mock-up needed</span>}
-    {!list && <span className="lens-board-steps" role="img" aria-label={steps.map(step =>
+    <span className="lens-board-steps" role="img" aria-label={steps.map(step =>
       stepKey(step) === current ? step + " (current)" : step).join(" → ")}>
       {steps.map(step => <i key={step} title={step} data-current={stepKey(step) === current || undefined} />)}
-    </span>}
+    </span>
     {review && <span className="lens-board-review-summary" data-verdict={review.verdict?.toUpperCase()}>
       <span>{card ? "Round" : "Review round"} {review.round}{review.verdict && " · " + humanVerdictLabel(review.verdict)}</span>
       {review.holdCount != null && !(card && review.verdict?.toUpperCase() === "HOLD" && review.holdCount === 1) &&
         <span>{review.holdCount} {review.holdCount === 1 ? "hold" : "holds"}</span>}
       {review.holdReasons?.map((reason, index) => <span key={index} className="lens-board-hold-tag">{humanizeEnumToken(reason, reason)}</span>)}
     </span>}
-    {!compact && <>
-      {(branch || path || pin) && <span className="lens-board-work">
-        {branch && <span>{branch}</span>}
-        {path && <FileChip path={path} written={folderName} label={folderName} />}
-        {typeof ahead === "number" && Number.isSafeInteger(ahead) && ahead >= 0 && <span>+{ahead}</span>}
-        {pin && <code>{pin}</code>}
-      </span>}
-      {subtasks.length <= 3 && subtasks.map(child =>
-        <span key={child.id}>{statusLabel(child.status, child)} · {actionDisplayTitle(child)}</span>)}
-    </>}
+    {(branch || path || pin) && <span className="lens-board-work">
+      {branch && <span>{branch}</span>}
+      {path && <FileChip path={path} written={folderName} label={folderName} />}
+      {typeof ahead === "number" && Number.isSafeInteger(ahead) && ahead >= 0 && <span>+{ahead}</span>}
+      {pin && <code>{pin}</code>}
+    </span>}
+    {subtasks.length <= 3 && subtasks.map(child =>
+      <span key={child.id}>{statusLabel(child.status, child)} · {actionDisplayTitle(child)}</span>)}
   </span>;
 }

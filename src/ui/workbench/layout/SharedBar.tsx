@@ -22,6 +22,8 @@ const STATE = ".lens-surface-frame-items:not(.lens-surface-frame-tools)";
 const TOOLS = ".lens-surface-frame-tools, .lens-header-side-tools";
 const STATE_AT_MOST = 40;
 const BESIDE_NAME = 14;
+/** Further in than this a name does not stand at the start of its pane: the keys of the window are there. */
+const AT_THE_START = 60;
 const LINES_WIDTH = 1200;
 const RUNS_OUT = 26;
 /** Less of a tab has no outline of its own. */
@@ -108,10 +110,11 @@ function pictureOf({ row, plates, height }: Things): Picture | null {
     const named = name ? local(name) : null;
     const state = dot ? local(dot) : null;
     const end = named ? (state && state.w <= STATE_AT_MOST ? state.x + state.w : named.x + named.w) : 0;
+    const begin = named && named.x - box.x > AT_THE_START ? named.x - BESIDE_NAME : box.x;
     const [left, right] = open ? cutOf(open) : [0, 0];
     const whole = open ? local(open) : null;
     const at = whole ? { ...whole, x: whole.x + left, w: whole.w - left - right }
-      : named?.w ? { ...named, x: box.x, w: end + BESIDE_NAME - box.x } : null;
+      : named?.w ? { ...named, x: begin, w: end + BESIDE_NAME - begin } : null;
     // Half a pixel in: a line of one pixel then stands on whole pixels.
     const top = strip ? height : box.y;
     const pane = { x: box.x + 0.5, y: top + 0.5, w: box.w - 1, h: box.y + box.h - top };

@@ -4,7 +4,7 @@
  */
 
 import { saveAgentRamSettingsCommand } from "./agentRamStore";
-import { openAgentHealthLane } from "./agentHealth";
+import { openChatFromAgentPage } from "./agentPageCommands";
 import { openAgentPage, openProfile } from "./components/NexusDirectory";
 import type { HookRequestAnswer, LaneHookRequest } from "./hookRequests";
 import { isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
@@ -30,9 +30,17 @@ export function agentKeyForMember(member: NexusMember): string {
 
 export function openAgentChatFromAgentsPage(ui: NexusUi, agentKey: string): void {
   const member = findMemberByKey(ui, agentKey);
+  if (member) openChatFromAgentPage(ui, member);
+}
+
+/** The same agent's chat, beside the main area. */
+export function openAgentChatBeside(ui: NexusUi, agentKey: string): void {
+  const member = findMemberByKey(ui, agentKey);
   if (!member) return;
-  if (openAgentHealthLane(ui, member)) return;
-  openProfile(ui, member);
+  const node = remoteNodeOf(member);
+  ui.openAgentSessionInRail(member.name, member.agentId && member.sessionId
+    ? { agentId: member.agentId, sessionId: member.sessionId, ...(node ? { node } : {}) }
+    : undefined);
 }
 
 /** Alias kept for compatibility with callers opening an agent's chat. */

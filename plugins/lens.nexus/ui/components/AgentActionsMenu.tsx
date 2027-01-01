@@ -114,7 +114,6 @@ export function AgentActionsMenu({
               ui.openAgentSession(member.name, binding, { asTab: true })
             }
             onOpenInRail={() => ui.openAgentSessionInRail(member.name, binding)}
-            onFloat={() => ui.openAgentSessionInRail(member.name, binding, "float")}
             onOpenDetails={() => ui.openAgentBrief(member.name, binding)}
             onRestart={lifecycle ? () => restartConfirm.request(member) : undefined}
             restartDisabled={!avail.canRestart}

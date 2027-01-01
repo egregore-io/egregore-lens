@@ -1631,3 +1631,15 @@ it("late compaction completion clears a stale 'Could not compact' failure cue", 
 
   await waitFor(() => expect(screen.queryByText("Could not compact")).toBeNull());
 });
+
+it("shows elapsed time for a matched running bridge compact without a native start", async () => {
+  const { ui, send } = await mountLane();
+  vi.spyOn(ui, "canUseBridgeSend").mockReturnValue(true);
+  vi.spyOn(ui, "compactViaBridge").mockImplementation(async ({ callId }) =>
+    ({ ok: false, status: "uncertain", clientCommandId: callId, error: "timeout" }));
+  vi.spyOn(ui, "bridgeCommandStatus").mockImplementation(async callId =>
+    ({ ok: true, callId, found: true, outcome: { callId, status: "checking" } }));
+  send("/compact");
+  expect(await screen.findByText(/^Compacting, [0-9]+ s$/)).toBeTruthy();
+  expect(ui.compactViaBridge).toHaveBeenCalledTimes(1);
+});

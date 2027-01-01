@@ -68,7 +68,13 @@ async function startFakeDaemonIpc(nexusHome, rosterResponse) {
         JSON.stringify({
           version: 1,
           requestId: req.requestId,
-          result: rosterResponse,
+          result: req.call.method === "local.operator.proof.register" ? {
+            daemonBootId: "boot-test",
+            attestation: {
+              daemonBootId: "boot-test", pid: process.pid, pubkey: req.call.params.pubkey,
+              issuedAtMs: Date.now(), expiresAtMs: Date.now() + 600_000, sig: "fixture",
+            },
+          } : rosterResponse,
         }),
       );
       const head = Buffer.alloc(4);
@@ -428,6 +434,7 @@ test("install never interrupts active agent work without confirmation, checks TO
     assert.equal(spawned[0].cmd, "powershell.exe");
     assert.ok(spawned[0].args.includes("-File"));
     assert.ok(spawned[0].args.includes("-InstallerPath"));
+    assert.equal(spawned[0].opts.cwd, path.dirname(spawned[0].args[spawned[0].args.indexOf("-File") + 1]));
     assert.equal(spawned[0].opts.env.__NV_PRIME_RENDER_OFFLOAD, undefined);
     assert.equal(flushed, true);
     assert.equal(quitCalled, true);
@@ -477,7 +484,7 @@ test("install never interrupts active agent work without confirmation, checks TO
     // Ensure apply-update.ps1 contains silent NSIS /S /D= handoff and old-exe relaunch on failure
     const ps = renderWindowsApplyScript();
     assert.match(ps, /\/S \/D=/);
-    assert.match(ps, /OldExePath/);
+    assert.match(ps, /if \(\$exitCode -eq 0\)[^}]*Start-Process -FilePath \$OldExePath/);
   } finally {
     await stopDaemon();
     await srv.close();
@@ -1288,5 +1295,40 @@ test("concurrent installReadyUpdate calls reserve before awaiting roster and lin
   } finally {
     await srv.close();
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("terminal update checks only, asks before download and separately confirms interruptions", async () => {
+  const { terminalUpdateMode, terminalUpdater } = require("./terminalUpdate.cjs");
+  assert.equal(terminalUpdateMode(["app.exe", "--force"]), null);
+  assert.equal(terminalUpdateMode(["app.exe", "--nexus-update", "--nexus-update-check"]), "check");
+  const mode = terminalUpdateMode(["app.exe", "--nexus-update", "--force"]);
+  const available = { version: "1.2.3" };
+  for (const reason of ["agents_working", "agents_unknown"]) {
+    const calls = [];
+    const replies = [0, 0, 1, 0, 1, 1];
+    const ready = { status: "ready", available };
+    const request = terminalUpdater({
+      checkForUpdates: async () => ({ status: "available", available }),
+      downloadAndVerifyUpdate: async () => { calls.push("download"); return ready; },
+      getStatus: () => ready,
+      installReadyUpdate: async ({ force }) => {
+        calls.push(force);
+        return force ? { ok: true } : { needsConfirmation: true, reason };
+      },
+    }, {
+      showMessageBox: async options => {
+        if (options.buttons) assert.equal(options.defaultId, 0);
+        return { response: replies.shift() };
+      },
+    });
+    await request("check");
+    await request(mode);
+    assert.deepEqual(calls, []);
+    await request(mode);
+    assert.deepEqual(calls, ["download", false]);
+    await request(mode);
+    assert.deepEqual(calls, ["download", false, "download", false, true]);
+    assert.equal(replies.length, 0);
   }
 });

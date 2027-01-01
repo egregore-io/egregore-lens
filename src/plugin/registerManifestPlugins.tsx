@@ -19,6 +19,7 @@ import { nexusObjects } from "./lensTransport";
  * `registerBundledExtension` (namespace uniqueness) and the per-plugin
  * capability registries (contribution-id dup-throw).
  */
+import { handFile, useHandedFile } from "./handedFiles";
 import { humanPluginName, humanizeEnumToken } from "@/lib/humanLabels";
 import { usePhoneLoading } from "@/lib/phoneLoading";
 import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
@@ -159,6 +160,7 @@ import type {
 } from "./context";
 import {
   registerFileEditor,
+  registerFileOpener,
   type SeatedFileEditorProps,
 } from "@/ui/features/explorer/fileEditorRegistry";
 import type { LensPlugin } from "./plugin";
@@ -176,6 +178,7 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { registerPanePickerSource, type PanePickerSource } from "@/ui/workbench/protocol/panePickerSource";
 import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import {
@@ -269,8 +272,10 @@ type Binds = {
   waitingAgentRequests?: WaitingAgentSource;
   agentHealthAlerts?: AgentHealthSource;
   paletteItems?: PaletteItemSource;
+  panePicker: Map<string, PanePickerSource>;
 };
 
+const panePickerBindings = new Map<string, () => void>();
 const waitingRequestBindings = new Map<string, () => void>();
 const paletteItemBindings = new Map<string, () => void>();
 const fileEditorDisposers = new Map<string, Array<() => void>>();
@@ -317,6 +322,19 @@ function unbindPaletteItems(pluginId: string) {
     });
   }
 }
+
+function unbindPanePicker(pluginId: string): void {
+  panePickerBindings.get(pluginId)?.();
+  panePickerBindings.delete(pluginId);
+}
+
+function bindPanePicker(pluginId: string, bound: ReadonlyMap<string, PanePickerSource>): void {
+  unbindPanePicker(pluginId);
+  const stops = [...bound].map(([id, source]) => registerPanePickerSource(panePickerId(pluginId, id), source));
+  panePickerBindings.set(pluginId, () => { for (const stop of stops) stop(); });
+}
+
+const panePickerId = (pluginId: string, id: string) => `plugin:${pluginId}:${id}`;
 
 // A declared reference kind is registered while its activation is current;
 // this is its unbinding (deactivation, a replacing activation, a reset).
@@ -398,7 +416,7 @@ function bindReferenceKinds(
           ...(owner.openPeekSession ? { openPeekSession: (token, entry, scope) => (live() ? owner.openPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
           ...(owner.openChannelPeekSession ? { openChannelPeekSession: (token, entry, scope) => (live() ? owner.openChannelPeekSession!(token, entry, ownScope(scope)) : null) } : {}),
         },
-        open: (confirmed, entry) => {
+        open: (confirmed, entry, destination) => {
           if (!live()) return false;
           let request: ReturnType<typeof readReferenceOpen>;
           try {
@@ -415,7 +433,12 @@ function bindReferenceKinds(
                 item.id === kind.surface &&
                 (item.slot === "right" || item.presentation === "chat"),
             );
-            const outcome = admitSideChat(target, surface && (surface.restorableParams ?? []));
+            if (chatRefusal(target, surface && (surface.restorableParams ?? []))) return false;
+            if (destination === "main" && surface?.presentation === "chat") {
+              const { extensionId, surfaceId, params, chatBinding, title } = target;
+              return dispatchPluginNavOpenSurface({ extensionId, surfaceId, params, placement: { chatBinding, title } });
+            }
+            const outcome = openProjectIntegrationSide(target);
             return outcome.status === "opened" || outcome.status === "refocused";
           }
           const title = typeof entry.label === "string" ? entry.label.trim().slice(0, 120) : "";
@@ -423,7 +446,9 @@ function bindReferenceKinds(
             extensionId: manifest.id,
             surfaceId: kind.surface,
             params: request.params,
-            ...(title ? { placement: { title } } : {}),
+            ...(destination === "rail"
+              ? { placement: { title, regionAffinity: "right" } }
+              : title ? { placement: { title } } : {}),
           });
         },
       }));
@@ -1064,7 +1089,7 @@ function buildCtx(
     (manifest.contributes?.peeks ?? []).map((peek) => [peek.id, peek]),
   );
   const declaredFileEditors = new Set(
-    (manifest.contributes?.fileEditors ?? []).map((editor) => editor.id),
+    (manifest.contributes?.fileEditors ?? []).filter((editor) => editor.surface === undefined).map((editor) => editor.id),
   );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
@@ -1376,6 +1401,16 @@ function buildCtx(
         binds.paletteItems = source;
       },
     },
+    panePicker: {
+      bind(id, source) {
+        const entry = manifest.contributes?.panePicker?.find((candidate) => candidate.id === id);
+        if (!entry?.live || binds.panePicker.has(id) || typeof source?.read !== "function" || typeof source.subscribe !== "function") {
+          bindErrors.push(`[plugin-gate] ${manifest.id}: panePicker.bind(${JSON.stringify(id)}) needs one source with read and subscribe, for an entry declared with "live": true.`);
+          return;
+        }
+        binds.panePicker.set(id, source);
+      },
+    },
     // C13 §1: every resolver is stamped with this plugin and THIS activation,
     // fenced to the plugin's namespace, and lives only as long as the
     // activation's resolver lifetime.
@@ -1434,10 +1469,13 @@ function buildCtx(
         });
         return;
       }
+      const technicalAction = /[._]/.test(action) || /^[a-z][a-z0-9]*$/.test(action);
       surfaceUserActionError(error, {
         area: "plugins",
         action: `${manifest.id}:${action}`,
-        message: `${manifest.name}: ${action} failed`,
+        message: technicalAction
+          ? `${manifest.name}: something went wrong.`
+          : `${manifest.name}: ${action} failed`,
       });
     },
     __bindErrors: bindErrors,
@@ -1458,6 +1496,7 @@ async function ensureActivated(
   unbindReferenceKinds(manifest.id);
   unbindWaitingRequests(manifest.id);
   unbindPaletteItems(manifest.id);
+  unbindPanePicker(manifest.id);
   // A replaced activation (a retry never runs its cleanup) stops serving and
   // admitting resolvers now; this activation gets its own lifetime.
   revokeResolverLifetime(manifest.id);
@@ -1504,6 +1543,7 @@ async function ensureActivated(
     referenceKinds: new Map(),
     peeks: new Map(),
     fileEditors: new Map(),
+    panePicker: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -1641,7 +1681,7 @@ async function ensureActivated(
       }
     }
     for (const editor of manifest.contributes?.fileEditors ?? []) {
-      if (!binds.fileEditors.has(editor.id)) {
+      if (editor.surface === undefined && !binds.fileEditors.has(editor.id)) {
         errors.push(
           `[plugin-gate] ${manifest.id}: file editor "${editor.id}" is declared` +
             ` in the manifest but activate() never bound it.` +
@@ -1704,6 +1744,7 @@ async function ensureActivated(
     if (isCurrent()) {
       bindReferenceKinds(manifest, binds.referenceKinds, isCurrent);
       bindManifestPeeks(manifest, binds.peeks, binds.referenceKinds, isCurrent);
+      bindPanePicker(manifest.id, binds.panePicker);
     }
   } catch (error) {
     // Close resolver admission and use before any plugin cleanup is awaited.
@@ -1712,6 +1753,7 @@ async function ensureActivated(
       unregisterPluginPeeks(manifest.id);
       unbindWaitingRequests(manifest.id);
       unbindPaletteItems(manifest.id);
+      unbindPanePicker(manifest.id);
     }
     const retirement = interop.retire({ failed: isCurrent() }).catch(() => undefined);
     await cleanup();
@@ -1734,6 +1776,7 @@ async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   unbindReferenceKinds(pluginId);
   unbindWaitingRequests(pluginId);
   unbindPaletteItems(pluginId);
+  unbindPanePicker(pluginId);
   const interop = interopHandles.get(pluginId);
   interopHandles.delete(pluginId);
   const cleanup = activationCleanups.get(pluginId);
@@ -1944,6 +1987,7 @@ function makeLazySurface(
 ): ComponentType<ExtensionSurfaceRenderProps> {
   return function ManifestSurface(props: ExtensionSurfaceRenderProps) {
     const activation = useActivation(manifest, entries);
+    const handedFile = useHandedFile(manifest.id, surfaceId);
     usePhoneLoading(activation.status === "idle" || activation.status === "loading");
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
@@ -1975,6 +2019,7 @@ function makeLazySurface(
           ? { contextScopeBinding: props.pane.contextScopeBinding }
           : {})}
         active={Boolean(props.pane.active)}
+        {...(handedFile && props.pane.active ? { handedFile } : {})}
         inMain={inMain}
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)
@@ -2416,10 +2461,10 @@ function resolverOwnedByCurrentActivation(pluginId: string, resolverId: string):
   );
 }
 
-function admitSideChat(
+function chatRefusal(
   request: ProjectSideOpenRequest,
   restorable: readonly string[] | undefined,
-): ProjectSideOpenOutcome {
+): Extract<ProjectSideOpenOutcome, { status: "refused" }> | null {
   if (!restorable) return { status: "refused", reason: "named a chat binding for a surface outside the right panel" };
   if (Object.keys(request.params).some(key => !restorable.includes(key))) {
     return { status: "refused", reason: "named a param its side surface does not restore" };
@@ -2427,7 +2472,7 @@ function admitSideChat(
   if (!resolverOwnedByCurrentActivation(request.extensionId, request.chatBinding.resolverId)) {
     return { status: "refused", reason: "named a chat resolver its activation does not own" };
   }
-  return openProjectIntegrationSide(request);
+  return null;
 }
 
 function snapshotRemoveInput(raw: unknown): ProjectRuntimeLinkRemoveInput {
@@ -2518,7 +2563,8 @@ function makeLazyProjectIntegration(
     if (chatBinding) {
       // Side target: the host opens it in the right panel and acknowledges.
       const restorable = declaredRightSurfaceParams.get(target.surfaceId);
-      const outcome = admitSideChat({ ...openTarget, chatBinding }, restorable);
+      const sideTarget = { ...openTarget, chatBinding };
+      const outcome = chatRefusal(sideTarget, restorable) ?? openProjectIntegrationSide(sideTarget);
       if (outcome.status === "refused") return refuseOpen(outcome.reason);
       return outcome;
     }
@@ -3383,20 +3429,29 @@ function makeLazyProjectFleet(
 
 function registerManifestPanePickerContributions(
   manifest: PluginManifest,
+  entries: PluginEntries,
   Icon: ComponentType<{ className?: string }>,
 ): void {
   const owner = `plugin:${manifest.id}` as const;
   unregisterPanePickerContributionsByOwner(owner);
-  for (const contribution of manifest.contributes?.panePicker ?? []) {
+  const contributions = manifest.contributes?.panePicker ?? [];
+  for (const contribution of contributions) {
+    // The logo says which plugin it is. Several entries of one plugin are told apart by their own icons.
+    const ownIcon = contribution.icon !== undefined && (manifest.logo === undefined || contributions.length > 1);
     registerPanePickerContribution({
-      id: `${owner}:${contribution.id}`,
+      id: panePickerId(manifest.id, contribution.id),
       owner,
       title: contribution.title,
       ...(contribution.description !== undefined
         ? { description: contribution.description }
         : {}),
       ...(contribution.icon !== undefined ? { icon: contribution.icon } : {}),
-      ...(manifest.logo !== undefined || contribution.icon === undefined ? { Icon } : {}),
+      ...(ownIcon ? {} : { Icon }),
+      ...(contribution.order !== undefined ? { order: contribution.order } : {}),
+      ...(contribution.atFirst === false ? { atFirst: false } : {}),
+      ...(contribution.hue !== undefined ? { hue: contribution.hue } : {}),
+      ...(contribution.drawing !== undefined ? { drawing: contribution.drawing } : {}),
+      ...(contribution.live ? { wake: () => void ensureActivated(manifest, entries) } : {}),
       ...(contribution.category !== undefined
         ? { category: contribution.category }
         : {}),
@@ -3571,32 +3626,47 @@ export function registerManifestPlugins(
               makeLazyProjectIntegration(manifest, integration, entries),
             );
           }
-          registerManifestPanePickerContributions(manifest, Icon);
+          registerManifestPanePickerContributions(manifest, entries, Icon);
         },
         { source: "manifest" },
       );
       const disposeHost = registeredExtension.dispose;
       registeredExtension.dispose = async () => {
         unregisterManifestFileEditors(manifest.id);
+        unregisterPanePickerContributionsByOwner(`plugin:${manifest.id}`);
         await deactivateManifestPlugin(manifest.id);
         await disposeHost();
       };
       unregisterManifestFileEditors(manifest.id);
       if (manifest.contributes?.fileEditors?.length && entries[manifest.id]) {
-        const disposers = manifest.contributes.fileEditors.map((editor) =>
-          registerFileEditor({
+        const disposers = manifest.contributes.fileEditors.map((editor) => {
+          const { surface } = editor;
+          if (surface !== undefined) return registerFileOpener({
+            id: `${manifest.id}:${editor.id}`,
+            pluginId: manifest.id,
+            title: editor.title,
+            extensions: editor.extensions,
+            largest: editor.maxEditBytes,
+            open(name, read) {
+              const withdraw = handFile(manifest.id, surface, name, read);
+              const opened = dispatchPluginNavOpenSurface({ extensionId: manifest.id, surfaceId: surface, params: {}, placement: { asTab: true } });
+              if (!opened) withdraw();
+              return opened;
+            },
+          });
+          return registerFileEditor({
             id: `${manifest.id}:${editor.id}`,
             pluginId: manifest.id,
             title: editor.title,
             extensions: editor.extensions,
             binaryCapable: editor.binaryCapable,
-            maxEditBytes: editor.maxEditBytes,
+            maxEditBytes: editor.maxEditBytes ?? 0,
             ...(editor.wholeScreen !== undefined
               ? { wholeScreen: editor.wholeScreen }
               : {}),
             Component: makeLazyFileEditor(manifest, editor.id, entries),
-          }),
-        );
+          });
+        });
         fileEditorDisposers.set(manifest.id, disposers);
       }
       registerManifestSettingsContributions(manifest);
@@ -3669,6 +3739,7 @@ export function __resetPluginActivations(): void {
   for (const pluginId of [...referenceKindBindings.keys()]) unbindReferenceKinds(pluginId);
   for (const pluginId of [...waitingRequestBindings.keys()]) unbindWaitingRequests(pluginId);
   for (const pluginId of [...paletteItemBindings.keys()]) unbindPaletteItems(pluginId);
+  for (const pluginId of [...panePickerBindings.keys()]) unbindPanePicker(pluginId);
   for (const pluginId of [...fileEditorDisposers.keys()]) unregisterManifestFileEditors(pluginId);
   pluginLifecycleWork.clear();
   for (const cleanup of activationCleanups.values()) void cleanup();

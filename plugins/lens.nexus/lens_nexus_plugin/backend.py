@@ -120,6 +120,7 @@ def _lease_reader(reader: Any, observers: Any = None):
 
 from lens import desktop_proof
 from lens.plugin import BackendHost, PluginCommandError
+from lens.runtime.command import mobile_caller
 from lens_nexus import Nexus, NexusAuth
 from lens_nexus.send_timing import SendTiming, current_send, logger as send_logger
 from lens_nexus.models.hook_requests import (
@@ -4300,6 +4301,8 @@ class NexusBackend:
         return authorized
 
     def _is_remote_gateway_override(self) -> bool:
+        if mobile_caller.get():
+            return False
         try:
             choice = self._host.storage.get("gatewayChoice")
             url = self._host.storage.get("gatewayUrl")
@@ -4310,10 +4313,21 @@ class NexusBackend:
             return not _same_nexus(clean, _LOCAL_BRIDGE)
         return False
 
+    @property
+    def _local_bridge_mode(self) -> bool:
+        # The verified phone has its own local chat stream, independent of desktop preferences.
+        return mobile_caller.get() or self._desktop_bridge_mode
+
+    @_local_bridge_mode.setter
+    def _local_bridge_mode(self, enabled: bool) -> None:
+        self._desktop_bridge_mode = enabled
+
     async def set_local_bridge_mode(
         self, body: NexusLocalBridgeModeArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Toggle opt-in local daemon-IPC resolution for Python status/members callers."""
+        if mobile_caller.get():
+            return NexusOkResult(ok=True)
         self._local_bridge_mode = bool(body.enabled)
         if self._local_bridge_mode and _local_gateway_address() is None:
             self._cancel_proactive_control_auth_refresh()
@@ -4325,6 +4339,10 @@ class NexusBackend:
         return NexusOkResult(ok=True)
 
     def _uses_bridge(self, selector: str | None) -> bool:
+        if mobile_caller.get():
+            if selector and not _same_nexus(selector, _LOCAL_BRIDGE):
+                raise PluginCommandError("This phone can only open local chats", kind="user")
+            return True
         return selector == _LOCAL_BRIDGE or (
             getattr(self, "_local_bridge_mode", False)
             and not self._is_remote_gateway_override()
@@ -4358,6 +4376,7 @@ class NexusBackend:
             agentLifecycleAuthorized=True,
             localOperatorName=op_name.strip() if op_name and op_name.strip() else None,
             localOperatorProject=op_project.strip() if op_project and op_project.strip() else None,
+            sourceGeneration=getattr(self, "_session_source_generation", None),
         )
 
     def _sdk_roster(self, app_handle: Any, selector: str | None = None) -> bool:
@@ -4375,7 +4394,7 @@ class NexusBackend:
         return False
 
     def _covers_member_events(self, url: str) -> bool:
-        return self._agents_subscribed and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
+        return not mobile_caller.get() and self._agents_subscribed and not self._is_remote_gateway_override() and _same_nexus(url, _LOCAL_BRIDGE)
 
     async def _local_members(self, app_handle: Any) -> NexusMembersResult:
         source = (self._session_source_generation, self._configured_gateway(), self._local_bridge_mode)
@@ -5660,7 +5679,24 @@ class NexusBackend:
 
     async def _installation_source(
         self, body: NexusHarnessInstallationsArgs
-    ) -> tuple[tuple[str, NexusAuth], Callable[[], None]]:
+    ) -> tuple[tuple[str, NexusAuth | None], Callable[[], None]]:
+        if (
+            self._local_installer
+            and getattr(self, "_local_bridge_mode", False)
+            and not self._is_remote_gateway_override()
+            and body.expected_gateway_url.rstrip("/") == _LOCAL_BRIDGE
+        ):
+            def bridge_guard() -> None:
+                if (
+                    not getattr(self, "_local_bridge_mode", False)
+                    or self._is_remote_gateway_override()
+                    or self._login_in_progress
+                    or body.expected_source_generation != self._session_source_generation
+                ):
+                    raise PluginCommandError("This action requires the current local operator.", kind="user")
+
+            bridge_guard()
+            return (_LOCAL_BRIDGE, None), bridge_guard
         _, url, auth = await self._captured_source(
             body.expected_gateway_url,
             expected_source_generation=body.expected_source_generation,
@@ -5711,7 +5747,8 @@ class NexusBackend:
     ) -> NexusHarnessInstallJob:
         scope, guard = await self._installation_source(body)
         if self._local_installer:
-            await self._check_captured_source(*scope)
+            if scope[1] is not None:
+                await self._check_captured_source(*scope)
             guard()
             try:
                 return await self._local_installer.action(body, (scope[0], body.expected_source_generation))
@@ -5740,6 +5777,8 @@ class NexusBackend:
         expected_gw = getattr(body, "expected_gateway_url", None)
         if self._sdk_roster(app_handle, expected_gw):
             if getattr(body, "expected_viewer", None) is not None:
+                if mobile_caller.get():
+                    raise PluginCommandError("A Gateway viewer cannot select a local chat", kind="user")
                 async with self._roster_source(body):
                     return await self._local_members(app_handle)
             return await self._local_members(app_handle)
@@ -16257,6 +16296,8 @@ def register(host: BackendHost) -> None:
         lambda: backend._link_client(None),
         scope_key_fn=lambda: f"{backend._configured_gateway() or ''}|{backend._session_source_generation}",
         on_this_computer=lambda: is_local_gateway_url(backend._effective_local_skills_gateway(None)),
+        local_bridge_only=lambda: bool(getattr(backend, "_local_bridge_mode", False))
+        and not backend._is_remote_gateway_override(),
         local_bridge_read=_local_bridge_accounts_read,
         local_bridge_write=_local_bridge_accounts_write,
     )

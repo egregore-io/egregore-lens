@@ -1,0 +1,1589 @@
+{
+ "pages": [
+  {
+   "id": "accounts",
+   "documentation": "accounts",
+   "name": "What it does",
+   "title": "Accounts",
+   "lead": "A plugin for people with more than one sign-in. It says which agent uses which one, and keeps the sign-ins fresh.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "accountsway"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "An example: you have a Claude account for your work and one of your own. ",
+        {
+         "code": "builder"
+        },
+        " works for the company, ",
+        {
+         "code": "worker"
+        },
+        " on your own project. Without the plugin both use the one sign-in of the computer. To change it, you would have to sign out and in again, for all agents at once."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "With the plugin each agent has its account. For Claude, Codex and OpenCode a change counts from the next request on, in the middle of a conversation."
+      }
+     ]
+    },
+    {
+     "id": "off",
+     "title": "Without the plugin",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Agents use the sign-in of the computer, and nothing is missing if you have only one. With the plugin an agent without an account of its own uses the default account of its program. That is the sign-in of the computer too, as long as you have not changed it."
+      }
+     ]
+    },
+    {
+     "id": "install",
+     "title": "Install it and switch it off",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins add ./nexus-accounts.tar.gz\nnexus plugins status accounts"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "It needs the plugin ",
+        {
+         "page": "proxy",
+         "text": "Proxy"
+        },
+        ", because that is where the sign-in is put on. When it is switched on, it looks where your agent programs already have a sign-in, and enters each of them as an account. It notes the place. It does not copy the sign-in."
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins disable accounts\nnexus plugins enable accounts"
+      },
+      {
+       "kind": "text",
+       "words": "Switched off, it keeps all its data. An agent that has an account of its own does not start until the plugin is on again. Detach the account first if the agent should go on with the sign-in of the computer."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "What the plugin declares",
+         [
+          {
+           "code": "nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "Choosing the account at the start",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/account_launch.rs"
+          }
+         ]
+        ],
+        [
+         "How plugins are asked",
+         [
+          {
+           "page": "plugins",
+           "text": "How plugins work"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "accountsuse",
+   "documentation": "accounts",
+   "name": "Use it",
+   "title": "Use it",
+   "lead": "Add an account, give it to an agent, see how much is left, and take it away again.",
+   "parts": [
+    {
+     "id": "add",
+     "title": "Add an account",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus accounts add --harness claude --label \"Work\"\nnexus accounts signin \"Work\"\nnexus accounts list"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "signin"
+        },
+        " starts the sign-in of the agent program itself, in your terminal. You type nothing into Nexus. Afterwards the plugin asks the program which address is signed in, and the account is ready."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "If the browser is on another computer, add ",
+        {
+         "code": "--no-browser"
+        },
+        ". It works for Codex and Antigravity. The name in quotes is yours: change it at any time with ",
+        {
+         "code": "nexus accounts rename"
+        },
+        ", and the agents stay attached."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "nexus accounts onboard --dry-run"
+        },
+        " shows which sign-ins are already on the computer. Without ",
+        {
+         "code": "--dry-run"
+        },
+        " it asks, enters them, and gives them to the agents that have none."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "give",
+     "title": "Give it to an agent",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus identities attach-account builder \"Work\"\nnexus identities attach-account builder \"Private\" --replace\nnexus identities detach-account builder --harness claude"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "An agent has at most one account for each agent program. That is why ",
+        {
+         "code": "--replace"
+        },
+        " is needed for the second line: an account is not exchanged by mistake. The choice belongs to the identity of the agent and is signed by you, so it is a command of the plugin ",
+        {
+         "page": "identities",
+         "text": "Identities"
+        },
+        "."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "In your own program:"
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "import { Account, Agent } from \"@egregore/nexus-sdk/objects\";\n\nconst accounts = await Account.list(here);\nconst agents = await Agent.list(here);\nif (accounts.state !== \"done\" || agents.state !== \"done\") throw new Error(\"Nexus did not answer\");\n\nconst work = accounts.value.accounts.find(a => a.label === \"Work\");\nconst builder = agents.value.agents.find(a => a.name === \"builder\");\nawait new Account(here, work).attachToAgent(builder.agentId, { replace: true });"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "here"
+        },
+        " is the connection from the page ",
+        {
+         "page": "sdk",
+         "text": "Start with the SDK"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "when",
+     "title": "When a change counts",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Program",
+        "The change counts",
+        "Why"
+       ],
+       "rows": [
+        [
+         "Claude, Codex, OpenCode",
+         "From the next request on",
+         "The proxy puts the sign-in on, each time anew"
+        ],
+        [
+         "Antigravity",
+         "From the next start of the agent",
+         "The program loads its sign-in at the start and keeps it in RAM"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For Antigravity, ",
+        {
+         "code": "nexus accounts list"
+        },
+        " already shows the new account while the agent still works with the old one. Stop the agent and start it again."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "left",
+     "title": "See how much is left",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus accounts usage \"Work\" --refresh --json"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Each entry in ",
+        {
+         "code": "usage.windows"
+        },
+        " has a ",
+        {
+         "code": "label"
+        },
+        ", ",
+        {
+         "code": "percentLeft"
+        },
+        " and ",
+        {
+         "code": "resetsAt"
+        },
+        ". The plugin asks the provider at most every 15 seconds. In a program it is ",
+        {
+         "code": "account.refreshUsage()"
+        },
+        "."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Before it writes the numbers down, the plugin checks which address has answered. If it is not the address of this account, the numbers are thrown away, so that you never see the limits of one account under the name of another."
+      }
+     ]
+    },
+    {
+     "id": "away",
+     "title": "Pause and remove",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus accounts pause \"Work\"\nnexus accounts resume \"Work\"\nnexus accounts remove \"Work\" --purge-home"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "With a paused account no agent starts. ",
+        {
+         "code": "remove"
+        },
+        " puts the account away. With ",
+        {
+         "code": "--purge-home"
+        },
+        " its folder goes too. Files in it that exist nowhere else are moved to ",
+        {
+         "code": "accounts/kept"
+        },
+        " first, and the command says where."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "An account that an agent still uses is not removed. The sign-in of the computer itself cannot be removed here."
+      }
+     ]
+    },
+    {
+     "id": "more",
+     "title": "Smaller commands",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Command",
+        "What it does"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "nexus accounts status"
+          }
+         ],
+         "Asks each agent program whether it is still signed in"
+        ],
+        [
+         [
+          {
+           "code": "nexus accounts set-proxy \"Work\" --proxy http://..."
+          }
+         ],
+         [
+          "Sends the traffic of this account through a proxy of your network. ",
+          {
+           "code": "--clear"
+          },
+          " ends it"
+         ]
+        ],
+        [
+         [
+          {
+           "code": "nexus accounts config capture \"Work\""
+          }
+         ],
+         [
+          "Keeps a copy of the settings, rules and skills. ",
+          {
+           "code": "config diff"
+          },
+          " compares them, ",
+          {
+           "code": "config apply"
+          },
+          " brings them back"
+         ]
+        ],
+        [
+         [
+          {
+           "code": "nexus accounts sync \"Work\" --to office"
+          }
+         ],
+         "Takes those settings to another computer over SSH. Sign-ins are left out, so you sign in there once"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "All commands",
+         [
+          {
+           "code": "src/main.rs"
+          }
+         ]
+        ],
+        [
+         "What each command does",
+         [
+          {
+           "code": "src/service.rs"
+          }
+         ]
+        ],
+        [
+         "In a program",
+         [
+          {
+           "code": "sdk/javascript/src/account.mts"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "accountsinside",
+   "documentation": "accounts",
+   "name": "How it works inside",
+   "title": "How it works inside",
+   "lead": "Three questions decide everything: which account, where is its sign-in, and may it go to this address.",
+   "parts": [
+    {
+     "id": "which",
+     "title": "Which account?",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus asks before each start and at each request. The plugin goes through this list and takes the first that fits:"
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "The account you have attached to the agent",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "If it is signed out, paused or gone, the search ends here with an error. The plugin never takes another account in its place, because then the wrong person would pay."
+          }
+         ]
+        },
+        {
+         "title": "The sign-in of the computer, if you have chosen that for this agent",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Then the request goes through unchanged."
+          }
+         ]
+        },
+        {
+         "title": "The default account of the agent program",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "This is the one that was already signed in on the computer."
+          }
+         ]
+        },
+        {
+         "title": "The oldest account that is signed in",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "So a new account does not move agents that are already working."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "If nothing fits, the plugin steps aside, and the agent program uses what it has."
+      }
+     ]
+    },
+    {
+     "id": "where",
+     "title": "Where is the sign-in?",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Account",
+        "Where the sign-in lies"
+       ],
+       "rows": [
+        [
+         "Default account",
+         "Where the agent program keeps it, for example in its folder in your home"
+        ],
+        [
+         "An account you have added",
+         [
+          "In a folder of its own, ",
+          {
+           "code": "accounts/homes/"
+          },
+          " and the id of the account, in the Nexus home"
+         ]
+        ],
+        [
+         "An account with an API key",
+         [
+          "In ",
+          {
+           "code": "nexus.db"
+          },
+          ", encrypted with AES-256-GCM. The key for it lies in the keyring of the system"
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "On Linux and Windows the folder of an added account looks like your real home. Conversations, settings and tools in it are links to the real ones, and only the files of the sign-in are its own. So an agent that changes its account still finds its conversation. On a Mac the folder is plain and separate."
+      }
+     ]
+    },
+    {
+     "id": "fresh",
+     "title": "Keep it fresh",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A sign-in runs out after some hours or days. The plugin renews those of Claude and Codex in the file of the agent program, so the program and Nexus always have the same one. It looks every five minutes and renews Claude four hours before the end, Codex four days before."
+      },
+      {
+       "kind": "text",
+       "words": "A sign-in must be renewed by one alone, or the other holds one that no longer counts. So there is a lock on the file, and requests that come in at the same time wait for the one renewal. If the provider answers a request with 401 all the same, the plugin renews once and has the request sent again, one time. Antigravity renews its own sign-in."
+      }
+     ]
+    },
+    {
+     "id": "may",
+     "title": "May it go there?",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A table in the plugin says for each kind of sign-in which headers are taken off, which one is put on, and to which addresses it may go. A request to another address is refused:"
+      },
+      {
+       "kind": "code",
+       "language": "JSON",
+       "text": "{\n  \"claude_oauth\": {\n    \"headersUnset\": [\"authorization\", \"x-api-key\"],\n    \"headersSet\": { \"Authorization\": \"Bearer {token}\" },\n    \"allowedHosts\": [\"api.anthropic.com\"]\n  }\n}"
+      },
+      {
+       "kind": "text",
+       "words": "The table is built into the program together with its checksum. If the two do not fit, no sign-in leaves the plugin."
+      }
+     ]
+    },
+    {
+     "id": "points",
+     "title": "Where Nexus asks it",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Point",
+        "Question",
+        "Time limit",
+        "If there is no answer"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "session.credentials"
+          }
+         ],
+         "What does this agent need to start?",
+         "15 seconds",
+         "The agent does not start"
+        ],
+        [
+         [
+          {
+           "code": "proxy.request"
+          }
+         ],
+         "Which sign-in belongs on this request?",
+         "15 seconds",
+         "The request is refused"
+        ],
+        [
+         [
+          {
+           "code": "lifecycle.transition"
+          }
+         ],
+         "An agent has stopped",
+         "250 milliseconds",
+         "Nexus goes on"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "At ",
+        {
+         "code": "proxy.request"
+        },
+        " it is always the last plugin, whatever its ",
+        {
+         "code": "order"
+        },
+        " says, and it never gets the text of the request. Nexus knows it by its capability ",
+        {
+         "code": "accounts.provider"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "keeps",
+     "title": "What it writes down",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Where",
+        "What"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "accounts_items"
+          },
+          ", ",
+          {
+           "code": "accounts_bindings"
+          },
+          " in ",
+          {
+           "code": "nexus.db"
+          }
+         ],
+         "The accounts, and a copy of who uses which"
+        ],
+        [
+         [
+          {
+           "code": "accounts_credentials"
+          }
+         ],
+         "Encrypted API keys"
+        ],
+        [
+         [
+          {
+           "code": "accounts_credential_history"
+          }
+         ],
+         "When a stored key changed. At most ten lines for each account, for 14 days"
+        ],
+        [
+         [
+          {
+           "code": "accounts/registry.sqlite3"
+          }
+         ],
+         "The accounts with their state and limits, and a list of what was done"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Other plugins can read three views: the accounts, the attachments and the history. The table with the encrypted keys is in none of them."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Which account",
+         [
+          {
+           "code": "src/plugin_worker.rs"
+          }
+         ]
+        ],
+        [
+         "The table of addresses",
+         [
+          {
+           "code": "src/logins.json"
+          }
+         ]
+        ],
+        [
+         "Renewing",
+         [
+          {
+           "code": "src/oauth_refresh.rs"
+          }
+         ]
+        ],
+        [
+         "The folder of an account",
+         [
+          {
+           "code": "src/account_folder.rs"
+          }
+         ]
+        ],
+        [
+         "Encryption",
+         [
+          {
+           "code": "src/vault_aead.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "accountswrong",
+   "documentation": "accounts",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "The plugin stops an agent sooner than it lets it work with the wrong account. The message says which account is meant.",
+   "parts": [
+    {
+     "id": "signs",
+     "title": "What you see",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Message",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "is pending_signin"
+          }
+         ],
+         "The account is there, but nobody is signed in",
+         [
+          {
+           "code": "nexus accounts signin"
+          },
+          " with the name of the account"
+         ]
+        ],
+        [
+         [
+          {
+           "code": "is disabled"
+          }
+         ],
+         "The account is paused",
+         [
+          {
+           "code": "nexus accounts resume"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "while the proxy is off"
+          }
+         ],
+         "The agent uses an account, and nothing could put the sign-in on",
+         [
+          "Switch the ",
+          {
+           "page": "proxy",
+           "text": "proxy"
+          },
+          " on, or detach the account"
+         ]
+        ],
+        [
+         [
+          {
+           "code": "This account belongs to another address"
+          }
+         ],
+         "You have signed in with another address than the one that belongs to this account",
+         "Sign in again with the right one, or add a second account"
+        ],
+        [
+         [
+          {
+           "code": "Move or detach attached agents before removing this account"
+          }
+         ],
+         "You want to remove an account that is in use",
+         "Give these agents another account first"
+        ],
+        [
+         [
+          {
+           "code": "profile directory ... is missing"
+          }
+         ],
+         "The folder of the account was deleted by hand",
+         "Remove the account and add it anew"
+        ],
+        [
+         [
+          {
+           "code": "refusing operator-only command inside agent session"
+          }
+         ],
+         [
+          "An agent has called ",
+          {
+           "code": "nexus accounts"
+          }
+         ],
+         "Do it yourself, in your own terminal"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "signout",
+     "title": "The provider has signed you out",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "The plugin tells two cases apart. If the network is down or the provider is overloaded, it tries again after 5 seconds, then more and more slowly, up to one minute. If the provider says that the sign-in no longer counts, trying again would not help. The account then needs you: ",
+        {
+         "code": "nexus accounts signin"
+        },
+        "."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Agents that use this account get an error in the meantime. They do not change to another account."
+      }
+     ]
+    },
+    {
+     "id": "old",
+     "title": "Numbers that are missing",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "If the limits of an account stay empty, look at ",
+        {
+         "code": "nexus accounts status"
+        },
+        ". If the last tries have failed, the plugin asks the provider less often: after five minutes, then ten, up to six hours. A new sign-in ends this waiting."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "logs",
+     "title": "Where to look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins status accounts\nnexus logs"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The lines of the plugin begin with ",
+        {
+         "code": "event=accounts."
+        },
+        " They name the account and the kind of fault. The sign-in itself is not in them."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Messages at the start of an agent",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/account_launch.rs"
+          }
+         ]
+        ],
+        [
+         "Kinds of errors",
+         [
+          {
+           "code": "src/error.rs"
+          }
+         ]
+        ],
+        [
+         "Kinds of failed renewals",
+         [
+          {
+           "code": "src/oauth_refresh.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "accountsdev",
+   "documentation": "accounts",
+   "name": "Change it, or copy from it",
+   "title": "Change it, or copy from it",
+   "lead": "One program in Rust with three ways in: your commands, the questions of Nexus, and a small protocol for other programs.",
+   "parts": [
+    {
+     "id": "parts",
+     "title": "Where things are",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You want to change",
+        "Look at"
+       ],
+       "rows": [
+        [
+         "To which address a sign-in may go, and in which header",
+         [
+          {
+           "code": "src/logins.json"
+          }
+         ]
+        ],
+        [
+         "Which account is taken",
+         [
+          {
+           "code": "src/plugin_worker.rs"
+          },
+          ", ",
+          {
+           "code": "resolve_account_meta"
+          }
+         ]
+        ],
+        [
+         "What an agent gets at its start",
+         [
+          {
+           "code": "src/credential_supply.rs"
+          }
+         ]
+        ],
+        [
+         "Support for one more agent program",
+         [
+          {
+           "code": "src/harness.rs"
+          },
+          " and ",
+          {
+           "code": "src/model.rs"
+          }
+         ]
+        ],
+        [
+         "How limits are read",
+         [
+          {
+           "code": "src/usage_probe.rs"
+          }
+         ]
+        ],
+        [
+         "What an app can ask",
+         [
+          {
+           "code": "src/service.rs"
+          },
+          ", ",
+          {
+           "code": "handle_provider_rpc"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "If you change ",
+        {
+         "code": "logins.json"
+        },
+        ", enter its new SHA-256 in ",
+        {
+         "code": "src/logins.rs"
+        },
+        ". Otherwise the plugin refuses to work."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The plugin looks for sign-ins in your home. So a trial needs two empty folders, one for Nexus and one in place of your home:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "# in a terminal of its own\nexport NEXUS_HOME=$(realpath \"$(mktemp -d)\")\nexport NEXUS_ACCOUNTS_HOST_HOME=$(realpath \"$(mktemp -d)\")\nnexus daemon run"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For a package, put the program into ",
+        {
+         "code": "bin/"
+        },
+        ", copy the template to ",
+        {
+         "code": "nexus-plugin.json"
+        },
+        " beside it, and enter the checksum of the program in the place that is marked there. In a second terminal with the same two lines:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus plugins add ./package\nnexus plugins status accounts"
+      },
+      {
+       "kind": "text",
+       "words": "You can also ask the program one question without a daemon:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"accounts.credential_status\",\"params\":{}}' \\\n  | target/debug/nexus-accounts --plugin-rpc accounts.credential_status"
+      }
+     ]
+    },
+    {
+     "id": "tests",
+     "title": "Tests",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "# all of them; they use folders and providers that are made up\ncargo test"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "File",
+        "What it proves"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "tests/proxy_login_hook.rs"
+          }
+         ],
+         "The right header, only to the right address, and only one new try after a 401"
+        ],
+        [
+         [
+          {
+           "code": "tests/passthrough_launch.rs"
+          }
+         ],
+         "Without an account everything passes; a broken one stops the agent"
+        ],
+        [
+         [
+          {
+           "code": "tests/account_isolation_and_quota_guard.rs"
+          }
+         ],
+         "Accounts are not mixed up"
+        ],
+        [
+         [
+          {
+           "code": "tests/account_removal.rs"
+          }
+         ],
+         "Removing loses no file of yours"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "copy",
+     "title": "What you can take for your own plugin",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        [
+         {
+          "strong": "Rules as data."
+         },
+         " Headers and addresses stand in a JSON file with a checksum. A new provider needs no new code."
+        ],
+        [
+         {
+          "strong": "Say how you fail."
+         },
+         " What costs money stops with an error (",
+         {
+          "code": "\"failMode\": \"closed\""
+         },
+         "). Cleaning up may fail quietly (",
+         {
+          "code": "\"open\""
+         },
+         ")."
+        ],
+        [
+         {
+          "strong": "Refuse agents."
+         },
+         " The program asks Nexus who is calling, and ends if it is an agent."
+        ],
+        [
+         {
+          "strong": "Fetch late."
+         },
+         " The keyring is opened only when an encrypted key is really needed. So the plugin also starts where there is no keyring."
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "own",
+     "title": "Put your own in its place",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Nexus does not look for the name ",
+        {
+         "code": "accounts"
+        },
+        ". It looks for a plugin that is switched on and declares the capability. Yours can fetch the sign-ins from a safe of your company, for example:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "JSON",
+       "text": "{\n  \"capabilities\": [\"accounts.provider\"],\n  \"providerProtocol\": {\n    \"accountsV1\": { \"command\": [\"provider-rpc\"] }\n  }\n}"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "With this command Nexus starts your program, writes one question as JSON to its input, for example ",
+        {
+         "code": "accounts.list"
+        },
+        ", ",
+        {
+         "code": "accounts.get"
+        },
+        " or ",
+        {
+         "code": "accounts.resolveForLaunch"
+        },
+        ", and reads one answer. Declare ",
+        {
+         "code": "session.credentials"
+        },
+        " and ",
+        {
+         "code": "proxy.request"
+        },
+        " as well."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The manifest",
+         [
+          {
+           "code": "nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "Asking the provider",
+         [
+          {
+           "code": "core/crates/nexus/src/daemon/accounts_bridge.rs"
+          }
+         ]
+        ],
+        [
+         "Trying Nexus in a folder of its own",
+         [
+          {
+           "page": "change",
+           "text": "Changing Nexus"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "accountsway": {
+   "says": "The agent never needs the real sign-in. The plugin hands it to the proxy for one request at a time.",
+   "height": 392,
+   "zones": [
+    {
+     "name": "On your computer",
+     "x": 0,
+     "y": 0,
+     "w": 78,
+     "h": 392
+    }
+   ],
+   "parts": {
+    "ag": {
+     "name": "Agent",
+     "note": "has a placeholder",
+     "sign": "term",
+     "tone": "agent",
+     "x": 3,
+     "y": 44,
+     "w": 18,
+     "h": 62,
+     "says": "Holds a text that looks like a sign-in and opens nothing. Whoever reads the environment of the agent finds only that."
+    },
+    "px": {
+     "name": "Proxy",
+     "note": "puts the sign-in on",
+     "sign": "pipe",
+     "tone": "plugin",
+     "x": 31,
+     "y": 44,
+     "w": 20,
+     "h": 62,
+     "says": "Asks for each request which sign-in belongs on it, and sends the request on with it."
+    },
+    "mo": {
+     "name": "Model",
+     "note": "the provider",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 84,
+     "y": 44,
+     "w": 16,
+     "h": 62,
+     "says": "Sees the account you have chosen, and counts the use there."
+    },
+    "da": {
+     "name": "nexus daemon",
+     "note": "asks the plugin last",
+     "sign": "hex",
+     "x": 31,
+     "y": 176,
+     "w": 20,
+     "h": 62,
+     "says": "Passes the question on. All other plugins that look at requests are asked before, so none of them sees the sign-in.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_runtime.rs"
+     ]
+    },
+    "you": {
+     "name": "You",
+     "note": "sign in, choose",
+     "sign": "person",
+     "tone": "yours",
+     "x": 3,
+     "y": 304,
+     "w": 18,
+     "h": 62,
+     "says": "Only you can add accounts, sign in and remove them. The plugin refuses these commands when they come from an agent."
+    },
+    "acc": {
+     "name": "Accounts",
+     "note": "who uses which",
+     "sign": "key",
+     "tone": "plugin",
+     "main": true,
+     "x": 31,
+     "y": 304,
+     "w": 20,
+     "h": 62,
+     "says": "Knows your accounts, knows which agent uses which, and renews a sign-in before it runs out."
+    },
+    "st": {
+     "name": "Sign-ins",
+     "note": "one place each",
+     "sign": "store",
+     "tone": "kept",
+     "x": 59,
+     "y": 304,
+     "w": 17,
+     "h": 62,
+     "says": "Each sign-in lies where its agent program keeps it, or in the folder of its account. The plugin makes no second copy."
+    }
+   },
+   "lines": [
+    {
+     "from": "ag",
+     "to": "px",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "px",
+     "to": "mo",
+     "word": "real sign-in",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "px",
+     "to": "da",
+     "word": "whose?",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      5,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "ag",
+     "word": "starts",
+     "sides": "lb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      5,
+      -13
+     ]
+    },
+    {
+     "from": "da",
+     "to": "acc",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "you",
+     "to": "acc",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "acc",
+     "to": "st",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A request",
+     "steps": [
+      [
+       "ag",
+       "sends its request with the placeholder.",
+       "placeholder"
+      ],
+      [
+       "px",
+       "asks to whom it belongs.",
+       "builder?"
+      ],
+      [
+       "da",
+       "asks the other plugins first and Accounts last.",
+       "builder?"
+      ],
+      [
+       "acc",
+       "knows: builder uses the account Work.",
+       "Work"
+      ],
+      [
+       "st",
+       "has the sign-in of Work.",
+       "sign-in"
+      ],
+      [
+       "acc",
+       "hands it over for this one request.",
+       "sign-in"
+      ],
+      [
+       "da",
+       "passes it on.",
+       "sign-in"
+      ],
+      [
+       "px",
+       "takes the placeholder off and puts the sign-in on.",
+       "sign-in"
+      ],
+      [
+       "mo",
+       "answers.",
+       "answer"
+      ]
+     ]
+    },
+    {
+     "name": "An agent starts",
+     "steps": [
+      [
+       "da",
+       "is about to start builder.",
+       "builder?"
+      ],
+      [
+       "acc",
+       "finds the account Work and checks that it is signed in.",
+       "Work"
+      ],
+      [
+       "da",
+       "gives the agent its surroundings, with a placeholder in them.",
+       "placeholder"
+      ],
+      [
+       "ag",
+       "starts.",
+       ""
+      ]
+     ]
+    },
+    {
+     "name": "You add an account",
+     "steps": [
+      [
+       "you",
+       "sign in with the program of the provider.",
+       "sign-in"
+      ],
+      [
+       "acc",
+       "asks that program which address is signed in now.",
+       "address"
+      ],
+      [
+       "st",
+       "keeps the sign-in in the folder of the new account.",
+       "sign-in"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

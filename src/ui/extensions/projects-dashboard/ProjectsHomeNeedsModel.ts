@@ -221,9 +221,10 @@ export function deferNeedWrite(row: ProjectsHomeNeed, label: string, write: () =
 
 /** `label`: what became of it, where that is known only afterwards. */
 type NeedOutcome = { label?: string; undo?: Undo; told?: DecisionNotice };
-export type NeedRecorded = { ok: true } | { ok: false; message: string };
+export type NeedRecorded = { ok: true } | { ok: false; message: string; unconfirmed?: boolean };
 /** Not a fault: what was asked for is refused with a reason the card says. */
 export class NeedRefused extends Error {}
+export class NeedUnconfirmed extends Error {}
 
 /**
  * Gives one answer. While it is stored and for a moment after, a receipt
@@ -281,6 +282,7 @@ export async function recordNeed(
     return { ok: true };
   } catch (error) {
     show();
+    if (error instanceof NeedUnconfirmed) return { ok: false, message: error.message, unconfirmed: true };
     if (!(error instanceof NeedRefused)) report(error, row);
     return { ok: false, message: error instanceof Error ? error.message : "It could not be saved." };
   }

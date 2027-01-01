@@ -79,7 +79,7 @@ export function CommitPreview({ projectId, rows, trigger, onClose }: {
       document.body,
     );
   }
-  return createPortal(<DialogFrame placement="side" overlayClassName="nerve-commit-overlay" panelClassName="nerve-commit-drawer"
+  return createPortal(<DialogFrame kind="shows" placement="side" overlayClassName="nerve-commit-overlay" panelClassName="nerve-commit-drawer"
     title={selected ? "Commit " + selected.prefix : "Referenced commits"} closeLabel="Close commit preview"
     closeOnOverlayMouseDown onClose={onClose} returnFocusTo={trigger}>
     {selected ? <>

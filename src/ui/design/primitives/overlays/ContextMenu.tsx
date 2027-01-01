@@ -1,5 +1,5 @@
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
-import type { ComponentProps } from "react";
+import type { ComponentProps, MouseEvent } from "react";
 import { Check, ChevronRight, Circle } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
@@ -190,4 +190,46 @@ export function ContextMenuSubContent({
       {...props}
     />
   );
+}
+
+type OpenActions = {
+  onOpen?: () => void;
+  onOpenInRail?: () => void;
+  onOpenTab?: () => void;
+};
+
+export function useOpenMenuActions({ onOpen, onOpenInRail, onOpenTab }: OpenActions) {
+  const phone = usePhoneLayout();
+  return [
+    { label: "Open", run: onOpen },
+    { label: "Open in rail", run: phone ? undefined : onOpenInRail },
+    { label: "Open tab", run: phone ? undefined : onOpenTab },
+  ].filter((action): action is { label: string; run: () => void } => !!action.run);
+}
+
+export function OpenMenuItems(props: OpenActions) {
+  const actions = useOpenMenuActions(props);
+  if (!actions.length) return null;
+  return (
+    <>
+      {actions.map(({ label, run }) => (
+        <ContextMenuItem key={label} onSelect={run}>{label}</ContextMenuItem>
+      ))}
+      <ContextMenuSeparator />
+    </>
+  );
+}
+
+export function openButtonHandlers(onOpen: () => void, onOpenTab?: () => void) {
+  return {
+    onClick(event: MouseEvent) {
+      if (onOpenTab && (event.ctrlKey || event.metaKey)) onOpenTab();
+      else onOpen();
+    },
+    onAuxClick(event: MouseEvent) {
+      if (!onOpenTab || event.button !== 1) return;
+      event.preventDefault();
+      onOpenTab();
+    },
+  };
 }

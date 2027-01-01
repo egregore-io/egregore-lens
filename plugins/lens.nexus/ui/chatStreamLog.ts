@@ -21,6 +21,43 @@ export interface NexusPluginLogEntry extends ChatStreamLogEntry {
 
 const pendingChatStreamLogs: Array<Record<string, unknown>> = [];
 let chatStreamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let rendererLogMode: "errors" | "everything" | "unset" = "unset";
+
+export function setRendererLogMode(mode: "errors" | "everything" | "unset"): void {
+  rendererLogMode = mode;
+}
+
+export function getRendererLogMode(): "errors" | "everything" | "unset" {
+  return rendererLogMode;
+}
+
+let logModeSyncInstalled = false;
+export function installRendererLogModeSync(): void {
+  if (logModeSyncInstalled) return;
+  const bridge = (
+    globalThis as {
+      lensElectron?: {
+        getLogMode?: () => Promise<{ mode?: string } | null>;
+        onLogModeChanged?: (cb: (snap: { mode?: string }) => void) => () => void;
+      };
+    }
+  ).lensElectron;
+  if (!bridge) return;
+  logModeSyncInstalled = true;
+  const apply = (snap: { mode?: string } | null | undefined) => {
+    if (snap?.mode === "errors" || snap?.mode === "everything") {
+      setRendererLogMode(snap.mode);
+    }
+  };
+  if (typeof bridge.getLogMode === "function") {
+    void bridge.getLogMode().then(apply).catch(() => {});
+  }
+  if (typeof bridge.onLogModeChanged === "function") {
+    bridge.onLogModeChanged(apply);
+  }
+}
+
+installRendererLogModeSync();
 
 function flushChatStreamLogs(): void {
   chatStreamFlushTimer = null;
@@ -48,10 +85,14 @@ function flushChatStreamLogs(): void {
 }
 
 export function emitNexusPluginLog(entry: NexusPluginLogEntry): void {
+  const level = entry.level ?? "info";
+  if (rendererLogMode === "errors" && level !== "error") {
+    return;
+  }
   try {
     pendingChatStreamLogs.push({
       event: entry.event,
-      level: entry.level ?? "info",
+      level,
       component: entry.component,
       summary: entry.summary,
       ...(entry.outcome ? { outcome: entry.outcome } : {}),

@@ -64,17 +64,20 @@ it.each([
       const before = layout.state.regions.right;
       if (gesture === "middle") fireEvent(link, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
       else fireEvent.click(link, { ctrlKey: gesture === "ctrl", metaKey: gesture === "cmd" });
-      if (gesture !== "plain") {
+      if (entry === "parent breadcrumb" && gesture !== "plain") {
         expect(await screen.findByRole("dialog", { name: parent.ref })).toBeTruthy();
         expect(readTicketPopup()?.outsideBoard).toBeFalsy();
         expect(screen.queryByRole("dialog", { name: child.ref })).toBeNull();
         expect(layout.state.regions.right.activeSurfaceId).toBe(before.activeSurfaceId);
       } else {
-        // (main design; was: the right rail opens on the ticket): a plain click opens the
-        // ticket as a tab in the top (chat) pane of the work area.
+        // Description chips use the rail on plain click and open a main tab
+        // on modified clicks. A plain breadcrumb opens in main.
+        const target = entry === "description" && gesture === "plain" ? "right" : "main";
         await waitFor(() => {
-          const pane = layout.state.regions.main;
-          expect(layout.state.surfaces[pane.activeSurfaceId ?? ""]?.params?.taskRef).toBe(parent.ref);
+          const pane = layout.state.regions[target];
+          const ticket = layout.state.surfaces[pane.activeSurfaceId ?? ""];
+          expect(ticket?.params?.taskRef).toBe(parent.ref);
+          if (gesture !== "plain") expect(ticket?.tabbedIn).toBe(true);
         });
         expect(screen.queryByRole("dialog")).toBeNull();
         if (boardRow) expect(document.activeElement).not.toBe(boardRow);

@@ -7,7 +7,8 @@
    cobalt selection on Paper (:root[data-theme="light"]).
    ========================================================================== */
 
-.sl-root {
+.sl-root,
+.sl-in-rail {
   --sl-slide-bg: var(--lens-surface-panel-alt);
   --sl-slide-card: var(--lens-surface-raised);
   --sl-slide-ink: var(--lens-text-primary);
@@ -29,7 +30,9 @@
   --sl-danger-soft: color-mix(in srgb, var(--lens-danger) 14%, transparent);
   --sl-active-ring: color-mix(in srgb, var(--lens-text-primary) 28%, transparent);
   --sl-active-fill: color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
+}
 
+.sl-root {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -44,7 +47,7 @@
   container-name: sl-editor;
 }
 
-:root[data-theme="light"] .sl-root {
+:root[data-theme="light"] :is(.sl-root, .sl-in-rail) {
   --sl-slide-bg: var(--lens-bg-primary);
   --sl-slide-card: var(--lens-surface-panel);
   --sl-slide-shadow: var(--lens-shadow-subtle);
@@ -1264,4 +1267,32 @@
 
 @media (prefers-reduced-motion: reduce) {
   .sl-edit-toolbar, .sl-stage-bar { transition: none; }
+}
+
+.sl-in-rail {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* In the rails of a large window the slides and the notes take the whole tab. */
+.sl-in-rail > .sl-filmstrip {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: none;
+}
+
+.lens-window-side > .sl-notes-acc {
+  border: 0;
+  background: none;
+}
+
+.lens-window-side .sl-notes-inner {
+  height: 100%;
+}
+
+.lens-window-side .sl-notes-input {
+  flex: 1;
 }

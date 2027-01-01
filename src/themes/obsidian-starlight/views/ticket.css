@@ -2,7 +2,7 @@
 .sl-view.sl-ticket {
   --ticket-side: 2.5rem;
   flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) clamp(19rem, 25cqi, 24rem); min-block-size: 0;
-  & > * { min-block-size: 0; overflow: auto; scrollbar-width: thin; }
+  & > * { min-block-size: 0; overflow: auto; }
 
   & .sl-ticket-main > header {
     position: relative; isolation: isolate; display: flex; align-items: flex-end; min-block-size: 14.75rem; padding-block-start: 1.5rem; color: var(--lens-picture-ink);
@@ -43,12 +43,12 @@
   & .ticket-happened article:not(:last-of-type)::before { content: ""; position: absolute; inset: 1.875rem auto -.5rem .5938rem; inline-size: 1px; background: var(--lens-border-strong); }
   & .sl-ticket-done {
     & h3 { padding-block: .75rem .25rem; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 560; letter-spacing: -.02em; }
-    & .ticket-criteria { max-block-size: 16rem; overflow: hidden auto; scrollbar-width: thin; }
+    & .ticket-criteria { max-block-size: 16rem; overflow: hidden auto; }
     & .ticket-criteria > li { padding-inline-start: 1.625rem; }
     & .ticket-criteria > li::before { inset-block-start: .28em; inset-inline-start: 0; inline-size: .9375rem; block-size: .9375rem; background: none; box-shadow: inset 0 0 0 1.5px var(--lens-border-strong); }
     & .ticket-criteria > li[data-done]::before { box-shadow: none; background: var(--lens-success); }
   }
-  & .sl-ticket-belongs { max-block-size: 26rem; overflow: hidden auto; scrollbar-width: thin; }
+  & .sl-ticket-belongs { max-block-size: 26rem; overflow: hidden auto; }
   & .sl-ticket-belongs > .ticket-belongings {
     & > dl { margin: 0; border: 0; padding-block-start: .25rem; }
     & > dl > div { grid-template-columns: minmax(0, 1fr); }

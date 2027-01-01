@@ -160,7 +160,7 @@ export function classifyMarkedSystemRow(
 }
 
 const KNOWN_SYSTEM_PREFIX =
-  "stuck-watch|pm-notice|review-check-reminder|build-queue|auto-continue|mockup-comments|lens\\.action-board|script\\s+ok";
+  "stuck-watch|pm-notice|review-check-reminder|auto-continue|mockup-comments|lens\\.action-board|script\\s+ok";
 
 const GENERIC_JOB_SENDER =
   "[a-z0-9][a-z0-9._-]{0,48}(?:-(?:watch|watcher|reminder|notice|cron|routine|monitor|queue|comments|alert))";

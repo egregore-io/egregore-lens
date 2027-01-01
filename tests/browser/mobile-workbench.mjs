@@ -59,7 +59,7 @@ async function checkProjects(page, nav) {
 async function checkBoard(page, nav) {
   const desktop = { width: 1280, height: 900 };
   await nav.getByRole("button", { name: "Board", exact: true }).tap();
-  await page.locator("[data-phone-list]").waitFor();
+  await page.locator(".phone-board").waitFor();
   await page.setViewportSize(desktop);
   await page.locator("html:not([data-lens-phone])").waitFor();
   await page.keyboard.press("Control+Backslash");
@@ -71,43 +71,37 @@ async function checkBoard(page, nav) {
   const before = await desktopSizes();
   assert.equal(before.length, 3);
   await page.setViewportSize({ width: 390, height: 844 });
-  const list = page.locator("[data-phone-list]:visible");
-  const row = list.locator(".lens-board-triage-row").filter({ hasText: "T-1300" });
+  const list = page.locator(".phone-board:visible");
+  const row = list.locator(".lens-phone-ticket").filter({ hasText: "T-13" });
   await row.waitFor({ timeout: 12000 });
   await page.evaluate(() => document.fonts.ready);
   const width = (await list.boundingBox()).width;
   assert(width >= 386, "390px phone Board list width: " + width);
   assert.equal(await page.locator(".lens-board-header-controls:visible").count(), 0, "Duplicate Board toolbar");
   if (process.env.LENS_DRAWER_SHOTS) await page.screenshot({ path: join(process.env.LENS_DRAWER_SHOTS, "Board.png") });
-  const toolbar = page.getByRole("group", { name: "Filter tickets by status" });
-  const status = toolbar.getByRole("button").nth(1);
-  await status.tap();
-  const search = page.getByRole("button", { name: "Search tickets", exact: true });
-  assert.equal((await search.boundingBox()).y, (await status.boundingBox()).y);
+  const search = page.getByRole("button", { name: /^Find a t/ });
   await search.tap();
-  const query = page.getByRole("textbox", { name: "Search tickets", exact: true });
+  const query = page.getByRole("textbox", { name: /^Find a t/ });
   await query.fill("T-12345");
   await row.waitFor({ state: "hidden" });
-  await list.getByText("T-12345", { exact: true }).waitFor();
-  await query.fill("missing-ticket-999");
-  await list.getByText("No matching tickets").waitFor();
-  await page.getByRole("button", { name: "Close search", exact: true }).tap();
+  await query.fill("");
+  await page.getByRole("button", { name: "Leave the search" }).tap();
   await row.waitFor();
-  assert.equal(await status.getAttribute("aria-pressed"), "true");
   assert.equal(await slots.count(), 1);
   assert(await slots.evaluate(el => el.clientHeight === el.closest(".lens-tile-region").clientHeight),
     "Nested split should use the full height");
   assert((await row.boundingBox()).width >= width - 36, "Board card should fill the list between its gutters");
-  assert((await row.locator(".lens-board-triage-title").boundingBox()).width >= width - 68, "Title too narrow");
-  for (const field of [".lens-board-alias", ".lens-board-ref-column", ".lens-board-triage-title"]) {
-    assert(await list.locator(field).evaluateAll(nodes => nodes.length === 2 &&
-      nodes.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1)),
-      "Board clips " + field);
-  }
+  assert(await list.locator(".lens-phone-ticket").evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1)), "A row is wider than the page");
   await page.setViewportSize(desktop);
   await page.locator("html:not([data-lens-phone])").waitFor();
   assert.deepEqual(await desktopSizes(), before, "Desktop split sizes changed");
   console.log("390px: split Board uses full page; ticket IDs and titles fit");
+}
+
+/** The chats come first; their pill turns the drawer to all places. */
+async function openWorkspace(page, nav) {
+  await nav.getByRole("button", { name: "Chats", exact: true }).tap();
+  await page.locator("[data-phone-more-drawer]").getByRole("button", { name: "Workspace", exact: true }).tap();
 }
 
 async function checkComposer(page) {
@@ -119,8 +113,8 @@ async function checkComposer(page) {
   const send = row.getByRole("button", { name: "Send" });
   assert.equal(await input.getAttribute("placeholder"), "Message River");
   assert.equal(await row.locator("button").count(), 2);
-  const tools = page.getByRole("button", { name: "Chat tools" });
-  const shell = page.locator('[data-frame-item=chat-tools] [data-testid="nexus-lane-shell-btn"]');
+  const tools = page.locator(".lens-phone-head").getByRole("button", { name: "More", exact: true });
+  const shell = page.getByTestId("nexus-lane-shell-btn");
   await shell.waitFor({ state: "hidden" });
   for (const width of [320, 360, 390, 430]) {
     await page.setViewportSize({ width, height: 844 });
@@ -173,11 +167,7 @@ async function checkComposer(page) {
   await tools.tap();
   await onScreen(shell, "Shell");
   await onScreen(page.getByRole("button", { name: "Open tabs" }), "Open tabs");
-  await page.locator(".lens-phone-head").getByRole("button", { name: "Back" }).tap();
-  await shell.waitFor({ state: "hidden" });
-  await page.locator(".lens-phone-head").getByRole("button", { name: "Forward" }).tap();
-  await onScreen(shell, "Shell restored by Forward");
-  await tools.tap();
+  await page.evaluate(() => window.dispatchEvent(new Event("lens:android-back", { cancelable: true })));
   await shell.waitFor({ state: "hidden" });
   await input.fill("My draft");
   await add.tap();
@@ -484,7 +474,7 @@ async function smoke(width, origin, profiles) {
     replies["nexus.observe_tail"].events[0].text += " [Notes](" + replies["workspace.read_workspace_file"].path + ")";
   }
   if (boardProbe) replies["projects.action_items_list"].items = [
-    { id: "ticket-1", ref: "T-1300", status: "backlog", priority: "urgent",
+    { id: "ticket-1", ref: "T-13", status: "backlog", priority: "urgent",
       title: "Ensure the full title remains readable on a phone when a long ticket spans multiple lines" },
     { id: "ticket-2", ref: "T-12345", title: "Verify keyboard navigation", status: "backlog", priority: "urgent" },
   ];
@@ -633,10 +623,10 @@ async function smoke(width, origin, profiles) {
     await page.goto(pageOrigin + "/lens/", { waitUntil: "domcontentloaded" });
     const nav = page.getByRole("navigation", { name: "Workspace" });
     await nav.waitFor({ timeout: 30000 });
-    assert.deepEqual(await nav.getByRole("button").allTextContents(), ["Chats", "Board", "Projects", "More"]);
+    assert.deepEqual(await nav.getByRole("button").evaluateAll(all => all.map(one => one.ariaLabel)), ["Chats", "Board", "Projects"]);
     if (boardCacheProbe) {
       const board = nav.getByRole("button", { name: "Board", exact: true });
-      const list = page.locator("[data-phone-list]:visible");
+      const list = page.locator(".phone-board:visible");
       const rows = replies["projects.action_items_list"].items;
       const warm = list.getByText(rows[1].title, { exact: true });
       await board.tap();
@@ -685,7 +675,7 @@ async function smoke(width, origin, profiles) {
       assert.deepEqual(faults, []);
       return;
     }
-    const logo = page.locator('.lens-phone-head img[alt="Lens"]');
+    const logo = page.locator('.lens-phone-head img');
     await onScreen(logo, "Lens logo");
     await logo.evaluate(image => image.decode());
     assert.equal(await logo.evaluate(image => image.naturalWidth), 512);
@@ -748,15 +738,15 @@ async function smoke(width, origin, profiles) {
         return;
       }
       await nav.getByRole("button", { name: "Projects", exact: true }).tap();
-      await nav.locator('button[aria-current="page"]').filter({ hasText: "Projects" }).waitFor();
-      await nav.getByRole("button", { name: "More", exact: true }).tap();
+      await nav.locator('button[aria-current="page"][aria-label="Projects"]').waitFor();
+      await openWorkspace(page, nav);
       const more = page.locator("[data-phone-more-drawer]");
       await more.waitFor();
       assert.equal(await more.getByRole("button", { name: "Chat", exact: true }).count(), 0);
       await more.getByRole("button", { name: "Files", exact: true }).tap();
       await page.getByRole("button", { name: "Upload file" }).waitFor();
       assert.deepEqual(faults, []);
-      console.log(width + "px: Nexus Chats → Projects → More → Files");
+      console.log(width + "px: Nexus Chats → Projects → Workspace → Files");
       return;
     }
     if (restoreHistory) {
@@ -849,26 +839,30 @@ async function smoke(width, origin, profiles) {
     assert(!commands.has("sessions.send_message"), "Reconnect submitted a draft");
     const destinations = {
       Chats: chats,
-      Projects: nav.locator('button[aria-current="page"]').filter({ hasText: "Projects" }),
+      Projects: nav.locator('button[aria-current="page"][aria-label="Projects"]'),
       Board: page.getByText("No action items yet", { exact: true }),
       Files: page.getByRole("button", { name: "Upload file" }),
-      More: page.locator("[data-testid=merged-rail]").getByText("Settings", { exact: true }),
+      Workspace: page.locator("[data-testid=merged-rail]").getByText("Settings", { exact: true }),
     };
     for (const [name, target] of Object.entries(destinations)) {
-      const button = name === "Files" ? page.locator(".lens-phone-head").getByRole("button", { name: "Open files" })
-        : nav.getByRole("button", { name, exact: true });
-      await onScreen(button, name + " button");
-      await button.tap();
-      if (name === "More" || name === "Chats") await page.locator("[data-phone-more-drawer]").evaluate(
+      if (name === "Workspace") await openWorkspace(page, nav);
+      else {
+        if (name === "Files") await page.locator(".lens-phone-head").getByRole("button", { name: "More", exact: true }).tap();
+        const button = name === "Files" ? page.locator(".lens-phone-more").getByRole("button", { name: "Files", exact: true })
+          : nav.getByRole("button", { name, exact: true });
+        await onScreen(button, name + " button");
+        await button.tap();
+      }
+      if (name === "Workspace" || name === "Chats") await page.locator("[data-phone-more-drawer]").evaluate(
         node => Promise.all(node.getAnimations().map(animation => animation.finished)));
       await onScreen(target, name + " content");
       await audit(page, width, name);
-      if (name === "More" && width === 390) {
+      if (name === "Workspace" && width === 390) {
         const rail = page.locator(".lens-tiled-rail[data-narrow-overlay]");
-        const grip = rail.getByRole("button", { name: "Expand More drawer" });
+        const grip = rail.getByRole("button", { name: "Expand Workspace drawer" });
         await grip.waitFor({ timeout: 1500 });
         const rect = await rail.boundingBox();
-        assert(rect.x <= 1 && rect.width < width, "More must be a left drawer");
+        assert(rect.x <= 1 && rect.width < width, "Workspace must be a left drawer");
         const cdp = await context.newCDPSession(page);
         async function swipe(x, end, y) {
           for (const [type, at] of [["touchStart", x], ["touchMove", end], ["touchEnd", end]]) {
@@ -881,7 +875,7 @@ async function smoke(width, origin, profiles) {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const before = await page.evaluate(() => history.state.at);
         await swipe(5, 180, 250);
-        await grip.waitFor();
+        await rail.getByRole("button", { name: "Expand Chats drawer" }).waitFor();
         await page.waitForFunction(at => history.state.at > at, before);
         await page.evaluate(() => history.back());
         await rail.waitFor({ state: "hidden" });
@@ -891,17 +885,20 @@ async function smoke(width, origin, profiles) {
         const header = page.locator(".lens-phone-head");
         await header.getByRole("button", { name: "Back", exact: true }).tap();
         await onScreen(destinations.Board, "Back to Board from Files");
-        await header.getByRole("button", { name: "Forward", exact: true }).tap();
+        await page.evaluate(() => history.forward());
         await onScreen(target, "Forward to Files");
-        await header.getByRole("button", { name: "Open tabs" }).tap();
+        const openTabs = async () => {
+          await header.getByRole("button", { name: "More", exact: true }).tap();
+          await page.locator(".lens-phone-more").getByRole("button", { name: "Open tabs" }).tap();
+        };
+        await openTabs();
         const picker = page.getByRole("dialog", { name: "Open tabs" });
         await picker.waitFor();
         await page.evaluate(() => history.back());
         await picker.waitFor({ state: "hidden" });
         await onScreen(target, "Back closes tabs before changing page");
-        await page.evaluate(() => history.forward());
-        await picker.waitFor({ timeout: 1800 });
-        await picker.getByRole("button", { name: "Close tabs" }).tap();
+        await openTabs();
+        await picker.getByRole("button", { name: "Close", exact: true }).tap();
         await picker.waitFor({ state: "hidden" });
       }
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflows");

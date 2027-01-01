@@ -1,4 +1,9 @@
 import { verifyNexusPackage } from "./verify-nexus-package.mjs";
+import {
+  assertNoBundledClaudeBinary,
+  assertPackagedCompleteness,
+  readNexusVersionLock,
+} from "./bundle-electron-nexus.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -111,6 +116,12 @@ async function main() {
   requireSoakedPayload(prealphaDir, soak);
   await prepareAppDir({ prealphaDir, appDir, payloadDir, desktopPath });
   await verifyNexusPackage(payloadDir);
+  const versionLock = await readNexusVersionLock({ root });
+  await assertPackagedCompleteness(path.join(payloadDir, "resources", "nexus"), {
+    versionLock,
+    platform: process.platform,
+  });
+  await assertNoBundledClaudeBinary(payloadDir);
   await ensureRuntime({ appImageWorkRoot, runtimePath, appImageArch });
   await buildAppImage({ appDir, squashfsPath, runtimePath, outputPath });
 

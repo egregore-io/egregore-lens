@@ -108,8 +108,8 @@ function memberState(
     return { label: remoteMachineUnreachableLabel(remoteNodeOf(member)), tone: "neutral" };
   }
   const presence = member.presence?.trim().toLowerCase() ?? "";
-  if (presence === "busy") return { label: "busy", tone: "positive" };
-  if (isLivePresence(presence)) return { label: "online", tone: "positive" };
+  if (presence === "busy") return { label: "working", tone: "positive" };
+  if (isLivePresence(presence)) return { label: "quiet", tone: "positive" };
   if (isWaitingPresence(presence)) return { label: "waiting", tone: "warning" };
   if (presence === "offline") return { label: "offline", tone: "neutral" };
   return { label: presence || "unknown", tone: "neutral" };

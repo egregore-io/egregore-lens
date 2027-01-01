@@ -22,6 +22,8 @@ export const getMessages: ChatRuntime["getMessages"] = (...args) =>
   getLensRuntime().chat.getMessages(...args);
 export const listProjects: ProjectsRuntime["list"] = (...args) =>
   getLensRuntime().projects.list(...args);
+/** Where projects are read from now. Its identity is the key of the shared read cache. */
+export const currentProjects = (): ProjectsRuntime => getLensRuntime().projects;
 
 /** Reads the projects list from one runtime instance (see useProjectsListReader). */
 export type ProjectsListReader = ProjectsRuntime["list"];

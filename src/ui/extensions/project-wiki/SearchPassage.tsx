@@ -62,7 +62,7 @@ export function SearchPassage({ selection, close }: { selection: Selection; clos
   if (!hit.passage) return null;
   const anchor = hit.passage;
   const range = expanded ? anchor.parent_range : anchor.range;
-  return <DialogFrame title={hit.title} size="large" panelClassName="lens-coverage-dialog"
+  return <DialogFrame title={hit.title} kind="shows" size="large" panelClassName="lens-coverage-dialog"
     returnFocusTo={from} onClose={close} closeLabel="Close passage" closeOnOverlayMouseDown>
     <div className="nc-coverage">
       {page ? <>

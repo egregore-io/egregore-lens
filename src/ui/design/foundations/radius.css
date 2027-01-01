@@ -15,6 +15,7 @@
     --lens-radius-frame: 1.5rem; /* A frame around others. */
     --lens-radius-full: 999px; /* As round as it can be. */
     --lens-radius-pill: var(--lens-radius-full); /* A key or count with round ends. */
+    --lens-box-corner: initial; /* A menu, a notice, and a box in a text: code, a table, an error. Unset: each keeps its own. */
     --lens-dialog-corner: var(--lens-radius-xl); /* The corner of a dialog window. */
     --lens-dialog-key-corner: var(--lens-radius-control); /* The corner of its keys. */
     --lens-dialog-row-corner: var(--lens-radius-lg); /* The corner of a row to choose and of a field. */

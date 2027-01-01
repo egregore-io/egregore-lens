@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Rail agent lists show a details-only hover peek (never the mention
-// chat peek) and expose 'Open agent session in main' / 'Open agent session in
+// chat peek) and expose 'Open' / 'Open agent session in
 // rail' in the right-click context menu on both the Nexus rail and the
 // project rail.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -141,8 +141,8 @@ describe("rail agent details-only hover peek & context menu", () => {
     fireEvent.contextMenu(row);
     expect(screen.queryByTestId("nexus-agent-details-peek")).toBeNull();
 
-    const openMain = await screen.findByRole("menuitem", { name: "Open agent session in main" });
-    const openRail = screen.getByRole("menuitem", { name: "Open agent session in rail" });
+    const openMain = await screen.findByRole("menuitem", { name: "Open" });
+    const openRail = screen.getByRole("menuitem", { name: "Open in rail" });
     expect(openMain).toBeTruthy();
     expect(openRail).toBeTruthy();
 
@@ -154,7 +154,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     });
 
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in rail" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in rail" }));
     expect(openAgentSessionInRail).toHaveBeenCalledWith("reviewer", {
       agentId: "a_reviewer",
       sessionId: "s_reviewer0001",
@@ -221,7 +221,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     vi.useRealTimers();
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in main" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open" }));
     expect(openAgentSession).toHaveBeenCalledWith("reviewer", {
       agentId: "a_reviewer",
       sessionId: "s_reviewer0001",
@@ -229,7 +229,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     });
 
     fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open agent session in rail" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in rail" }));
     expect(openAgentSessionInRail).toHaveBeenCalledWith("reviewer", {
       agentId: "a_reviewer",
       sessionId: "s_reviewer0001",
@@ -268,7 +268,7 @@ describe("rail agent details-only hover peek & context menu", () => {
 
     const railRow = screen.getByRole("button", { name: /reviewer/i });
     fireEvent.contextMenu(railRow);
-    const railOpenMain = await screen.findByRole("menuitem", { name: "Open agent session in main" });
+    const railOpenMain = await screen.findByRole("menuitem", { name: "Open" });
 
     // Switch store to Gateway B WITHOUT unmounting the open context menu.
     currentSnapshot = {
@@ -322,7 +322,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     );
     const projRow = screen.getByRole("button", { name: /^reviewer,/i });
     fireEvent.contextMenu(projRow);
-    const projOpenRail = await screen.findByRole("menuitem", { name: "Open agent session in rail" });
+    const projOpenRail = await screen.findByRole("menuitem", { name: "Open in rail" });
 
     currentSnapshot = {
       ...currentSnapshot,
@@ -911,7 +911,7 @@ describe("rail agent details-only hover peek & context menu", () => {
     expect(peek.textContent).toContain("reviewer");
     expect(peek.textContent).toContain("@box2");
     expect(peek.textContent).toContain("Codex");
-    expect(peek.textContent).toContain("Idle");
+    expect(peek.textContent).toContain("Quiet");
     expect(peek.textContent).not.toContain("local-secret-model");
     expect(peek.textContent).not.toContain("secret-project");
     expect(peek.textContent).not.toContain("local-subagent");

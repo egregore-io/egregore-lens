@@ -118,6 +118,32 @@ function isPolicyReport(value: unknown): value is ProxyPolicyReport {
   return v.available === true && typeof v.mode === "string" && Array.isArray(v.rules);
 }
 
+/** The traffic reads go through Nexus discovery to the Gateway, also when
+ * chats run over the bridge. In bridge mode there is a Gateway to ask only
+ * while Nexus reports a local Gateway address; otherwise the Gateway must be
+ * connected and not offline. */
+export function canReadProxyActivity(snapshot: {
+  gatewayOffline?: boolean;
+  status?: {
+    connected?: boolean;
+    recordingMode?: string | null;
+    localGatewayUrl?: string | null;
+  } | null;
+} | null | undefined): boolean {
+  const status = snapshot?.status;
+  if (!status) return false;
+  if (status.recordingMode === "bridge") {
+    const local = status.localGatewayUrl?.trim() ?? "";
+    return local !== "" && local !== "bridge://local";
+  }
+  return status.connected === true && !snapshot?.gatewayOffline;
+}
+
+function proxyActivitySourceKey(ui: NexusUi): string {
+  const snap = ui.store?.getSnapshot?.();
+  return `${snap?.sourceEpoch ?? 0} ${canReadProxyActivity(snap)}`;
+}
+
 export function createLegacyProxyActivityAdapter(
   ui: NexusUi,
 ): ProxyActivityAdapter {
@@ -125,13 +151,7 @@ export function createLegacyProxyActivityAdapter(
     async readProxyActivity(): Promise<ProxyActivityReadResult> {
       const invoke = ui.ctx?.backend?.invoke;
       const snap = ui.store?.getSnapshot?.();
-      const offline = Boolean(
-        snap?.gatewayOffline ||
-          snap?.status?.connected === false ||
-          snap?.status?.recordingMode === "bridge" ||
-          ui.bridgeAccounts?.shouldBlockGatewayFallback(),
-      );
-      if (typeof invoke !== "function" || offline) {
+      if (typeof invoke !== "function" || !canReadProxyActivity(snap)) {
         return { activity: null, policy: null, readFailed: false };
       }
       let readFailed = false;
@@ -163,12 +183,12 @@ export function createLegacyProxyActivityAdapter(
         );
       }
       if (typeof ui.store?.subscribe === "function") {
-        let lastEpoch = ui.store.getSnapshot?.().sourceEpoch;
+        let lastSource = proxyActivitySourceKey(ui);
         cleanups.push(
           ui.store.subscribe(() => {
-            const nextEpoch = ui.store.getSnapshot?.().sourceEpoch;
-            if (nextEpoch !== lastEpoch) {
-              lastEpoch = nextEpoch;
+            const nextSource = proxyActivitySourceKey(ui);
+            if (nextSource !== lastSource) {
+              lastSource = nextSource;
               listener();
             }
           }),

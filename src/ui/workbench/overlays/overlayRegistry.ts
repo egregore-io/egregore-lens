@@ -30,6 +30,8 @@ export type OverlayBandMeta = {
   bandClassName?: string;
   /** Optional `data-placement` attribute applied to `.lens-overlay-band`. */
   bandPlacement?: "center" | "top" | "sheet";
+  /** Holds much: on a plain close it is gone from the screen at once and taken apart when the window is quiet. */
+  takenApartLater?: boolean;
 };
 
 type RegistryEntry = {

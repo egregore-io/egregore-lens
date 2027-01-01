@@ -2,6 +2,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import {
   buildModelSearchIndex,
+  modelRowText,
   prioritizeProviderGroups,
   selectModels,
 } from "./modelPickerFilter";
@@ -75,4 +76,11 @@ test("prioritizes requested live provider groups without changing model order", 
     ["codex", "claude-code", "openrouter", "ollama"],
   );
   assert.deepEqual(prioritized[0]?.models, groups[2]?.models);
+});
+
+test("a row begins with the model's own name, and says the maker once", () => {
+  const row = (id: string, label: string) => modelRowText({ id, label, model: id });
+  assert.deepEqual(row("opencode/deepseek-v4-flash", "opencode/DeepSeek V4 Flash"), { name: "DeepSeek V4 Flash", beside: "opencode" });
+  assert.deepEqual(row("opencode/big-pickle", "Pickle"), { name: "Pickle", beside: "opencode/big-pickle" });
+  assert.deepEqual(row("opus", "Opus"), { name: "Opus", beside: undefined });
 });

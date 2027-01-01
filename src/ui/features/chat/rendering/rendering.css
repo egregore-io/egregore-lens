@@ -376,7 +376,7 @@
     margin-top: var(--lens-space-3);
   }
 
-  .lens-render-overseer-body > * + * {
+  .lens-render-overseer-body > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
   }
 
@@ -423,7 +423,7 @@
 
   /* --- XML-ish folded sections -------------------------------------------- */
 
-  .lens-render-xml-stack > * + * {
+  .lens-render-xml-stack > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -500,7 +500,7 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-render-xml-body > * + * {
+  .lens-render-xml-body > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -685,7 +685,7 @@
     color: color-mix(in srgb, var(--lens-render-sky-200) 75%, transparent);
   }
 
-  .lens-render-ingress-body > * + * {
+  .lens-render-ingress-body > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
   }
 

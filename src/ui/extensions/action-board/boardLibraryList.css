@@ -73,7 +73,7 @@
   white-space: nowrap;
   min-inline-size: 0;
 }
-.ab-library-list .abl-context > * + span::before { content: "·"; margin-inline-end: .4em; }
+.ab-library-list .abl-context > span:where(:not(:first-child))::before { content: "·"; margin-inline-end: .4em; }
 .ab-library-list .lens-abl-crumb {
   font: inherit;
   line-height: 1.3;

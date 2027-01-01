@@ -206,7 +206,6 @@
           display: block;
           overflow: auto;
           max-block-size: calc(100dvh - 7rem);
-          scrollbar-width: thin;
           padding-bottom: .625rem;
         }
       }

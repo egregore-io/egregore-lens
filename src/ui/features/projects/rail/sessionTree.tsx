@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { Rings } from "@/ui/design/motion/Rings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -579,7 +580,7 @@ export function SessionRow({
               <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
               <>
-                {sourceMarker ? (
+                {sourceMarker && (sourceMarker === "N" || egregoreChatEnabled) ? (
                   <span
                     className="lens-rail-source-marker u-center"
                     title={sourceMarker === "N" ? "Nexus session" : "Egregore session"}

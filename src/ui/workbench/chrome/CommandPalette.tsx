@@ -37,12 +37,18 @@ import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 import { rankPaletteItems } from "./paletteSearch";
 
-const PAGE_COMMANDS: Array<{ id: string; label: string }> = [
-  { id: "extensions", label: "Open Plugins" },
-  { id: "agents", label: "Open Agents" },
-  { id: "profiles", label: "Open Profiles" },
-  { id: "scaffolds", label: "Open Scaffolds" },
-];
+function pageCommands(): Array<{ id: string; label: string }> {
+  return [
+    { id: "extensions", label: "Open Plugins" },
+    ...(egregoreChatEnabled
+      ? [
+          { id: "agents", label: "Open Agents" },
+          { id: "profiles", label: "Open Profiles" },
+          { id: "scaffolds", label: "Open Scaffolds" },
+        ]
+      : []),
+  ];
+}
 
 // Cmd/Ctrl+K palette over actions the ports already expose. Every
 // capability here is reachable elsewhere by mouse; the palette makes them
@@ -135,7 +141,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         // the panel to the appearance tab. Settings has no restorableParams.
         run: () => {
           setSection("appearance");
-          navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+          navigation.to({ kind: "settings" });
         },
       },
       {
@@ -150,7 +156,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             message: "Could not reload themes.",
           }),
       },
-      ...PAGE_COMMANDS.map((page): PaletteItem => ({
+      ...pageCommands().map((page): PaletteItem => ({
         id: `page-${page.id}`,
         kind: "command",
         label: page.label,
@@ -164,27 +170,29 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           }
         },
       })),
-      ...profilePort.profiles
-        .filter(
-          (profile) =>
-            profile.id !== profilePort.activeProfile?.profile_id &&
-            !isBackgroundProfile(profile),
-        )
-        .map((profile): PaletteItem => ({
-          id: `profile-${profile.id}`,
-          kind: "profile",
-          label: `Switch profile: ${profile.name}`,
-          exactNames: [profile.name],
-          hint: profile.provider || "profile",
-          run: () =>
-            fireUserAction(() => profilePort.switchProfile(profile.id), {
-              area: "palette",
-              action: "profile.switch",
-              message: "Profile switch failed.",
-              details: { profileId: profile.id },
-              toast: false,
-            }),
-        })),
+      ...(egregoreChatEnabled
+        ? profilePort.profiles
+            .filter(
+              (profile) =>
+                profile.id !== profilePort.activeProfile?.profile_id &&
+                !isBackgroundProfile(profile),
+            )
+            .map((profile): PaletteItem => ({
+              id: `profile-${profile.id}`,
+              kind: "profile",
+              label: `Switch profile: ${profile.name}`,
+              exactNames: [profile.name],
+              hint: profile.provider || "profile",
+              run: () =>
+                fireUserAction(() => profilePort.switchProfile(profile.id), {
+                  area: "palette",
+                  action: "profile.switch",
+                  message: "Profile switch failed.",
+                  details: { profileId: profile.id },
+                  toast: false,
+                }),
+            }))
+        : []),
       ...sessions
         .filter((session) => session.id !== chat.sessionId)
         .map((session): PaletteItem => {

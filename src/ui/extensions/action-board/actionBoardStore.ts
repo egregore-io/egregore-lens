@@ -1847,13 +1847,20 @@ async function persistItemDelta(previous: ActionItem[], next: ActionItem[], gene
 function toPersistedActionItem(item: ActionItem): PersistedActionItem {
   const normalized = normalizeActionItem(item) as ActionItem;
   delete normalized.boardLinks;
+  delete normalized.plannedReviewerId;
+  delete normalized.plannedReviewerSource;
   // What the list left out is not known here, and so it is not written.
   if (normalized.lean) {
     delete normalized.lean;
     delete (normalized as Partial<ActionItem>).description;
   }
+  const explicitReviewer =
+    typeof item.reviewerId === "string" && item.reviewerId.trim()
+      ? { reviewerId: item.reviewerId.trim() }
+      : {};
   return {
     ...normalized,
+    ...explicitReviewer,
     metadata: Object.fromEntries(
       Object.entries(normalized.metadata).filter((entry): entry is [
         string,

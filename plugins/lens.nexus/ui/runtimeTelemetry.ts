@@ -200,3 +200,16 @@ export function normalizeFleetModelReport(value: unknown): RuntimeModelReport | 
     return cleaned as unknown as RuntimeModelReport;
   }
 }
+
+/**
+ * How many tokens the reported percent counts against. A harness can be set to
+ * compact earlier than the model's window: it then reports the percent of that
+ * limit, beside the size of the whole window. Null when the figures do not say.
+ */
+export function countedCapacity(used: number, percent: number | undefined, capacity: number | undefined): number | null {
+  if (capacity && (percent === undefined || Math.abs((used / capacity) * 100 - percent) <= 2)) return capacity;
+  if (percent === undefined || percent < 1 || percent >= 100) return null;
+  const rounded = (share: number) => Number(((used / share) * 100).toPrecision(2));
+  const limit = rounded(percent + 0.5);
+  return limit === rounded(percent - 0.5) ? limit : null;
+}

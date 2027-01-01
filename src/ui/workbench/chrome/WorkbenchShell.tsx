@@ -505,9 +505,7 @@ function WorkbenchShellFrame({
       ? resolvedLastChat.surfaceTarget.title
       : resolvedLastChat?.title ?? "";
 
-  const activeTakeover =
-    Boolean(activeWorkbenchViewIdFromSnapshot()) ||
-    activeSurface?.kind === "settings";
+  const activeTakeover = Boolean(activeWorkbenchViewIdFromSnapshot());
   const rightActiveSurface =
     layout.state.regions.right.mode === "open" &&
     layout.state.regions.right.activeSurfaceId
@@ -566,7 +564,7 @@ function WorkbenchShellFrame({
     </div>
   );
 
-  const windowMark = useWindowMark();
+  const windowMark = useWindowMark(popout);
   return (
     <div className="lens-app-shell" {...windowMark} data-lens-window={popout ? "popout" : "main"}>
       <WindowPlace popout={popout} />

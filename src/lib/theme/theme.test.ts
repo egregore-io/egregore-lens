@@ -111,3 +111,14 @@ it("writes theme, palette and own changes in one place", () => {
   wearLook(null);
   expect(sheet()).toBe("");
 });
+
+it("gives every pane of Deco one ground, and every page one main key", () => {
+  for (const side of ["dark", "light"] as const) for (const surface of ["glass", "matte"] as const) {
+    const values = resolveLook(look(DECO), side, surface);
+    for (const name of ["bg-secondary", "surface-panel", "surface-subtle", "dialog-shows-ground"]) expect(values.get(name), `${name} ${side} ${surface}`).toBe("var(--lens-plate-center)");
+    expect(values.get("surface-current")).toBe("var(--lens-surface-selected)");
+    expect(values.get("bg-hover")).toBe("var(--lens-bg-active)");
+    expect(values.get("page-key-ground")).toBe("var(--lens-text-primary)");
+    expect([...values.keys()].filter((name) => /^(agents|agent|attach|jobs|harness|providers|reach|nexus-settings)-key-/.test(name))).toEqual([]);
+  }
+});

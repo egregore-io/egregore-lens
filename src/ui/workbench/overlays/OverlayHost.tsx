@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import {
   closeOverlay,
+  closesForNavigation,
   consumeSkipOverlayFocusRestore,
   peekTopModalOverlay,
   registerOverlayHostMount,
@@ -21,6 +22,7 @@ import {
   type OverlayComponent,
   type OverlayDismissal,
 } from "./overlayRegistry";
+import { WindowLeaves } from "@/ui/design/motion/useOutOf";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { buildEscapeCoordinator, isTopModalLayer } from "./escapeCoordinator";
 import { workbenchShortcutOwner } from "./workbenchShortcutOwner";
@@ -41,6 +43,28 @@ function findOverlayBandElement(overlayId: string): HTMLElement | null {
   return null;
 }
 
+/** Longer than the movement back into what it came out of. */
+const MOVEMENT_MS = 260;
+
+/** Pop-ups that are closed but still have to be taken apart. A new one of the same kind never waits for them. */
+function useLeaving(stack: OverlayInstance[]) {
+  const [seen, setSeen] = useState(stack);
+  const [leaving, setLeaving] = useState<OverlayInstance[]>([]);
+  if (seen !== stack) {
+    const gone = typeof requestIdleCallback !== "function" ? [] : seen.filter((one) =>
+      !stack.some((open) => open.id === one.id) && getOverlayBandMeta(one.ref.kind)?.takenApartLater && !closesForNavigation(one.id));
+    setSeen(stack);
+    setLeaving([...leaving, ...gone].filter((one) => !stack.some((open) => open.ref.kind === one.ref.kind)));
+  }
+  useEffect(() => {
+    if (!leaving.length) return;
+    let idle = 0;
+    const timer = setTimeout(() => { idle = requestIdleCallback(() => setLeaving([]), { timeout: 2000 }); }, MOVEMENT_MS);
+    return () => { clearTimeout(timer); if (idle) cancelIdleCallback(idle); };
+  }, [leaving]);
+  return leaving;
+}
+
 function OverlayBandItem({
   instance,
   Component,
@@ -48,6 +72,7 @@ function OverlayBandItem({
   bandClassName,
   bandPlacement,
   isTop,
+  leaves,
   close,
 }: {
   instance: OverlayInstance;
@@ -56,6 +81,7 @@ function OverlayBandItem({
   bandClassName?: string;
   bandPlacement?: "center" | "top" | "sheet";
   isTop: boolean;
+  leaves: boolean;
   close: (options?: CloseOverlayOptions) => void;
 }) {
   const bandRef = useRef<HTMLDivElement | null>(null);
@@ -64,12 +90,21 @@ function OverlayBandItem({
     returnFocusRef.current = instance.returnFocusTo;
   }
 
-  // Centralized focus restoration on modal unmount:
+  // The window inside has measured itself for its way back by now.
+  useLayoutEffect(() => {
+    const band = bandRef.current;
+    if (!leaves || !band) return;
+    band.inert = true;
+    band.style.display = "none";
+  }, [leaves]);
+
+  // Centralized focus restoration when a modal closes:
   // - skipped when the close explicitly suppressed focus restore (navigation / origin return)
   // - skipped when focus was already moved intentionally to another interactive element
   // - if another modal remains on top of the stack, restores only when the trigger lives
   //   inside that now-top modal (e.g. closing a Decision dialog over a Ticket pop-up).
   useEffect(() => {
+    if (leaves) return;
     const id = instance.id;
     return () => {
       if (consumeSkipOverlayFocusRestore(id)) return;
@@ -90,7 +125,7 @@ function OverlayBandItem({
       }
       target.focus({ preventScroll: true });
     };
-  }, [instance.id]);
+  }, [instance.id, leaves]);
 
   // Fence scrim dismissal strictly to the true topmost modal band (same top
   // witness used by Escape and focus trapping) so background bands cannot
@@ -115,11 +150,13 @@ function OverlayBandItem({
       onMouseDown={handleBackdropDismiss}
       onPointerDown={handleBackdropDismiss}
     >
-      <Component
-        overlayRef={instance.ref}
-        close={close}
-        overlayId={instance.id}
-      />
+      <WindowLeaves.Provider value={leaves}>
+        <Component
+          overlayRef={instance.ref}
+          close={close}
+          overlayId={instance.id}
+        />
+      </WindowLeaves.Provider>
     </div>
   );
 }
@@ -138,6 +175,7 @@ function OverlayBandItem({
  */
 export function OverlayHost() {
   const stack = useOverlays();
+  const leaving = useLeaving(stack);
   const layout = useLayoutPortOptional();
 
   // L7 I1 — fail loud if a second OverlayHost is mounted (e.g. by a feature that
@@ -234,10 +272,10 @@ export function OverlayHost() {
   }, []);
 
   const bands =
-    stack.length > 0 && typeof document !== "undefined"
+    stack.length + leaving.length > 0 && typeof document !== "undefined"
       ? createPortal(
           <>
-            {stack.map((instance, index) => {
+            {[...stack, ...leaving].map((instance, index) => {
               // The registry stores components typed to the full OverlayRef union, so
               // `overlayRef={instance.ref}` (an OverlayRef) is directly assignable —
               // no cast needed. The prop is NOT named `ref` (React reserves that).
@@ -268,6 +306,7 @@ export function OverlayHost() {
                   Component={Component}
                   dismissal={dismissal}
                   isTop={index === stack.length - 1}
+                  leaves={index >= stack.length}
                   {...(bandMeta?.bandClassName ? { bandClassName: bandMeta.bandClassName } : {})}
                   {...(bandMeta?.bandPlacement ? { bandPlacement: bandMeta.bandPlacement } : {})}
                   close={close}

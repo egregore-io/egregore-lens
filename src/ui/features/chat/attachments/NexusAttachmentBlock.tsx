@@ -1,5 +1,6 @@
 import { withoutLookedAt } from "@/lib/lookedAt";
 import { useContext, useEffect, useState } from "react";
+import { isImagePath } from "@/ui/features/references/chips/referenceLoaders";
 import { ChatFileSourceAgentContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { AttachmentCard, attachmentCardChip, CARD_PICTURE_GONE } from "./AttachmentCard";
 import {
@@ -121,7 +122,8 @@ function NexusAttachmentCard({
   const openGallery = useChatImageGalleryOpener();
   const [src, setSrc] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const isImage = isGalleryAttachment(attachment);
+  const inGallery = isGalleryAttachment(attachment);
+  const isImage = isImagePath(attachment.path);
   useEffect(() => {
     let cancelled = false;
     setSrc(null);
@@ -153,8 +155,8 @@ function NexusAttachmentCard({
       note={unavailable ? CARD_PICTURE_GONE : null}
       href={attachment.path}
       onOpen={(event) => {
-        // an image opens the conversation's gallery; other files open in the editor.
-        if (!isImage) {
+        // a picture or video opens the conversation's gallery; other files open in the editor.
+        if (!inGallery) {
           openChatFileInRail(attachment.path, { sourceAgent });
           return;
         }

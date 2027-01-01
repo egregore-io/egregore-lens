@@ -389,7 +389,7 @@ def test_activity_edit_condensation_cursor_and_spool_drain(
         "eventId": "evt_bq_test1",
         "idempotencyKey": "sha256:bq-spool-1",
         "timestampMs": 1_060_000,
-        "source": "ext.build_queue",
+        "source": "ext.check_queue",
         "agentId": "validator",
         "kind": "build.run",
         "exitCode": 0,
@@ -603,7 +603,7 @@ def test_ensure_board_schema_upgrades_already_migrated_db_with_attribution_table
     res = attr.ingest_event(
         {
             "idempotencyKey": "k-upgrade-live-db",
-            "source": "ext.build_queue",
+            "source": "ext.check_queue",
             "agentId": "validator",
             "kind": "build.run",
             "payload": {"runId": "f" * 32, "backend": "builder-1", "status": "passed"},
@@ -642,7 +642,7 @@ def test_o12_active_ticket_fallback_goes_unattributed_when_multiple_in_progress(
     res = attr.ingest_event(
         {
             "idempotencyKey": "k-o12-multi-active",
-            "source": "ext.build_queue",
+            "source": "ext.check_queue",
             "agentId": "validator",
             "kind": "build.run",
             "payload": {"runId": "a" * 32, "backend": "builder-1", "status": "passed"},

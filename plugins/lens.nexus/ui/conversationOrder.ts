@@ -737,7 +737,7 @@ function orderLegacyRows<T extends NexusConversationRow>(rows: readonly T[]): T[
     return a.originalIndex - b.originalIndex;
   });
   for (const entry of orderedArrival) {
-    const insertAt = findArrivalSlot(base, entry.arrival, placedMovingKeys, hasOutgoingPlacement(entry.row));
+    const insertAt = findArrivalSlot(base, entry.arrival, placedMovingKeys);
     base.splice(insertAt, 0, entry.row);
     placedMovingKeys.add(entry.row.key);
   }

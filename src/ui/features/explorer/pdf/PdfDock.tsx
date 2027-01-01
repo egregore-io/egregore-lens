@@ -1,39 +1,40 @@
-import { Highlighter, MousePointer2, PenTool, Signature, SlidersHorizontal, Sparkles, StickyNote, Type } from "lucide-react";
-import { DockBreak, DockButton, DockZoom, PaneDock } from "@/ui/workbench/listPane/PaneDock";
+import { Crosshair, Highlighter, MousePointer2, PenTool, Signature, SlidersHorizontal, TextCursor, Type } from "lucide-react";
+import { DockBreak, DockButton, DockGroup, DockZoom, PaneDock } from "@/ui/workbench/listPane/PaneDock";
 
-const TOOLS = [
-  { tool: "highlight", icon: Highlighter, label: "Highlight" },
-  { tool: "note", icon: StickyNote, label: "Note" },
-  { tool: "text", icon: Type, label: "Text", spare: true },
-  { tool: "draw", icon: PenTool, label: "Draw", spare: true },
-  { tool: "sign", icon: Signature, label: "Sign", spare: true },
+const COMMENT = [
+  { tool: "select", icon: MousePointer2, label: "Select", title: "Select words, a thing or an area" },
+  { tool: "words", icon: TextCursor, label: "Select text" },
+  { tool: "area", icon: Crosshair, label: "Select an area" },
+  { tool: "highlight", icon: Highlighter, label: "Highlight", marks: true },
 ] as const;
-export type PdfDockTool = "select" | (typeof TOOLS)[number]["tool"];
+const EDIT = [
+  { tool: "text", icon: Type, label: "Add text", marks: true },
+  { tool: "draw", icon: PenTool, label: "Draw", marks: true },
+  { tool: "sign", icon: Signature, label: "Sign", marks: true },
+] as const;
+export type PdfDockTool = (typeof COMMENT | typeof EDIT)[number]["tool"];
 
 /** The everyday PDF tools over the page. The last button opens the toolbar, which has every tool. */
-export function PdfDock({ tool, onTool, canMark, askReason, onAsk, toolsId, toolsShown, attention, onTools, ...size }: {
+export function PdfDock({ tool, onTool, canMark, toolsId, toolsShown, attention, onTools, ...size }: {
   tool: string;
   onTool: (tool: PdfDockTool) => void;
   /** The file can be written now. */
   canMark: boolean;
-  /** Why nobody can be asked, or null. */
-  askReason: string | null;
-  onAsk: () => void;
   toolsId: string;
   toolsShown: boolean;
   /** Something waits in the toolbar. */
   attention: boolean;
   onTools: () => void;
 } & Parameters<typeof DockZoom>[0]) {
+  const buttons = (tools: typeof COMMENT | typeof EDIT) => tools.map(({ tool: name, icon, label, ...rest }) => (
+    <DockButton key={name} icon={icon} label={label} title={"title" in rest ? rest.title : label} disabled={"marks" in rest && !canMark}
+      aria-pressed={tool === name} onClick={() => onTool(tool === name ? "select" : name)} />
+  ));
   return (
     <PaneDock label="Tools for the PDF">
-      <DockButton icon={MousePointer2} label="Select" aria-pressed={tool === "select"} onClick={() => onTool("select")} />
-      {TOOLS.map(({ tool: name, icon, label, ...rest }) => (
-        <DockButton key={name} icon={icon} label={label} spare={"spare" in rest} disabled={!canMark} aria-pressed={tool === name}
-          onClick={() => onTool(tool === name ? "select" : name)} />
-      ))}
-      <DockButton icon={Sparkles} label="Ask an agent about this PDF" title={askReason ?? "Ask an agent about this PDF, Ctrl+K"}
-        disabled={askReason !== null} onClick={onAsk} />
+      <DockGroup label="Comment">{buttons(COMMENT)}</DockGroup>
+      <DockBreak />
+      <DockGroup label="Edit">{buttons(EDIT)}</DockGroup>
       <DockBreak />
       <DockZoom {...size} />
       <DockBreak />

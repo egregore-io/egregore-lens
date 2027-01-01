@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { openSignInPage, signInUrl } from "@/lib/signInPage";
 import { isRemoteLensClient, withoutSecrets } from "./accountSignIn";
+import { LOCAL_BRIDGE_AUTHORITY } from "./bridgeAgents";
 import type { LaunchableHarness } from "./model";
 import type { NexusUi } from "./runtime";
 import { isRosterCurrentForAuthority } from "./store";
@@ -61,6 +62,7 @@ export type InstallController = Snapshot & {
   setText(text: string): void;
   queue(): void;
   retryAvailability?: () => void;
+  recheck?(): void;
   consumeReady(): {kind: LaunchableHarness; text: string; queued: boolean; installedHere?: boolean} | null;
   refresh(): void;
 };
@@ -88,9 +90,12 @@ function projection(job: LocalJob, remote: boolean): InstallJob {
 }
 
 function createInstaller(ui: NexusUi, key: string) {
-  const { gatewayUrl, sourceGeneration } = ui.store.getSnapshot().status ?? {};
-  const scope = { expectedGatewayUrl: gatewayUrl, expectedSourceGeneration: sourceGeneration };
+  const { gatewayUrl, sourceGeneration, recordingMode } = ui.store.getSnapshot().status ?? {};
   const remote = isRemoteLensClient();
+  const installGatewayUrl = !remote && recordingMode === "bridge"
+    ? LOCAL_BRIDGE_AUTHORITY
+    : gatewayUrl;
+  const scope = { expectedGatewayUrl: installGatewayUrl, expectedSourceGeneration: sourceGeneration };
   const listeners = new Set<() => void>();
   let snapshot = { ...initial, remote };
   let disposed = false;
@@ -103,9 +108,10 @@ function createInstaller(ui: NexusUi, key: string) {
   // trigger a second Accounts flow.
   let installedHere: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let missingSourceTimer: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && !ui.store.replacingPublishedAuthority && source(ui) === key &&
     isRosterCurrentForAuthority(ui.store.getSnapshot());
-  const local = () => current() && !remote && !isRemoteLensClient() && !!gatewayUrl && !!sourceGeneration;
+  const local = () => current() && !remote && !isRemoteLensClient() && !!installGatewayUrl && !!sourceGeneration;
   const update = (patch: Partial<Snapshot>) => {
     snapshot = { ...snapshot, ...patch };
     for (const next of listeners) next();
@@ -151,8 +157,47 @@ function createInstaller(ui: NexusUi, key: string) {
     if (page) void openSignInPage(page).then(opened => { if (page === browser) update({ opened }); });
   }
 
+  function armMissingSource(forceRetry = false) {
+    const snap = ui.store.getSnapshot();
+    if (
+      !current() ||
+      remote ||
+      isRemoteLensClient() ||
+      snap.status?.connected !== true ||
+      snapshot.available !== undefined
+    ) return;
+    if (forceRetry) {
+      clearTimeout(missingSourceTimer);
+      missingSourceTimer = undefined;
+      if (snapshot.error) update({ error: null });
+      const refreshStore = (ui.store as { refresh?: () => unknown }).refresh;
+      if (typeof refreshStore === "function") {
+        void Promise.resolve(refreshStore.call(ui.store)).catch(() => {});
+      }
+    } else if (snapshot.error || missingSourceTimer) {
+      return;
+    }
+    missingSourceTimer = setTimeout(() => {
+      missingSourceTimer = undefined;
+      if (!local() && current() && !remote && !isRemoteLensClient() &&
+          snapshot.available === undefined && !snapshot.error) {
+        if ((ui.store as { statusInFlight?: boolean }).statusInFlight === true) {
+          // Do not surface a missing-source error while a live status read is still in flight.
+          armMissingSource(false);
+          return;
+        }
+        update({ error: "Could not check this computer right now." });
+      }
+    }, 2_500);
+  }
+
   async function refresh() {
-    if (!local()) return;
+    if (!local()) {
+      armMissingSource(false);
+      return;
+    }
+    clearTimeout(missingSourceTimer);
+    missingSourceTimer = undefined;
     if (reading || snapshot.busy) { dirty = true; return; }
     reading = true;
     const before = mutation;
@@ -161,7 +206,7 @@ function createInstaller(ui: NexusUi, key: string) {
       const result = await Promise.race([
         ui.ctx.backend.invoke<Inventory | null>("harness_installations", scope),
         new Promise<never>((_, reject) => {
-          lookupTimeout = setTimeout(() => reject(new Error("installation_lookup_timeout")), 120_000);
+          lookupTimeout = setTimeout(() => reject(new Error("installation_lookup_timeout")), 8_000);
         }),
       ]);
       if (!local() || before !== mutation) return;
@@ -182,7 +227,7 @@ function createInstaller(ui: NexusUi, key: string) {
       if (local() && before === mutation) {
         update({
           error: timedOut
-            ? "Timed out after 2 minutes while checking installations."
+            ? "Could not check this computer right now."
             : "Could not check the installation.",
         });
       }
@@ -230,6 +275,10 @@ function createInstaller(ui: NexusUi, key: string) {
 
   const actions = {
     refresh,
+    recheck: () => {
+      if (!local()) armMissingSource(true);
+      else void refresh();
+    },
     start: (kind: LaunchableHarness) => void act("start", kind),
     cancel: () => void act("cancel"),
     retry: () => void act("retry"),
@@ -280,7 +329,7 @@ function createInstaller(ui: NexusUi, key: string) {
       return () => { listeners.delete(listener); };
     },
     event: (payload: { gatewayUrl?: string; job?: InstallJob }) => {
-      if (!current() || payload.gatewayUrl !== gatewayUrl) return;
+      if (!current() || (payload.gatewayUrl !== gatewayUrl && payload.gatewayUrl !== installGatewayUrl)) return;
       const { job } = payload;
       if (remote) { if (job) apply(job); return; }
       if (!snapshot.job && !snapshot.busy && !listeners.size) return;
@@ -288,7 +337,7 @@ function createInstaller(ui: NexusUi, key: string) {
         job.kind === snapshot.job.kind && job.revision <= snapshot.job.revision) return;
       void refresh();
     },
-    dispose: () => { disposed = true; browser = null; clearTimeout(timer); listeners.clear(); },
+    dispose: () => { disposed = true; browser = null; clearTimeout(timer); clearTimeout(missingSourceTimer); listeners.clear(); },
   };
 }
 

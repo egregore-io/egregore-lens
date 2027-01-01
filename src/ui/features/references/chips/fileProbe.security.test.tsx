@@ -7,6 +7,9 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ReferenceScope } from "../ReferenceScope";
 import { resetReferenceDataForTests } from "./referenceData";
+import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import type { OverlayRef } from "@/stores/workbench/overlays/overlayRef";
+import { ChatImageGallery } from "@/ui/features/chat/attachments/ChatImageGallery";
 
 const { openFile } = vi.hoisted(() => ({ openFile: vi.fn() }));
 vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
@@ -33,6 +36,7 @@ beforeEach(async () => {
   thumbnail.mockImplementation(defaultThumbnail);
   fullImage.mockClear();
   openFile.mockClear();
+  __resetOverlaysForTest();
   (window as unknown as { lensElectron?: unknown }).lensElectron = { readToolImageThumbnail: thumbnail, readWorkspaceImageDataUrl: fullImage };
   installLensRuntime(createTestRuntime({
     projects: {
@@ -56,6 +60,25 @@ afterEach(async () => {
 
 const chips = () => [...document.querySelectorAll<HTMLElement>(".lens-refchip--file")];
 const readPaths = () => readFile.mock.calls.map((call) => call[0]);
+type GalleryRef = Extract<OverlayRef, { kind: "chat-image-gallery" }>;
+
+/** A picture opens in the gallery, and only there its contents are read: once, by the path of the chip, as Files reads them. Any other file opens in Files. */
+async function opensAfterTheClick(path: string) {
+  expect(fullImage).not.toHaveBeenCalled();
+  expect(peekTopModalOverlay()).toBeNull();
+  const thumbnails = thumbnail.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Open in app" }));
+  if (!path.endsWith(".png")) {
+    expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
+    return;
+  }
+  expect(openFile).not.toHaveBeenCalled();
+  const ref = peekTopModalOverlay()?.ref as GalleryRef;
+  expect(ref.images.map((image) => image.localPath)).toEqual([path]);
+  render(<ChatImageGallery overlayRef={ref} close={vi.fn()} />);
+  await waitFor(() => expect(fullImage.mock.calls).toEqual([[path]]));
+  expect(thumbnail).toHaveBeenCalledTimes(thumbnails);
+}
 function hover(element: Element) {
   fireEvent.pointerEnter(element, { pointerType: "mouse" });
   fireEvent.pointerMove(element, { pointerType: "mouse" });
@@ -107,8 +130,7 @@ describe("file chip reads", () => {
     expect(chip.getAttribute("aria-disabled")).toBeNull();
     expect(within(peek).getByText("14 B")).toBeTruthy();
     expect(within(peek).queryByText("Preview unavailable.")).toBeNull();
-    fireEvent.click(within(peek).getByRole("button", { name: "Open in app" }));
-    expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
+    await opensAfterTheClick(path);
   });
 
   it("reads are capped, and an image goes only through the thumbnail bridge, never the full image", async () => {
@@ -214,6 +236,5 @@ it.each([
     await within(peek).findByText("fixture bytes");
     expect(readFile).toHaveBeenCalledWith(path, null, 8192, null, canonical, undefined);
   }
-  fireEvent.click(within(peek).getByRole("button", { name: "Open in app" }));
-  expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
+  await opensAfterTheClick(path);
 });

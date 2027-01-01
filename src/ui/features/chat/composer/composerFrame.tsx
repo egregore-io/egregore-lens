@@ -19,6 +19,7 @@ import { useQuietLayout } from "@/lib/lensTheme";
 import { listRegisteredChips, registeredExtensionsRevision, subscribeRegisteredExtensions } from "@/stores/extensions/extensionHost";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ChatContract } from "@/ui/workbench/contracts";
+import { useComposerHost } from "./composerHost";
 import type { StopFeedbackPhase } from "./composerStopContext";
 import { watchBoxMoves } from "./boxMoves";
 import "./composerFrame.css";
@@ -45,12 +46,15 @@ export type ComposerActivity = Readonly<{
   contextFiles: readonly FileBlock[];
 }>;
 
-type Seat = Exclude<Place, "plus" | "model-menu"> | "above" | "drawer";
+type Seat = Exclude<Place, "plus" | "model-menu"> | "above" | "drawer" | "line";
 type Frame = Readonly<{
   seats: Partial<Record<Seat, HTMLElement | null>>;
   /** The item whose content is open under the bar. */
   open: string | null;
   setOpen(next: string | null | ((open: string | null) => string | null)): void;
+  /** One row in a small chat: what happens stands in the line itself, and the rest in the plus menu. */
+  small: boolean;
+  lineRef(element: HTMLElement | null): void;
 }>;
 
 const FrameContext = createContext<Frame | null>(null);
@@ -78,12 +82,14 @@ export function ComposerFrame({ activity, above, children }: {
   }), [visit]);
   // What was open belongs to the conversation it was opened in.
   const seat = useSeatRefs(setSeats);
-  const box = useBarRoom();
-  const frame = useMemo<Frame>(() => ({ seats, open, setOpen }), [seats, open, setOpen]);
+  const small = useComposerHost()?.foldLevel === 2;
+  const box = useBarRoom(small);
+  const lineRef = seat("line");
+  const frame = useMemo<Frame>(() => ({ seats, open, setOpen, small, lineRef }), [seats, open, setOpen, small, lineRef]);
   return (
     <FrameContext.Provider value={frame}>
       <ActivityContext.Provider value={activity}>
-        <div ref={box} className="lens-composer-frame">
+        <div ref={box} className="lens-composer-frame" data-small={small || undefined}>
           <div className="lens-composer-frame-above">{above}<div ref={seat("above")} className="lens-composer-frame-seat" /></div>
           <div className="lens-composer-strip" data-live={activity.inFlight || activity.backgroundWork || undefined}>
             <div ref={seat("bar-left")} className="lens-composer-strip-left" />
@@ -92,7 +98,7 @@ export function ComposerFrame({ activity, above, children }: {
           <div ref={seat("drawer")} className="lens-composer-drawer" />
           {children}
         </div>
-        <div className="lens-composer-under">
+        <div className="lens-composer-under" data-small={small || undefined}>
           <div ref={seat("under-left")} />
           <div ref={seat("under-right")} />
         </div>
@@ -110,16 +116,19 @@ const HOLDS = [
   ":scope > .lens-composer-frame-above > .lens-composer-frame-seat > *",
 ].join();
 
-function useBarRoom() {
+function useBarRoom(small: boolean) {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const frame = box.current;
     if (!frame) return;
     const chat = frame.closest(".lens-chat-shell-root");
+    const bars = [frame.querySelector(":scope > .lens-composer-strip"), frame.nextElementSibling].filter((bar) => bar !== null);
     const look = () => {
+      for (const bar of bars) bar.toggleAttribute("data-bare", bar.querySelector(":scope > * > *") === null);
       const holds = frame.querySelector(HOLDS) !== null;
       frame.toggleAttribute("data-holds", holds);
-      chat?.toggleAttribute("data-bar-room", !holds);
+      // In a small chat the bar is there only while it has something to say, and nothing is kept free for it.
+      chat?.toggleAttribute("data-bar-room", !holds && !small);
     };
     look();
     const moves = watchBoxMoves(frame);
@@ -132,12 +141,15 @@ function useBarRoom() {
     }
     // Only what comes and goes in the drawer and beside the line one writes on, not what is written.
     for (const place of frame.querySelectorAll(":scope > .lens-composer-drawer, :scope > .lens-composer-shell")) watch.observe(place, { childList: true, subtree: true });
+    const under = new MutationObserver(look);
+    for (const seat of frame.nextElementSibling?.children ?? []) under.observe(seat, { childList: true });
     return () => {
       moves.stop();
       watch.disconnect();
+      under.disconnect();
       chat?.removeAttribute("data-bar-room");
     };
-  }, []);
+  }, [small]);
   return box;
 }
 
@@ -162,6 +174,9 @@ export function ComposerSeat({ seat, children }: { seat: Seat; children: ReactNo
 /** Everything registered for one place. */
 export function ComposerPlace({ place }: { place: Place }) {
   const revision = useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
+  const small = useComposerFrame()?.small;
+  // What the person has to press never hides behind the words one writes.
+  const failed = useComposerActivity()?.stopPhase === "failed";
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const chips = useMemo(() => listRegisteredChips(place), [place, revision]);
   const items = chips.map(({ chip, extension }) => chip.Render ? (
@@ -169,7 +184,7 @@ export function ComposerPlace({ place }: { place: Place }) {
       <chip.Render chip={chip} extension={extension} />
     </ItemBoundary>
   ) : null);
-  return place === "plus" || place === "model-menu" ? <>{items}</> : <ComposerSeat seat={place}>{items}</ComposerSeat>;
+  return place === "plus" || place === "model-menu" ? <>{items}</> : <ComposerSeat seat={place === "bar-left" && small && !failed ? "line" : place}>{items}</ComposerSeat>;
 }
 
 /** An item that cannot be drawn takes only itself away. */
@@ -239,8 +254,6 @@ export type ComposerControls = Readonly<{
   mention: (() => void) | null | undefined;
   channel: (() => void) | null;
   commands: (() => void) | null;
-  /** Presses the voice button, for the widths where it is only in the menu. */
-  voice: (() => void) | null;
   /** Lets the message wait for the end of the turn; null when there is nothing to wait for. */
   later: (() => void) | null;
   terminal: ChatContract["core"]["composer"]["terminalDoor"] | null;
@@ -249,7 +262,9 @@ export type ComposerControls = Readonly<{
   limits: Readonly<{ shown: boolean; open: boolean; setOpen(open: boolean): void }>;
   /** The model button with its menu. */
   model: ReactNode;
+  openModel(): void;
   openPermissions(): void;
+  project: Readonly<{ open: boolean; setOpen(open: boolean): void }>;
 }>;
 
 const ControlsContext = createContext<ComposerControls | null>(null);

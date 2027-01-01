@@ -1,17 +1,17 @@
 import { Component, createRef } from "react";
 import { keepScrolled, LaidOnce } from "./laidOnce";
-import { canMove, GOES } from "./movement";
+import { canMove, FADES_MS, GOES } from "./movement";
 
-const PUSHES = 260;
+const PUSHES = 300;
 
 type Props = {
   /** Which page it shows. */
   page: string;
   /** How deep that page lies. One deeper comes from the right, the way back from the left; on the same
-   * level it is another view of the same thing and simply stands there: two texts are never seen over each other. */
+   * level it is another view of the same thing and comes out of nothing where the old one was: two texts are never seen over each other. */
   depth?: number;
 };
-type Before = { box: DOMRect; child: HTMLElement; scrolled: () => void }[];
+type Before = { box?: DOMRect; child: HTMLElement; scrolled?: () => void }[];
 
 const wayOf = (was: Props, now: Props) => Math.sign((now.depth ?? 0) - (was.depth ?? 0));
 const pagesIn = (within: HTMLElement) => [...within.children].filter((child): child is HTMLElement => child instanceof HTMLElement && !("leaves" in child.dataset));
@@ -31,7 +31,8 @@ export class PageMotion extends Component<Props> {
     if (was.page === this.props.page) return null;
     // What a movement that is overtaken left here goes at once.
     this.laid.settle();
-    if (!wayOf(was, this.props) || !canMove(within)) return null;
+    if (!canMove(within)) return null;
+    if (!wayOf(was, this.props)) return pagesIn(within).map((child) => ({ child }));
     return pagesIn(within).map((child) => ({ child, box: child.getBoundingClientRect(), scrolled: keepScrolled(child) }));
   }
 
@@ -39,8 +40,12 @@ export class PageMotion extends Component<Props> {
     const within = this.place.current?.parentElement ?? null;
     if (!before || !within) return;
     const stood = new Set(before.map(({ child }) => child));
-    const old = before.filter(({ child, box }) => !child.isConnected && box.height > 0);
     const fresh = pagesIn(within).filter((child) => !stood.has(child));
+    if (!wayOf(was, this.props)) {
+      for (const child of fresh) child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADES_MS, easing: GOES });
+      return;
+    }
+    const old = before.filter(({ child, box }) => !child.isConnected && box!.height > 0);
     if (!old.length || !fresh.length) return;
     const home = within.getBoundingClientRect();
     const way = wayOf(was, this.props);
@@ -48,7 +53,8 @@ export class PageMotion extends Component<Props> {
     // Cut at the sides only: what it holds may be longer than it.
     this.laid.restyle(within, "overflowX", "clip");
     const [left, top] = [home.left + within.clientLeft - within.scrollLeft, home.top + within.clientTop - within.scrollTop];
-    for (const { child, box, scrolled } of old) {
+    for (const { child, box: stands, scrolled } of old) {
+      const box = stands!;
       child.dataset.leaves = "";
       child.setAttribute("aria-hidden", "true");
       child.inert = true;
@@ -57,7 +63,7 @@ export class PageMotion extends Component<Props> {
         width: `${box.width}px`, height: `${box.height}px`, pointerEvents: "none",
       });
       within.append(child);
-      scrolled();
+      scrolled!();
       this.laid.onSettle(() => child.remove());
     }
     const timing = { duration: PUSHES, easing: GOES };

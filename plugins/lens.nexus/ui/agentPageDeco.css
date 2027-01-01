@@ -481,7 +481,6 @@
   inset: 8px 0 0 234px;
   z-index: 2;
   overflow: auto;
-  scrollbar-width: thin;
   outline: 0;
   padding: 1.25rem 1.5rem 1.375rem;
   border-radius: var(--lens-agent-detail-corner);
@@ -1369,4 +1368,32 @@ button.nx-ap-line:hover {
   .nx-ap-skel {
     animation: none;
   }
+}
+
+/* On the phone: the picture runs up behind the head, the name stands under the face, and everything below is one list. */
+html[data-lens-phone] {
+  & .nx-agent-page-host { container-type: normal; background: var(--phone-ground); }
+  & .nx-ap { display: block; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; background: var(--phone-ground); color: var(--lens-text-readable); font-size: var(--phone-read); }
+  & .lens-surface-frame[data-phone-edge] .nx-ap[data-phone-scroll] { padding-top: 0; }
+  & .nx-ap-portrait { border-radius: 0; background: linear-gradient(color-mix(in srgb, var(--ap-tone) 22%, var(--phone-ground)), var(--phone-ground) 15rem); overflow: visible; padding-top: var(--phone-top); }
+  & .nx-ap-portrait-canvas { height: 15rem; mask: linear-gradient(currentColor 55%, transparent); }
+  & .nx-ap-face-wrap { position: relative; inset: auto; translate: none; display: grid; place-items: center; padding: 14px 0 26px; }
+  & .nx-ap-portrait-face { width: 96px; height: 96px; }
+  & .nx-ap-main { min-height: 0; overflow: visible; padding: 4px var(--phone-side) 32px; }
+  & .nx-ap-headline { padding: 4px 0 14px; font-size: 1rem; font-weight: 400; letter-spacing: 0; line-height: var(--phone-read-line); }
+  & .nx-ap-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 8px; }
+  & .nx-ap .lens-phone-title-line > .nx-ap-dot { display: inline-block; margin-inline-end: 6px; }
+  & .nx-ap-row-wrap { border: 0; }
+  & .nx-ap-btn { min-height: var(--phone-press); background: none; box-shadow: inset 0 0 0 1px var(--lens-border-strong); font-size: 0.96875rem; font-weight: 520; }
+  & .nx-ap-btn-key { background: var(--phone-key-face); box-shadow: none; color: var(--phone-key-ink); }
+  /* A sign alone says too little here: its name stands in its place. */
+  & .nx-ap-actions > .nx-ap-btn-icon { width: auto; height: auto; padding: 0 16px; & > svg { display: none; } &::after { content: attr(title); } }
+  & .nx-ap-seg button { min-height: 36px; padding-inline: 12px; }
+  & .nx-ap-group-title { margin: calc(var(--phone-group-above) - 4px) 0 4px; padding: 0; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+  & .nx-ap-pill { display: none; }
+  & .nx-ap-row { grid-template-columns: 22px auto minmax(0, 1fr) auto; gap: 16px; min-height: var(--phone-sheet-row); padding: 0; border: 0; &:hover { background: none; } &:active { opacity: .7; } }
+  & .nx-ap-row-icon { width: 22px; height: 22px; background: none; box-shadow: none; & svg { width: 19px; height: 19px; } }
+  & .nx-ap-row-label { font-size: var(--phone-name); font-weight: 520; color: var(--lens-text-primary); }
+  & .nx-ap-row-summary { justify-content: flex-end; justify-self: end; max-width: 100%; color: var(--lens-text-muted); font-size: 0.9375rem; text-align: end; }
+  & .nx-ap-detail-body { padding-block-end: 16px; }
 }

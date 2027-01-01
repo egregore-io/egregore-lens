@@ -542,8 +542,8 @@
     gap: var(--lens-space-1);
     padding: var(--lens-space-3);
     border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-bg-tertiary);
+    border-radius: var(--lens-dialog-row-corner);
+    background: var(--lens-dialog-tile);
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
     text-align: start;
@@ -561,8 +561,8 @@
   }
 
   .lens-nerve-template-tile[data-on] {
-    border-color: var(--lens-accent-ring);
-    background: var(--lens-accent-wash);
+    border-color: currentColor;
+    background: var(--lens-surface-selected);
   }
 
   .lens-nerve-create-fields {
@@ -595,9 +595,9 @@
   .lens-nerve-select {
     min-block-size: 2rem;
     padding: 0 var(--lens-space-2);
-    border: 1px solid var(--lens-border-default);
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-surface-control);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-dialog-row-corner);
+    background: var(--lens-surface-inset);
     color: var(--lens-text-primary);
     font-size: var(--lens-text-sm);
   }

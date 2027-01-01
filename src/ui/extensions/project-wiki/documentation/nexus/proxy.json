@@ -1,0 +1,1185 @@
+{
+ "pages": [
+  {
+   "id": "proxy",
+   "documentation": "proxy",
+   "name": "What the proxy does",
+   "title": "The proxy",
+   "lead": "A plugin that can stand between an agent and its model. It comes with Nexus and is used when it runs. Agents work without it too.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "proxy"
+      }
+     ]
+    },
+    {
+     "id": "on",
+     "title": "With it and without it",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "If the proxy is running, Nexus sends the requests of every program it supports through it. If it is not installed or not ready when an agent starts, the agent asks the model directly, and the log says so."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "",
+        "With the proxy",
+        "Without"
+       ],
+       "rows": [
+        [
+         "Requests go",
+         "Through the proxy to the model",
+         "Straight to the model"
+        ],
+        [
+         "Your message has arrived",
+         "Seen in the request",
+         "Found in the record of the agent program"
+        ],
+        [
+         "What the agent writes and does",
+         "Seen as it passes",
+         "Reported by the program's hooks"
+        ],
+        [
+         "Change the account",
+         "At any time, from the next request on",
+         "Stop the agent and start it again"
+        ],
+        [
+         "Plugins that read or change requests",
+         "Work",
+         "Are not asked"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "There are three switches: for all agents, for one kind of program, and for a single agent. The first two are variables that Nexus reads when it starts:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "NEXUS_PROXY_ENABLED=0         # off for everybody\nNEXUS_PROXY_CODEX_ENABLED=0   # off for Codex\nNEXUS_PROXY_STRICT=1          # do not start agents without it"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The installed Nexus does not see the variables of your terminal. On Linux its service has a file for them. The first command opens it: write ",
+        {
+         "code": "[Service]"
+        },
+        ", and in the line below ",
+        {
+         "code": "Environment=NEXUS_PROXY_STRICT=1"
+        },
+        ". The second one starts Nexus again:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "systemctl --user edit nexus-daemon\nnexus daemon restart"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "On every system they also count for a Nexus that you start yourself with ",
+        {
+         "code": "nexus daemon run"
+        },
+        " in the same terminal."
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Nexus refuses to switch it off for an agent whose attached account needs it. Otherwise the agent would quietly use the sign-in of the computer, and the wrong person would pay."
+      }
+     ]
+    },
+    {
+     "id": "see",
+     "title": "What else it is good for",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        [
+         {
+          "strong": "Proof."
+         },
+         " If a message stands in the request, it has arrived. No guess from the screen can be as sure."
+        ],
+        [
+         {
+          "strong": "Live text."
+         },
+         " The words pass here before the agent program has them."
+        ],
+        [
+         {
+          "strong": "Use and limits."
+         },
+         " Every answer says how much of the account is left."
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "When it is used",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/proxy_control/policy.rs"
+          }
+         ]
+        ],
+        [
+         "Starting and watching",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/proxy_control/lifecycle.rs"
+          }
+         ]
+        ],
+        [
+         "Choosing the account",
+         [
+          {
+           "page": "accounts",
+           "text": "Accounts"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "proxyread",
+   "documentation": "proxy",
+   "name": "Read along",
+   "title": "Read along",
+   "lead": "Your program can hear what passes the proxy while it passes: words, thoughts, tool calls, use and limits.",
+   "parts": [
+    {
+     "id": "know",
+     "title": "What Nexus learns here",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Every agent program reports about itself in its own way, and some leave things out. What passes the proxy is the message itself. So Nexus asks the proxy first, and the reports of the program only step in where the proxy cannot see, or when it is off."
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Nexus wants to know",
+        "First from",
+        "Otherwise from"
+       ],
+       "rows": [
+        [
+         "Your message went to the model",
+         "Proxy",
+         "Record of the program"
+        ],
+        [
+         "What the agent writes and thinks",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "Which tools it calls, and what came back",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "The answer is finished",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "Which model was asked, and which answered",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "How full the chat is, and what it used",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "Limits and faults of the provider",
+         "Proxy",
+         "Hooks"
+        ],
+        [
+         "It asks you for permission",
+         "Hooks",
+         "Nowhere else"
+        ],
+        [
+         "A tool on your computer has ended",
+         "Hooks",
+         "Nowhere else"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "If the two disagree, the proxy counts, and the difference is noted in the log. The source does not change in the middle of an answer."
+      }
+     ]
+    },
+    {
+     "id": "events",
+     "title": "One form for all providers",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Anthropic, OpenAI and Google each send answers in a form of their own. The SDK turns them into the same few events:"
+      },
+      {
+       "kind": "table",
+       "head": [
+        "Event",
+        "What it says"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "message"
+          }
+         ],
+         [
+          "A message in the request, with ",
+          {
+           "code": "role"
+          },
+          " and ",
+          {
+           "code": "text"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "text"
+          }
+         ],
+         "The next piece of the answer"
+        ],
+        [
+         [
+          {
+           "code": "thinking"
+          }
+         ],
+         "The next piece of what the model thinks, if the provider sends it"
+        ],
+        [
+         [
+          {
+           "code": "toolCall"
+          }
+         ],
+         [
+          "The model wants to use a tool: ",
+          {
+           "code": "tool"
+          },
+          ", ",
+          {
+           "code": "input"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "usage"
+          }
+         ],
+         "What this request has used"
+        ],
+        [
+         [
+          {
+           "code": "limit"
+          }
+         ],
+         "How much of the account is left, and when it is full again"
+        ],
+        [
+         [
+          {
+           "code": "error"
+          }
+         ],
+         "The provider has refused, or the line broke"
+        ],
+        [
+         [
+          {
+           "code": "unknown"
+          }
+         ],
+         "Something new that the SDK does not know. The original is in it"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Each event also says who it belongs to (",
+        {
+         "code": "caller.agent"
+        },
+        ", ",
+        {
+         "code": "caller.session"
+        },
+        ", ",
+        {
+         "code": "caller.program"
+        },
+        ", ",
+        {
+         "code": "caller.model"
+        },
+        ") and has a number. With the numbers you know the order, without comparing times."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "use",
+     "title": "Listen",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "import { Nexus, connectNexusRawStream } from \"@egregore/nexus-sdk/proxy\";\n\nconst nexus = new Nexus();\nnexus.on(\"toolCall\", event => console.log(event.caller.agent, \"uses\", event.tool));\nnexus.on(\"limit\", event => showLimits(event));\nnexus.for(\"codex\").on(\"text\", event => show(event.value));     // only one program\n\nconst line = connectNexusRawStream(nexus);      // begins now; line.stop() ends it"
+      },
+      {
+       "kind": "text",
+       "words": "It works on the computer where Nexus runs, for you and for plugins that depend on the proxy. An agent may not listen to the others."
+      },
+      {
+       "kind": "text",
+       "words": [
+        "If the proxy is off, the same events come from the hooks of the agent program, as far as it reports them. ",
+        {
+         "code": "nexus.path"
+        },
+        " says which of the two it is."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "slow",
+     "title": "If you are too slow",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "The proxy never waits for a reader. A reader that falls behind takes the pieces it has missed from a buffer in RAM. If it is even slower, pieces are gone, and ",
+        {
+         "code": "onGap"
+        },
+        " says which: ",
+        {
+         "code": "connectNexusRawStream(nexus, { onGap })"
+        },
+        ". Then load the conversation again."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Numbered pieces for readers",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/proxy_control/raw_stream.rs"
+          }
+         ]
+        ],
+        [
+         "The events in the SDK",
+         [
+          {
+           "code": "sdk/javascript/src/shape/events.d.mts"
+          }
+         ]
+        ],
+        [
+         "The forms of the providers",
+         [
+          {
+           "code": "sdk/javascript/src/formats/"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "proxychange",
+   "documentation": "proxy",
+   "name": "Change a request",
+   "title": "Change a request",
+   "lead": "A plugin can look at a request before it leaves, change it, or stop it with a reason.",
+   "parts": [
+    {
+     "id": "plug",
+     "title": "What a plugin can do here",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Read a request, change it, stop it with a reason, or have it tried again after certain errors. It says so in its manifest:"
+      },
+      {
+       "kind": "code",
+       "language": "JSON",
+       "text": "\"provides\": [\n  { \"point\": \"proxy.request\", \"rpc\": \"tidy.request\", \"order\": 50,\n    \"timeoutMs\": 3000, \"failMode\": \"open\", \"includeBody\": true }\n]"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Without ",
+        {
+         "code": "includeBody"
+        },
+        " it sees only the address and the headers. With ",
+        {
+         "code": "open"
+        },
+        " the request goes on when the plugin does not answer in time; with ",
+        {
+         "code": "closed"
+        },
+        " it is refused. Answers can be read and changed the same way, at the point ",
+        {
+         "code": "proxy.response"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "order",
+     "title": "In which order",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Several plugins can take part. They are asked one after the other, the smallest ",
+        {
+         "code": "order"
+        },
+        " first, and each one sees what the one before has made of the request. The first no ends it: the rest is not asked. The plugin with the accounts is always the last one and never sees the text."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "code",
+     "title": "The plugin",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Nexus starts it once and writes one line of JSON for each question. It answers with one line. This one refuses requests that contain a certain word:"
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "import { createInterface } from \"node:readline\";\n\nfor await (const line of createInterface({ input: process.stdin })) {\n  const { id, params } = JSON.parse(line);\n  const text = Buffer.from(params.bodyBase64 ?? \"\", \"base64\").toString();\n  const result = text.includes(\"project-falcon\")\n    ? { allow: false, status: 403, reason: \"This name must not leave the house.\" }\n    : { allow: true };\n  console.log(JSON.stringify({ jsonrpc: \"2.0\", id, result }));\n}"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "The agent sees the reason as the answer of its provider and can tell you about it. Some programs send their requests compressed; the header ",
+        {
+         "code": "content-encoding"
+        },
+        " says so, and then the text has to be unpacked first."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "answers",
+     "title": "What it can answer",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Field",
+        "What it does"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "allow"
+          }
+         ],
+         [
+          {
+           "code": "false"
+          },
+          " stops the request, with ",
+          {
+           "code": "status"
+          },
+          " and ",
+          {
+           "code": "reason"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "headersSet"
+          },
+          ", ",
+          {
+           "code": "headersUnset"
+          }
+         ],
+         "Sets or removes headers"
+        ],
+        [
+         [
+          {
+           "code": "replaceBodyBase64"
+          }
+         ],
+         [
+          "Sends another text. Only with ",
+          {
+           "code": "includeBody"
+          }
+         ]
+        ],
+        [
+         [
+          {
+           "code": "upstreamUrl"
+          }
+         ],
+         "Sends the request to another address"
+        ],
+        [
+         [
+          {
+           "code": "retryOnStatuses"
+          }
+         ],
+         [
+          "Has the request tried again after these errors, for example ",
+          {
+           "code": "[529]"
+          }
+         ]
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For answers of the model there is ",
+        {
+         "code": "proxy.response"
+        },
+        ". It can let a piece pass, replace it or stop the answer."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "think",
+     "title": "Before you change a text",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Providers keep the beginning of a conversation ready, so that it need not be read anew each time. If you change something near the beginning, everything after it is read again and paid again. Change only the newest message where you can."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Asking the plugins",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/plugin_runtime.rs"
+          }
+         ]
+        ],
+        [
+         "A plugin from the beginning",
+         [
+          {
+           "page": "plugins",
+           "text": "How plugins work"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "proxywrong",
+   "documentation": "proxy",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "Most faults end by themselves: the proxy is started again, and the agents try once more.",
+   "parts": [
+    {
+     "id": "dead",
+     "title": "When the proxy dies",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "It is started again at once, then after half a second, 1, 2, 4 and 8 seconds. Turns that are running are kept alive so long, because most programs simply try again. Only if all six tries fail are they ended, with a notice. After that Nexus goes on trying every 8 seconds, on the same port, so that the agents find it again."
+      }
+     ]
+    },
+    {
+     "id": "signs",
+     "title": "What you see",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "proxy.supervisor.port_in_use"
+          },
+          " in the log"
+         ],
+         "Another program holds the port of the proxy",
+         "End that program. Nexus tries again by itself"
+        ],
+        [
+         "An agent was started again in the middle of its work",
+         "Its way through the proxy had become invalid. Nexus gives it a new one and lets it go on",
+         "Nothing"
+        ],
+        [
+         "Agents start, but their account does not change",
+         "They were started without the proxy",
+         "Look at the switches, then stop and start the agent"
+        ],
+        [
+         "\"cannot disable proxy for agent\"",
+         "Its account works only through the proxy",
+         "Give the agent another account first"
+        ],
+        [
+         "A 429 of the provider",
+         "The account has reached its limit. The proxy only passes this on",
+         "Choose another account"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "look",
+     "title": "Where to look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus daemon status\nnexus logs"
+      },
+      {
+       "kind": "text",
+       "words": "The proxy never writes the text of a request or a sign-in into the log. You find there which agent, which provider, which status and how long it took."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Starting again",
+         [
+          {
+           "file": "core/crates/nexus/src/daemon/proxy_control/lifecycle.rs"
+          }
+         ]
+        ],
+        [
+         "A new way for an agent",
+         [
+          {
+           "code": "core/crates/nexus/src/daemon/proxy_control/route_recovery.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "proxydev",
+   "documentation": "proxy",
+   "name": "Change the proxy",
+   "title": "Change the proxy",
+   "lead": "The proxy is a small program with one rule above all others: the bytes go through, whatever else happens.",
+   "parts": [
+    {
+     "id": "parts",
+     "title": "Two sides",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "It has two doors, both only on this computer. The agents send their requests to one. Through the other Nexus says which agents may pass and where to. Every order of Nexus is signed with a key that is made when Nexus sets the proxy up."
+      },
+      {
+       "kind": "text",
+       "words": "An agent gets an address of its own at its start. The address contains a long random word. With it the proxy knows whose request it is, and nothing has to be added to the request."
+      }
+     ]
+    },
+    {
+     "id": "keep",
+     "title": "What must stay true",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The proxy knows no program and no format; it passes on bytes. It never holds an answer back for somebody who reads along: a reader that is too slow misses pieces and is told where the gap is. It does not decide which requests are allowed. And sign-ins and the text of requests never go into a log; only the recorder keeps the conversation."
+      }
+     ]
+    },
+    {
+     "id": "limits",
+     "title": "Limits",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What",
+        "Limit"
+       ],
+       "rows": [
+        [
+         "Requests at the same time",
+         "64"
+        ],
+        [
+         "A request",
+         "16 MiB"
+        ],
+        [
+         "An answer",
+         "128 MiB"
+        ],
+        [
+         "From the first to the last byte",
+         "5 minutes"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "They are there so that one broken program cannot take the proxy away from the others."
+      }
+     ]
+    },
+    {
+     "id": "add",
+     "title": "Teach it another provider",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "What the proxy has to know about a provider is only its address and which path belongs to it. How to read its answers belongs into the SDK, as a new form beside those of Anthropic, OpenAI and Google. So the proxy stays small, and everybody who reads along gets the new provider too."
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "npm test                       # in the repository of the proxy"
+      },
+      {
+       "kind": "text",
+       "words": "The tests start a pretended provider on your own computer. They need no account and send nothing to the internet. Check three things yourself: a long answer arrives piece by piece, a cancelled request ends at the provider too, and an answer that breaks off is never shown as finished."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Passing on",
+         [
+          {
+           "code": "src/model-http.mjs"
+          }
+         ]
+        ],
+        [
+         "Orders of Nexus",
+         [
+          {
+           "code": "src/control-http.mjs"
+          },
+          ", ",
+          {
+           "code": "docs/control-v1.md"
+          }
+         ]
+        ],
+        [
+         "Limits",
+         [
+          {
+           "code": "docs/model-process.md"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "proxy": {
+   "says": "An agent whose proxy is on, and what stands between it and the model. Without the proxy the first line goes straight to the model.",
+   "height": 400,
+   "zones": [
+    {
+     "name": "On your computer",
+     "x": 27,
+     "y": 0,
+     "w": 42,
+     "h": 400
+    }
+   ],
+   "parts": {
+    "ag": {
+     "name": "Agent program",
+     "note": "holds a placeholder",
+     "sign": "term",
+     "tone": "agent",
+     "x": 0,
+     "y": 104,
+     "w": 20,
+     "h": 62,
+     "says": "With an attached account it holds only a placeholder. If something reads its environment, there is nothing to steal."
+    },
+    "px": {
+     "name": "Proxy",
+     "note": "a program of its own",
+     "sign": "pipe",
+     "tone": "plugin",
+     "main": true,
+     "x": 31,
+     "y": 104,
+     "w": 34,
+     "h": 62,
+     "says": "Carries bytes and has no opinion. It is a program of its own so that a daemon busy with something else never slows down an answer.",
+     "files": [
+      "core/crates/nexus/src/daemon/proxy_control/lifecycle.rs"
+     ]
+    },
+    "mo": {
+     "name": "Model",
+     "note": "the provider",
+     "sign": "cloud",
+     "tone": "outside",
+     "dashed": true,
+     "x": 78,
+     "y": 104,
+     "w": 22,
+     "h": 62,
+     "says": "Sees an ordinary request with your sign-in."
+    },
+    "da": {
+     "name": "Daemon",
+     "note": "asks the plugins in order",
+     "sign": "hex",
+     "x": 31,
+     "y": 220,
+     "w": 34,
+     "h": 56,
+     "says": "Asks one after the other. The one with the accounts is always last, so that no other plugin ever sees a sign-in.",
+     "files": [
+      "core/crates/nexus/src/daemon/plugin_runtime.rs"
+     ]
+    },
+    "acc": {
+     "name": "Accounts",
+     "note": "plugin",
+     "sign": "key",
+     "tone": "plugin",
+     "x": 31,
+     "y": 324,
+     "w": 15,
+     "h": 56,
+     "says": "Knows the sign-ins and says which one this agent uses now. If it does not answer, the request does not go out.",
+     "files": [
+      "core/crates/nexus/src/daemon/account_launch.rs"
+     ]
+    },
+    "oth": {
+     "name": "Yours",
+     "note": "plugin",
+     "sign": "code",
+     "tone": "plugin",
+     "dashed": true,
+     "x": 50,
+     "y": 324,
+     "w": 15,
+     "h": 56,
+     "says": "May refuse a request, or hold and replace pieces of the answer.",
+     "files": [
+      "docs/hooks.md"
+     ]
+    },
+    "see": {
+     "name": "Live line",
+     "note": "every piece, as it passes",
+     "sign": "bell",
+     "x": 31,
+     "y": 30,
+     "w": 34,
+     "h": 44,
+     "says": "A copy for the daemon: proof that a message has arrived, the words for the screen, the use of the account. Readers never slow the model down.",
+     "files": [
+      "core/crates/nexus/src/daemon/proxy_control/raw_stream.rs"
+     ]
+    }
+   },
+   "lines": [
+    {
+     "from": "ag",
+     "to": "px",
+     "word": "request",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "px",
+     "to": "da",
+     "word": "may it?",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      5,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "acc",
+     "sides": "bt",
+     "out": [
+      -9.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "da",
+     "to": "oth",
+     "sides": "bt",
+     "out": [
+      9.5,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "px",
+     "to": "mo",
+     "word": "real sign-in",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      -13
+     ]
+    },
+    {
+     "from": "px",
+     "to": "see",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "One request",
+     "steps": [
+      [
+       "ag",
+       "sends a request with a placeholder.",
+       "placeholder"
+      ],
+      [
+       "px",
+       "holds it for a moment and asks.",
+       "placeholder"
+      ],
+      [
+       "da",
+       "goes through the plugins.",
+       "may it?"
+      ],
+      [
+       "acc",
+       "answers: this sign-in.",
+       "which?"
+      ],
+      [
+       "da",
+       "gives the answer back.",
+       "this one"
+      ],
+      [
+       "px",
+       "puts the sign-in on.",
+       "sign-in"
+      ],
+      [
+       "mo",
+       "answers, piece by piece.",
+       "request"
+      ],
+      [
+       "px",
+       "passes each piece on, and a copy to those who watch.",
+       "answer"
+      ],
+      [
+       "see",
+       "has a copy of every piece.",
+       "copy"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

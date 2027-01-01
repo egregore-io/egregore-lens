@@ -252,10 +252,13 @@ export class FoldMotion extends Component<Props> {
       if (from.width && to.width) this.laid.moves.push(element.animate([{ translate: `${from.x - to.x}px ${from.y - to.y}px` }, { translate: "none" }], OVERLAY));
     }
     const plate = rail.closest(RAIL);
-    const grown = plate ? place(plate).width - (before.plates.get(plate)?.width ?? 0) : 0;
+    const was = plate && before.plates.get(plate);
+    const grown = plate ? place(plate).width - (was?.width ?? 0) : 0;
     if (!plate || grown <= 0) return;
+    // It grows away from the edge of the window that it stands on.
+    const [right, left] = was && Math.abs(was.right - place(plate).right) < 2 ? [0, grown] : [grown, 0];
     const { borderRadius } = getComputedStyle(plate);
-    this.laid.moves.push(plate.animate([{ clipPath: `inset(0 ${grown}px 0 0 round ${borderRadius})` }, { clipPath: `inset(0 0 0 0 round ${borderRadius})` }], OVERLAY));
+    this.laid.moves.push(plate.animate([{ clipPath: `inset(0 ${right}px 0 ${left}px round ${borderRadius})` }, { clipPath: `inset(0 0 0 0 round ${borderRadius})` }], OVERLAY));
   }
 
   render() {

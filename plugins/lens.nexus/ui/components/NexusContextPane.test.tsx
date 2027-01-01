@@ -139,7 +139,7 @@ describe("NexusContextPane chat chooser", () => {
     );
   });
 
-  it("selects the peer session with its explicit node and keeps the bus DM qualified", () => {
+  it("opens the DM of an agent on somebody else's computer, with its node", () => {
     const updateParams = vi.fn();
     const openConversation = vi.fn();
     const remote = { ...snapshot.members[0]!, name: "drafter@box2", node: "box2", remote: true };
@@ -154,8 +154,6 @@ describe("NexusContextPane chat chooser", () => {
     const Pane = makeNexusContextPane(ui);
     render(<Pane {...props} params={{ mode: "session", target: "drafter@box2", node: "box2" }} updateParams={updateParams} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "DM drafter@box2" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "drafter@box2");
     fireEvent.click(screen.getByRole("button", { name: "Open agent drafter@box2" }));
     expect(updateParams).toHaveBeenCalledWith(expect.objectContaining({
       mode: "dm", target: "drafter@box2", agentId: "agent-drafter",
@@ -213,6 +211,7 @@ describe("NexusContextPane chat chooser", () => {
     await screen.findByRole("button", { name: /Launch agent/i });
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
+      headless: true,
       name: "sender",
       initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
     });
@@ -287,17 +286,5 @@ describe("chooser exact session authority", () => {
     const Pane = makeNexusContextPane(ui);
     render(<Pane {...props} params={{ mode: "dm", target: "drafter", me: "human" }} />);
     expect(JSON.parse(screen.getByTestId("chat-params").textContent!)).toEqual({ mode: "dm", target: "drafter", me: "human" });
-  });
-});
-
-describe("visible DM entry", () => {
-  it("each agent row offers a DM action that opens the dm conversation", () => {
-    const openConversation = vi.fn();
-    const { ui } = makeUi({ openConversation } as Partial<NexusUi>);
-    const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "DM drafter" }));
-    expect(openConversation).toHaveBeenCalledWith("dm", "drafter");
   });
 });

@@ -139,3 +139,4 @@
     }
   }
 }
+html[data-lens-phone] .lens-set .pp-project.lens-row { grid-template-columns: minmax(0, 1fr) auto; }

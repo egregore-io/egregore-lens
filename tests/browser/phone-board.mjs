@@ -22,8 +22,9 @@ try {
   assert.deepEqual(board(), [], "A chat alone asked for the board");
   console.log("ok - a chat opens without the board");
 
-  await nav.getByRole("button", { name: "More" }).tap();
+  await nav.getByRole("button", { name: "Chats" }).tap();
   const drawer = page.locator("[data-phone-more-drawer]");
+  await drawer.getByRole("button", { name: "Workspace", exact: true }).tap();
   await drawer.getByText(/^Ticket 1321 /).waitFor();
   assert(bytes(board()) < 20_000, "The drawer asked for " + bytes(board()) + " bytes of the board");
   console.log("ok - the drawer shows the person's tickets from", bytes(board()), "bytes");

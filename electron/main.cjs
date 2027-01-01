@@ -17,7 +17,7 @@ if (process.env.LENS_ELECTRON_USER_DATA_DIR) {
 }
 
 // Before anything touches the profile. Lens from source runs as often as one likes.
-const { closeUnseen, comeForward, profileOf, startWhenAlone } = require("./closingLens.cjs");
+const { createQuitGuard, closeUnseen, comeForward, profileOf, startWhenAlone } = require("./closingLens.cjs");
 const profile = app?.isPackaged ? profileOf(app) : null;
 const place = profile?.take();
 if (place === "open") app.exit(0);
@@ -340,7 +340,7 @@ class PythonBridge {
     return drain;
   }
 
-  invoke(command, args, readSignal) {
+  invoke(command, args, readSignal, mobile = false) {
     if (this.shuttingDown) {
       return Promise.reject(new Error("Python bridge is shutting down"));
     }
@@ -350,7 +350,7 @@ class PythonBridge {
       return Promise.reject(new Error("Python bridge is not running"));
     }
     const id = this.nextId++;
-    const payload = JSON.stringify({ type: "invoke", id, command, args, cancellableRead: readSignal ? true : undefined });
+    const payload = JSON.stringify({ type: "invoke", id, command, args, mobile: mobile || undefined, cancellableRead: readSignal ? true : undefined });
     return new Promise((resolve, reject) => {
       const cancel = () => {
         if (child.stdin.writable && child === this.child) {
@@ -469,12 +469,31 @@ const commentFiles = createCommentFileService({
 });
 const loadDiscussionsHost = () => require("./sharedDiscussionsHost.bundle.cjs");
 const invokePython = bridge.invoke.bind(bridge);
+const { createLogModeController } = require("./logMode.cjs");
+const { createLogSettingsHost } = require("./logSettingsHost.cjs");
+const logModeController = createLogModeController({
+  version: typeof app.getVersion === "function" ? app.getVersion() : "0.0.0",
+});
+const logSettingsHost = createLogSettingsHost({
+  nexusHome: () => nexusSupervisor.getStatus().nexusHome,
+  load: loadDiscussionsHost,
+  logModeController,
+});
+logModeController.subscribe((snap) => {
+  for (const win of BrowserWindow.getAllWindows()) {
+    sendToWindow(win, "lens:log-mode-changed", snap);
+  }
+});
+ipcMain.handle("lens:log-mode-get", () => logModeController.getState());
+
 function appendMainLogEvents(entries) {
+  const filtered = logModeController.filterEntries(entries);
+  if (filtered.length === 0) return Promise.resolve({ inserted: 0 });
   const core = getCoreFilesAndLogs();
   if (core.logs && core.logs.handles("logs.append_nexus_events")) {
-    return core.logs.invoke("logs.append_nexus_events", { entries });
+    return core.logs.invoke("logs.append_nexus_events", { entries: filtered });
   }
-  return invokePython("logs.append_nexus_events", { entries });
+  return invokePython("logs.append_nexus_events", { entries: filtered });
 }
 const discussions = createSharedDiscussions({
   invoke: invokePython, load: loadDiscussionsHost,
@@ -503,8 +522,8 @@ function themes() {
 }
 const isThemeCommand = (command) => typeof command === "string" && command.startsWith("themes.");
 // Every window and the phone come through here.
-bridge.invoke = (command, args, readSignal) => isThemeCommand(command)
-  ? Promise.resolve().then(() => themes().invoke(command, args, "elsewhere")) : discussions.admit(command, () => invokePython(command, args, readSignal), args);
+bridge.invoke = (command, args, readSignal, mobile = false) => isThemeCommand(command)
+  ? Promise.resolve().then(() => themes().invoke(command, args, "elsewhere")) : discussions.admit(command, () => invokePython(command, args, readSignal, mobile), args);
 const shownTakeoverNotices = new Set();
 const pendingTakeoverNotices = [];
 const pendingOpenTargets = [];
@@ -610,6 +629,12 @@ const bridgeLiveHost = createBridgeLiveHost({
   },
   load: loadDiscussionsHost,
   nexusHome: () => nexusSupervisor.getStatus().nexusHome,
+  onDaemonConnected() {
+    void logSettingsHost.syncFromDaemon();
+  },
+  onLogSettingsChanged(data) {
+    logSettingsHost.handleChangedEvent(data);
+  },
   warn(event) {
     void appendMainLogEvents([{ event, summary: event, level: "warn", component: "lens.electron" }]).catch(() => {});
   },
@@ -691,6 +716,7 @@ function runAttachmentRetentionPrune() {
     maxTotalBytes: DEFAULT_MAX_TOTAL_BYTES,
     activePartPaths: getActiveUploadPaths,
     onBatch: (batch) => {
+      if (!logModeController.shouldEmitEntry({ level: "info" })) return;
       if (!bridge.child || bridge.shuttingDown || signalQuitRequested) return;
       try {
         bridge
@@ -853,9 +879,19 @@ function loadAppWindow(win, windowId = null) {
 }
 
 let quittingWorkbench = false;
+let restartingLens = false;
+const deferQuit = createQuitGuard({
+  platform: process.platform,
+  getStatus: () => nexusSupervisor.getStatus(),
+  query: (home, timeout) => require("./nexusRuntimeStore.cjs").queryDaemonWorkingAgents(home, timeout),
+  dialog,
+  quit: () => app.quit(),
+  bypass: () => signalQuitRequested || restartingLens || quittingWorkbench,
+});
 
 /** One record for the structured log, while there is somebody to take it. */
 function tellLogs(entry) {
+  if (!logModeController.shouldEmitEntry(entry)) return;
   if (!bridge.child || bridge.shuttingDown) return;
   void bridge.invoke("logs.append_nexus_events", { entries: [entry] }).catch(() => {});
 }
@@ -914,6 +950,7 @@ const appUpdater = createAppUpdater({
     profile?.markClosing?.();
   },
   quitApp: () => {
+    restartingLens = true;
     profile?.markClosing?.();
     app.quit();
   },
@@ -940,6 +977,7 @@ const gpuRecovery = createGpuRecovery({
     }
     profile?.markClosing?.();
     const execPath = resolvePersistentExecutablePath();
+    restartingLens = true;
     app.relaunch(execPath ? { execPath, args } : { args });
     app.quit();
   },
@@ -1346,6 +1384,73 @@ ipcMain.handle("lens:invoke", (event, command, args) => {
       },
       command,
       payload,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (command === "nexus.logs_settings_get") {
+    return answerInvoke(
+      () => logSettingsHost.get(),
+      command,
+      args,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (command === "nexus.logs_settings_set") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const hasMode = typeof payload.mode === "string";
+    const parsed = hasMode ? payload.mode : null;
+    const reqBody = {};
+    if (hasMode) {
+      if (parsed !== "errors" && parsed !== "everything" && parsed !== "default") {
+        return answerInvoke(
+          () => Promise.reject(new Error(`Invalid log mode: ${payload.mode}`)),
+          command,
+          args,
+          bridge.pending.timeoutMs,
+        );
+      }
+      reqBody.mode = parsed;
+    }
+    if (typeof payload.archiveEnabled === "boolean") reqBody.archiveEnabled = payload.archiveEnabled;
+    if (typeof payload.archiveRetentionDays === "number") reqBody.archiveRetentionDays = payload.archiveRetentionDays;
+    if (typeof payload.archiveMaxSizeBytes === "number") reqBody.archiveMaxSizeBytes = payload.archiveMaxSizeBytes;
+    return answerInvoke(
+      async () => {
+        assertWorkbenchMainFrame(event, "update log verbosity setting");
+        return logSettingsHost.set(reqBody);
+      },
+      command,
+      args,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (command === "nexus.logs_archive_run") {
+    return answerInvoke(
+      async () => {
+        assertWorkbenchMainFrame(event, "run log archive");
+        return logSettingsHost.runArchive();
+      },
+      command,
+      args,
+      bridge.pending.timeoutMs,
+    );
+  }
+  if (command === "logs.append_nexus_events") {
+    const payload = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const entries = Array.isArray(payload.entries) ? payload.entries : [];
+    const filtered = logModeController.filterEntries(entries);
+    if (filtered.length === 0) {
+      return answerInvoke(
+        () => Promise.resolve({ inserted: 0 }),
+        command,
+        { entries: [] },
+        bridge.pending.timeoutMs,
+      );
+    }
+    return answerInvoke(
+      () => appendMainLogEvents(filtered),
+      command,
+      { ...payload, entries: filtered },
       bridge.pending.timeoutMs,
     );
   }
@@ -1824,6 +1929,7 @@ ipcMain.handle("lens:restart-app", async (event) => {
     const args = process.argv.slice(1).filter((arg) => arg !== "--disable-gpu");
     profile?.markClosing?.();
     const execPath = resolvePersistentExecutablePath();
+    restartingLens = true;
     app.relaunch(execPath ? { execPath, args } : { args });
   }
   app.quit();
@@ -1897,6 +2003,7 @@ function popoutStorePath() {
   return path.join(app.getPath("userData"), "lens-windows.json");
 }
 const osWindows = createWorkbenchWindows({
+  deferQuit,
   createWindow,
   send: sendToWindow,
   terminal: { handOff: terminalIpc.handOff },
@@ -1964,7 +2071,7 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
     Buffer.isBuffer(input?.bytes)
       ? input.bytes.length
       : input?.bytes?.byteLength ?? (Array.isArray(input?.bytes) ? input.bytes.length : null);
-  if (bridge.child && !bridge.shuttingDown) {
+  if (bridge.child && !bridge.shuttingDown && logModeController.shouldEmitEntry({ level: "info" })) {
     try {
       void bridge
         .invoke("logs.append_nexus_events", {
@@ -2020,7 +2127,7 @@ ipcMain.handle("lens:write-file-attachment", async (event, input) => {
     .slice(-160) || "upload";
   const file = path.join(baseDir, `${crypto.randomUUID()}-${safe === "." || safe === ".." ? "upload" : safe}`);
   await fs.promises.writeFile(file, bytes, { mode: 0o600, flag: "wx" });
-  if (bridge.child && !bridge.shuttingDown) {
+  if (bridge.child && !bridge.shuttingDown && logModeController.shouldEmitEntry({ level: "info" })) {
     try {
       void bridge
         .invoke("logs.append_nexus_events", {
@@ -2258,9 +2365,25 @@ ipcMain.handle("lens:app-quit", (event) => {
   return true;
 });
 
+const { terminalUpdateMode, terminalUpdater } = require("./terminalUpdate.cjs");
+const requestUpdate = terminalUpdater(appUpdater, dialog);
+const updateMode = argv => profile && process.platform === "win32" && terminalUpdateMode(argv);
+let checkingOnly = false;
+function startFromTerminal() {
+  const mode = updateMode(process.argv);
+  if (mode === "check") {
+    // A check from a closed desktop must not start a bridge or a daemon.
+    checkingOnly = true;
+    void requestUpdate(mode).finally(() => { if (checkingOnly) app.exit(0); });
+    return;
+  }
+  startLens();
+  if (mode) void requestUpdate(mode);
+}
+
 app.whenReady().then(() => {
-  if (place === "closing") return startWhenAlone({ app, profile, dialog, start: startLens });
-  if (place !== "open") startLens();
+  if (place === "closing") return startWhenAlone({ app, profile, dialog, start: startFromTerminal });
+  if (place !== "open") startFromTerminal();
 });
 
 function startLens() {
@@ -2285,7 +2408,7 @@ function startLens() {
       void appUpdater.checkForUpdates().catch(() => {});
     }, 6 * 60 * 60 * 1000);
     if (typeof periodicUpdateTimer.unref === "function") periodicUpdateTimer.unref();
-    app.once("before-quit", () => {
+    app.once("will-quit", () => {
       clearTimeout(initialUpdateTimer);
       clearInterval(periodicUpdateTimer);
     });
@@ -2382,7 +2505,7 @@ function openLens(readyAt, dataHomeNotice) {
         mobileDeferredMs: 150,
       };
       process.stdout.write(`[electron:window-boot] ${JSON.stringify(record)}\n`);
-      if (bridge.child && !bridge.shuttingDown) {
+      if (bridge.child && !bridge.shuttingDown && logModeController.shouldEmitEntry({ level: "info" })) {
         try {
           void bridge
             .invoke("logs.append_nexus_events", {
@@ -2418,7 +2541,30 @@ function openLens(readyAt, dataHomeNotice) {
     if (bridge.shuttingDown || signalQuitRequested) return;
     void Promise.resolve().then(() => {
       const { startMobileServer } = require("./mobileServer.cjs");
+      const { verifyGatewayPeer } = require("./mobileGatewayPeer.cjs");
+      // A Lens run from its source carries no Python of its own: use the one its backend runs on.
+      const python = app.isPackaged ? resolveBundledPython() : resolvePython();
+      if (app.isPackaged && (!python || process.platform !== "linux")) return null;
+      const { phoneQuestions } = require("./mobileChat.cjs");
+      const roster = async (forWrite = false) => {
+        const binding = await nexusWindows.hostBinding();
+        const answer = await objectMethods.Agent.list(binding);
+        if (!binding.current() || answer.state !== "done" ||
+            (forWrite && (!binding.nodeId || answer.value.nodeId !== binding.nodeId ||
+            binding.daemonBootId !== bridgeLiveHost.getStatus().daemonBootId))) {
+          throw new Error("Could not read agents.");
+        }
+        return answer.value;
+      };
       return startMobileServer({
+        phoneChat: {
+          status: () => bridgeLiveHost.getStatus(),
+          subscribe: bridgeLiveHost.subscribePhone,
+          request: bridgeLiveHost.phoneRequest,
+          roster,
+          questions: phoneQuestions({ bind: () => nexusWindows.hostBinding(), Question: () => objectMethods.Question, roster }),
+        },
+        verifyPeer: socket => verifyGatewayPeer(socket, python, nexusSupervisor.identifyGatewayPeer),
         dist: path.join(rootDir, "dist"),
         phoneDiscussions: discussions.phone,
         storedMockup,
@@ -2426,7 +2572,8 @@ function openLens(readyAt, dataHomeNotice) {
         sessionsRoot: lensSessionsRoot(),
         dataHome: resolveLensDataHome(),
         maxImageBytes: maxImageDataUrlBytes,
-        invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal),
+        // Caller identity comes from this listener, never from the request arguments.
+        invoke: (command, args, readSignal) => bridge.invoke(command, args, readSignal, true),
         timeoutMs: bridge.pending.timeoutMs,
       });
     }).then(server => {
@@ -2448,6 +2595,16 @@ app.on("window-all-closed", () => {
 if (profile) {
   app.on("second-instance", (_event, argv) => {
     if (quittingWorkbench) return;
+    const mode = updateMode(argv);
+    if (mode) {
+      void requestUpdate(mode);
+      return;
+    }
+    if (checkingOnly) {
+      checkingOnly = false;
+      startLens();
+      return;
+    }
     const windows = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed?.());
     if (windows.length > 0) {
       comeForward(windows);
@@ -2465,7 +2622,8 @@ app.on("activate", () => {
   }
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (deferQuit(event)) return;
   // quitting keeps every pop-out (and its tabs) for the next start.
   quittingWorkbench = true;
   streamPortBridge.closeAll();

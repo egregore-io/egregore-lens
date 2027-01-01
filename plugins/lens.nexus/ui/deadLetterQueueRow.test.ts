@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ObjectBinding } from "@egregore/nexus-sdk/objects";
 import type { PluginContext } from "./plugin-api";
 import { deadLetteredQueueRow, NexusUi } from "./runtime";
 
@@ -356,6 +357,771 @@ describe("dead-letter UI against a Nexus without DLQ routes", () => {
     );
     expect(rowFor(ui, "cmd_expired")).toBeUndefined();
     expect(rowFor(ui, "cmd_stopped")?.discardable).toBeUndefined();
+    ui.dispose();
+  });
+});
+
+describe("resending failed messages after an agent session change", () => {
+  function makeSdkBinding(
+    onChatPrompt: (callId: string, params: Record<string, unknown>) => Record<string, unknown>,
+  ): ObjectBinding {
+    return {
+      daemonBootId: "boot-resend-1",
+      capabilities: [],
+      signal: new AbortController().signal,
+      current: () => true,
+      observe: () => () => {},
+      transport: {
+        async write(bytes: Uint8Array) {
+          const call = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+          if (call.method === "live.command") {
+            const inner = call.params as Record<string, unknown>;
+            if (inner.method === "chat.prompt") {
+              const reply = onChatPrompt(
+                String(inner.callId ?? ""),
+                (inner.params ?? {}) as Record<string, unknown>,
+              );
+              return new TextEncoder().encode(JSON.stringify(reply));
+            }
+          }
+          if (call.method === "agents.roster") {
+            return new TextEncoder().encode(
+              JSON.stringify({
+                ok: true,
+                daemonBootId: "boot-resend-1",
+                livePosition: { bootId: "boot-resend-1", seq: 1 },
+                agents: [
+                  { agentId: "a_integrator", name: "integrator", sessionId: "s_after_restart" },
+                ],
+              }),
+            );
+          }
+          throw new Error(`unexpected SDK call: ${JSON.stringify(call)}`);
+        },
+      },
+    };
+  }
+
+  it("resends a confirmed-failed message once via Agent.send with a fresh clientMessageId and replaces the old row", async () => {
+    const seenByCallId = new Map<string, string>([
+      ["client-before-restart", JSON.stringify({ expectedSessionId: "s_before_restart", text: "please check" })],
+    ]);
+    const dispatched: Array<{ callId: string; expectedSessionId: string; text: string }> = [];
+    const binding = makeSdkBinding((callId, params) => {
+      const expectedSessionId = String(params.expectedSessionId ?? "");
+      const text = String(params.text ?? "");
+      const fingerprint = JSON.stringify({ expectedSessionId, text });
+      const prior = seenByCallId.get(callId);
+      if (prior !== undefined && prior !== fingerprint) {
+        return {
+          ok: false,
+          callId,
+          status: "rejected",
+          code: -32602,
+          message: "idempotency key already belongs to a different command request",
+        };
+      }
+      seenByCallId.set(callId, fingerprint);
+      dispatched.push({ callId, expectedSessionId, text });
+      return {
+        ok: true,
+        callId,
+        status: "done",
+        result: {
+          commandId: `cmd_new_${dispatched.length}`,
+          status: "pending",
+          createdAt: Date.now(),
+          revision: 3,
+          sessionId: expectedSessionId,
+          seq: 10,
+        },
+      };
+    });
+
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "bridge://local",
+        recordingMode: "gateway",
+        sourceGeneration: "gen-local",
+      },
+      threads: { threads: [] },
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+      runtimes: () => ({
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+          },
+        ],
+      }),
+    });
+    (ctx as unknown as { nexus: { connect: () => Promise<ObjectBinding>; retire: () => void } }).nexus = {
+      connect: async () => binding,
+      retire: () => {},
+    };
+
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    // Mark bridge agent/send readiness active on this local node.
+    (ui as unknown as {
+      bridgeAgents: { isActive: () => boolean; nodeId: () => string | null; refresh: () => Promise<void>; stop: () => void };
+      bridgeCommands: { isAvailable: () => boolean };
+    }).bridgeAgents = { isActive: () => true, nodeId: () => "node-local", refresh: async () => {}, stop: () => {} };
+    (ui as unknown as { bridgeCommands: { isAvailable: () => boolean } }).bridgeCommands.isAvailable = () => true;
+
+    const yesterday = Date.now() - 24 * 60 * 60 * 1000;
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      queueSequence: 2,
+      queueRevision: 2,
+      command: {
+        commandId: "cmd_before_restart",
+        clientMessageId: "client-before-restart",
+        sessionId: "s_before_restart",
+        text: "please check",
+        state: "failed",
+        mode: "queue",
+        createdAt: yesterday,
+        errorCode: -32602,
+        error:
+          "expectedSessionId/expectedRuntimeId did not become active before the agent startup wait expired",
+        correlationOwned: true,
+      },
+      correlationCurrent: true,
+    });
+
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+
+    const before = rowFor(ui, "cmd_before_restart");
+    expect(before?.error).toBe("The agent did not finish starting up in time.");
+
+    // Rapid double-invocation sends only once and replaces the old row cleanly.
+    await Promise.all([
+      ui.retryQueuedMessage("integrator", "cmd_before_restart"),
+      ui.retryQueuedMessage("integrator", "cmd_before_restart"),
+    ]);
+
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]!.expectedSessionId).toBe("s_after_restart");
+    expect(dispatched[0]!.callId).not.toBe("client-before-restart");
+    expect(dispatched[0]!.text).toBe("please check");
+
+    const rows = ui.queueProjection("integrator").messages;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.commandId).toBe("cmd_new_1");
+    expect(rows[0]!.clientMessageId).toBe(dispatched[0]!.callId);
+    expect(rows[0]!.sessionId).toBe("s_after_restart");
+    expect(rows[0]!.state).toBe("queued");
+    expect(rows[0]!.deliveryEvidence).toBeUndefined();
+    ui.dispose();
+  });
+
+  it("refuses uncertain rows without sending and translates idempotency refusals into plain actionError text", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+      runtimes: () => ({
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+          },
+        ],
+      }),
+      queue_snapshot: {
+        ...snapshotWith([
+          failedRow("cmd_uncertain_old", {
+            sessionId: "s_before_restart",
+            errorCode: -32011,
+            deliveryEvidence: "ack_pending_uncertain",
+          }),
+          failedRow("cmd_refused_old", {
+            sessionId: "s_before_restart",
+            errorCode: -32602,
+            error: "boot failed",
+          }),
+        ]),
+        sessionId: "s_before_restart",
+      },
+      submission_recovery: () => ({
+        ...snapshotWith([]),
+        sessionId: activeSession,
+        entries: [],
+        dismissed: [],
+      }),
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        promptCalls.push(a);
+        return {
+          disposition: "rejected_before_submission",
+          sessionId: a.sessionId,
+          clientMessageId: a.clientMessageId,
+          error: "idempotency key already belongs to a different command request",
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    await ui.refreshQueueProjection("integrator");
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+
+    await expect(ui.retryQueuedMessage("integrator", "cmd_uncertain_old")).rejects.toThrow(
+      "unconfirmed",
+    );
+    expect(promptCalls).toHaveLength(0);
+
+    await expect(ui.retryQueuedMessage("integrator", "cmd_refused_old")).rejects.toThrow(
+      /agent's session changed/i,
+    );
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]!.clientMessageId).not.toBe("client-cmd_refused_old");
+    expect(rowFor(ui, "cmd_refused_old")?.actionError).toMatch(/agent's session changed/i);
+    expect(rowFor(ui, "cmd_refused_old")?.actionError).not.toContain("idempotency key");
+    ui.dispose();
+  });
+
+  it("refuses an unrecorded outgoing row after restart in plain words instead of duplicating or reusing across sessions", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    let activeSession = "s_before_restart";
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: true, gatewayUrl: "http://g", recordingMode: "gateway" },
+      threads: { threads: [] },
+      members: () => ({
+        members: [
+          {
+            agentId: "a_integrator",
+            name: "integrator",
+            sessionId: activeSession,
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      }),
+      prompt: (args: unknown) => {
+        promptCalls.push((args ?? {}) as Record<string, unknown>);
+        return { disposition: "acknowledged", sessionId: activeSession };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.beginSessionOutgoing("integrator", "did it arrive", "cid-unrecorded");
+    ui.sessionOutgoing.neverArrived("integrator", "cid-unrecorded", () => true);
+
+    activeSession = "s_after_restart";
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_after_restart");
+
+    await expect(
+      ui.retrySessionOutgoing("integrator", "outgoing:cid-unrecorded"),
+    ).rejects.toThrow(/couldn't confirm whether this message arrived before the agent restarted/i);
+    expect(promptCalls).toHaveLength(0);
+    ui.dispose();
+  });
+
+  const GATEWAY_STATUS = {
+    configured: true,
+    connected: true,
+    gatewayUrl: "http://g",
+    recordingMode: "gateway",
+    sourceGeneration: "gen-1",
+  };
+  const oldAuthority = {
+    agentId: "a_integrator",
+    sessionId: "s_before_restart",
+    gatewayUrl: "http://g",
+  };
+  const newAuthority = { ...oldAuthority, sessionId: "s_after_restart" };
+  const oldOfflineMember = {
+    agentId: "a_integrator",
+    name: "integrator",
+    sessionId: "s_before_restart",
+    agent: "claude",
+    role: null,
+    presence: "offline",
+    currentWork: null,
+  };
+  const newOnlineMember = {
+    ...oldOfflineMember,
+    sessionId: "s_after_restart",
+    presence: "online",
+  };
+  const failedOldRow = {
+    commandId: "cmd_old",
+    clientMessageId: "client-old",
+    sessionId: "s_before_restart",
+    text: "please check",
+    state: "failed" as const,
+    mode: "queue" as const,
+    createdAt: 1,
+    errorCode: -32602,
+    error: "boot failed",
+    correlationOwned: true,
+  };
+  const acceptedReceipt = (args: Record<string, unknown>) => ({
+    disposition: "acknowledged",
+    sessionId: args.sessionId,
+    clientMessageId: args.clientMessageId,
+    receipt: {
+      commandId: "cmd_new",
+      clientMessageId: args.clientMessageId,
+      sessionId: args.sessionId,
+      state: "queued",
+      revision: 4,
+      seq: 11,
+    },
+  });
+  async function explicitLaneUi(responses: Record<string, unknown>) {
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: { members: [oldOfflineMember, newOnlineMember] },
+      ...responses,
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const lane = ui.sessionLaneKey("integrator", oldAuthority);
+    ui.sessionStream.bindRuntimeSession(lane, "s_before_restart");
+    ui.sessionStream.apply({
+      session: lane,
+      laneKey: lane,
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    return ui;
+  }
+
+  it("resends with explicit authority to the unique live successor when old is offline and new is online", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const ui = await explicitLaneUi({
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        promptCalls.push(a);
+        return acceptedReceipt(a);
+      },
+      submission_recovery: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        return { sessionId: a.sessionId, sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      },
+    });
+    await ui.retryQueuedMessage("integrator", "cmd_old", oldAuthority);
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toMatchObject({
+      message: "please check",
+      sessionId: "s_after_restart",
+      expectedGatewayUrl: "http://g",
+    });
+    expect(promptCalls[0]!.clientMessageId).not.toBe("client-old");
+    expect(ui.queueProjection("integrator", oldAuthority).messages).toEqual([]);
+    expect(ui.queueProjection("integrator", newAuthority).messages).toEqual([
+      expect.objectContaining({
+        commandId: "cmd_new",
+        clientMessageId: promptCalls[0]!.clientMessageId,
+        sessionId: "s_after_restart",
+        state: "queued",
+      }),
+    ]);
+    ui.dispose();
+  });
+
+  it("resends with explicit authority when only the active successor runtime is known", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: { members: [] },
+      runtimes: {
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_after_restart",
+            active: true,
+            stoppedAt: null,
+            presence: "online",
+            harness: "claude",
+          },
+        ],
+      },
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        promptCalls.push(a);
+        return acceptedReceipt(a);
+      },
+      submission_recovery: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        return { sessionId: a.sessionId, sourceGeneration: "gen-1", entries: [], dismissed: [] };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const lane = ui.sessionLaneKey("integrator", oldAuthority);
+    ui.sessionStream.bindRuntimeSession(lane, "s_before_restart");
+    ui.sessionStream.apply({
+      session: lane,
+      laneKey: lane,
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    await ui.retryQueuedMessage("integrator", "cmd_old", oldAuthority);
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toMatchObject({
+      sessionId: "s_after_restart",
+      expectedGatewayUrl: "http://g",
+    });
+    expect(ui.queueProjection("integrator", newAuthority).messages).toEqual([
+      expect.objectContaining({
+        commandId: "cmd_new",
+        sessionId: "s_after_restart",
+        state: "queued",
+      }),
+    ]);
+    ui.dispose();
+  });
+
+  it("refuses a name-only cross-session resend when the display name now belongs to another agent", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: {
+        members: [{ ...newOnlineMember, agentId: "a_replacement" }],
+      },
+      runtimes: {
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+          },
+        ],
+      },
+      prompt: (args: unknown) => {
+        promptCalls.push(args as Record<string, unknown>);
+        return acceptedReceipt(args as Record<string, unknown>);
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    await expect(ui.retryQueuedMessage("integrator", "cmd_old")).rejects.toThrow(
+      /matched to the same agent/i,
+    );
+    expect(promptCalls).toHaveLength(0);
+    expect(rowFor(ui, "cmd_old")?.state).toBe("failed");
+    ui.dispose();
+  });
+
+  it("refuses a name-only cross-session resend when the identity moved to another node", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: {
+        members: [{ ...newOnlineMember, remote: true, node: "other-computer" }],
+      },
+      runtimes: {
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+          },
+        ],
+      },
+      prompt: (args: unknown) => {
+        promptCalls.push(args as Record<string, unknown>);
+        return acceptedReceipt(args as Record<string, unknown>);
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    await expect(ui.retryQueuedMessage("integrator", "cmd_old")).rejects.toThrow(
+      /matched to the same agent/i,
+    );
+    expect(promptCalls).toHaveLength(0);
+    ui.dispose();
+  });
+
+  it("watches the successor lane for a checking receipt until it settles", async () => {
+    const recoveryCalls: Array<Record<string, unknown>> = [];
+    let sentClientMessageId = "";
+    const ui = await explicitLaneUi({
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        sentClientMessageId = String(a.clientMessageId);
+        return {
+          disposition: "accepted",
+          sessionId: "s_after_restart",
+          clientMessageId: sentClientMessageId,
+          status: "checking",
+        };
+      },
+      submission_recovery: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        recoveryCalls.push(a);
+        return {
+          sessionId: a.sessionId,
+          sourceGeneration: "gen-1",
+          dismissed: [],
+          entries: [
+            {
+              clientMessageId: sentClientMessageId,
+              text: "please check",
+              operation: "prompt",
+              status: "accepted",
+              lookupSequence: 12,
+              lookupRevision: 12,
+              command: {
+                commandId: "cmd_settled",
+                clientMessageId: sentClientMessageId,
+                sessionId: "s_after_restart",
+                text: "please check",
+                state: "queued",
+                mode: "queue",
+                createdAt: 2,
+                seq: 12,
+                revision: 12,
+                correlationOwned: true,
+              },
+            },
+          ],
+        };
+      },
+    });
+    await ui.retryQueuedMessage("integrator", "cmd_old", oldAuthority);
+    await vi.waitFor(() => {
+      expect(ui.queueProjection("integrator", newAuthority).messages).toEqual([
+        expect.objectContaining({
+          commandId: "cmd_settled",
+          clientMessageId: sentClientMessageId,
+          sessionId: "s_after_restart",
+          state: "queued",
+        }),
+      ]);
+    });
+    expect(recoveryCalls.length).toBeGreaterThan(0);
+    expect(recoveryCalls[0]).toMatchObject({
+      agentId: "a_integrator",
+      sessionId: "s_after_restart",
+      gateway: "http://g",
+    });
+    ui.dispose();
+  });
+
+  it("refuses a name-only resend with no failed-row sessionId when the display name belongs to another agent", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: {
+        members: [{ ...newOnlineMember, agentId: "a_replacement" }],
+      },
+      runtimes: {
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+          },
+        ],
+      },
+      prompt: (args: unknown) => {
+        promptCalls.push(args as Record<string, unknown>);
+        return acceptedReceipt(args as Record<string, unknown>);
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: { ...failedOldRow, sessionId: null },
+      correlationCurrent: true,
+    });
+    await expect(ui.retryQueuedMessage("integrator", "cmd_old")).rejects.toThrow(
+      /matched to the same agent/i,
+    );
+    expect(promptCalls).toHaveLength(0);
+    ui.dispose();
+  });
+
+  it.each([
+    ["offline member", { presence: "offline" }, []],
+    [
+      "stopped runtime",
+      { presence: "online" },
+      [
+        {
+          agentId: "a_integrator",
+          runtimeId: "s_before_restart",
+          active: false,
+          stoppedAt: 5,
+          presence: "offline",
+          harness: "claude",
+        },
+      ],
+    ],
+  ])("refuses a name-only retry onto a unique %s", async (_name, memberOverride, runtimes) => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: GATEWAY_STATUS,
+      threads: { threads: [] },
+      members: {
+        members: [
+          {
+            ...newOnlineMember,
+            sessionId: "s_before_restart",
+            ...memberOverride,
+          },
+        ],
+      },
+      runtimes: { runtimes },
+      prompt: (args: unknown) => {
+        promptCalls.push(args as Record<string, unknown>);
+        return acceptedReceipt(args as Record<string, unknown>);
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    await expect(ui.retryQueuedMessage("integrator", "cmd_old")).rejects.toThrow(
+      /offline or its session stopped/i,
+    );
+    expect(promptCalls).toHaveLength(0);
+    ui.dispose();
+  });
+
+  it("sends a proven name-only successor on the same remote node through the gateway with its node, not local SDK", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      status: { ...GATEWAY_STATUS, gatewayUrl: "bridge://local" },
+      threads: { threads: [] },
+      members: {
+        members: [{ ...newOnlineMember, remote: true, node: "other-computer" }],
+      },
+      runtimes: {
+        runtimes: [
+          {
+            agentId: "a_integrator",
+            runtimeId: "s_before_restart",
+            active: false,
+            stoppedAt: 5,
+            presence: "offline",
+            harness: "claude",
+            remote: true,
+            node: "other-computer",
+          },
+        ],
+      },
+      prompt: (args: unknown) => {
+        const a = args as Record<string, unknown>;
+        promptCalls.push(a);
+        return acceptedReceipt(a);
+      },
+    });
+    (ctx as unknown as { nexus: { connect: () => Promise<object>; retire: () => void } }).nexus = {
+      connect: async () => ({}),
+      retire: () => {},
+    };
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("integrator", "s_before_restart");
+    ui.sessionStream.apply({
+      session: "integrator",
+      runtimeSessionId: "s_before_restart",
+      op: "queue_transition",
+      command: failedOldRow,
+      correlationCurrent: true,
+    });
+    await ui.retryQueuedMessage("integrator", "cmd_old");
+    expect(promptCalls).toHaveLength(1);
+    expect(promptCalls[0]).toMatchObject({
+      node: "other-computer",
+      sessionId: "s_after_restart",
+      message: "please check",
+    });
     ui.dispose();
   });
 });

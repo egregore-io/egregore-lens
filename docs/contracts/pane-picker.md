@@ -25,6 +25,11 @@ type PanePickerContribution = Readonly<{
   icon?: string;
   Icon?: ComponentType<{ className?: string }>;
   category?: string;
+  order?: number;
+  atFirst?: boolean;
+  hue?: "blue" | "violet" | "amber" | "indigo" | "green" | "orange" | "rose";
+  drawing?: string;
+  wake?: () => void;
   capabilities?: readonly string[];
   requiresContext?: PaneContextRequirement;
   open: PanePickerOpenSpec;
@@ -46,7 +51,8 @@ I1. Picker UI renders from `PanePickerContribution` records, not a hard-coded na
 
 Plugin entries inherit their manifest logo through the registered `Icon`
 presentation component ([plugin-logo.md](./plugin-logo.md)); it takes precedence
-over legacy icon names. Without a declared logo, an explicit legacy picker icon
+over legacy icon names, except where one plugin has several entries: these are
+told apart by their own icons. Without a declared logo, an explicit legacy picker icon
 is preserved; otherwise the generic plugin placeholder is used. Native icon
 names are unchanged. Components are registration-time presentation, not durable
 open parameters.
@@ -99,3 +105,25 @@ params ignored) is unchanged by I9. Enforced in `convertSurface`
 tests: `src/ui/workbench/protocol/reviewPickerRetargetTitle.test.ts`,
 `src/ui/workbench/protocol/__tests__/convertSurface.test.ts`,
 `src/ui/workbench/chrome/AppHeader.paneTabTitle.test.tsx`.
+
+I10. The person chooses which entries stand on the page and in which order. The
+choice holds for every project and window of this device. `order` and `atFirst`
+only say where an entry stands before there is a choice. An entry that is
+registered later waits under "Not on this page"; one whose owner is gone is left
+out and keeps its place.
+
+I11. An entry with `"live": true` in the manifest says more about itself through
+`ctx.panePicker.bind(id, source)` (a built-in extension:
+`host.registerPanePicker(entry, source)`). A `PanePickerSource`
+(`src/ui/workbench/protocol/panePickerSource.ts`) gives rows, a number for the
+tab, and what it finds for a typed text. It is read and listened to only while
+the page is mounted, reads from stores its owner already has, and starts no
+timer. The page shows at most three rows.
+
+I12. Pressing a row asks its owner where it leads (`open()`); the pane then turns
+into that window of the same owner. A bound chat that is open somewhere already
+comes to this pane instead of being opened a second time.
+
+I13. A source with `choosesOne` keeps its whole list on this page: its folder's
+last line, or a second press on its tab, shows every row, and the pane turns into
+the one that is pressed. The window itself opens from the typed line.

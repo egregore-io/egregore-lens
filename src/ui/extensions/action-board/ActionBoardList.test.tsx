@@ -104,7 +104,7 @@ describe("a click on a row", () => {
     const onOpen = vi.fn();
     try {
       render(<ActionBoardList items={[ticket("todo")]} scope="p1" onOpen={onOpen} openId={null} />);
-      const row = screen.getByRole("button", { name: "Open T-1 Ticket 1" });
+      const row = screen.getByRole("button", { name: /^Ticket 1/ });
       fireEvent.click(row, { detail: 1 });
       expect(onOpen).not.toHaveBeenCalled();
       fireEvent.click(row, { detail: 2 });

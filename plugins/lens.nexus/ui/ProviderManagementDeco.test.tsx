@@ -18,6 +18,7 @@ import type { NexusSnapshot } from "./store";
 function makeFixtureUi(
   options?: {
     runAgentLifecycleAction?: ReturnType<typeof vi.fn>;
+    statusPatch?: Record<string, unknown>;
   },
 ) {
   const members = [
@@ -40,13 +41,14 @@ function makeFixtureUi(
       online: true,
     },
   ];
-  const snap = {
+  let snap = {
     loading: false,
     gatewayOffline: false,
     status: {
       connected: true,
       gatewayUrl: "http://127.0.0.1:4100",
       writeAuthenticated: true,
+      ...(options?.statusPatch ?? {}),
     },
     members,
     runtimes: [],
@@ -70,11 +72,15 @@ function makeFixtureUi(
   const openSurface = vi.fn();
   const runAgentLifecycleAction =
     options?.runAgentLifecycleAction ?? vi.fn(async () => {});
+  const storeListeners = new Set<() => void>();
 
   const ui = {
     store: {
       getSnapshot: () => snap,
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => {
+        storeListeners.add(listener);
+        return () => storeListeners.delete(listener);
+      },
       refresh: vi.fn(async () => {}),
     },
     ctx: {
@@ -84,7 +90,22 @@ function makeFixtureUi(
     runAgentLifecycleAction,
   } as unknown as NexusUi;
 
-  return { ui, invoke, openSurface, runAgentLifecycleAction };
+  return {
+    ui,
+    invoke,
+    openSurface,
+    runAgentLifecycleAction,
+    setStatus(patch: Record<string, unknown>) {
+      snap = {
+        ...snap,
+        status: {
+          ...((snap as { status?: Record<string, unknown> }).status ?? {}),
+          ...patch,
+        },
+      } as unknown as NexusSnapshot;
+      for (const listener of [...storeListeners]) listener();
+    },
+  };
 }
 
 function makeReadyAccounts() {
@@ -332,6 +353,61 @@ describe("ProviderManagementDeco", () => {
     // Traffic sheet opens from tile
     fireEvent.click(screen.getByRole("button", { name: /Requests today/i }));
     expect(screen.getByTestId("providers-traffic-sheet")).toBeTruthy();
+  });
+
+  it("shows Requests today in bridge mode only with a local Gateway address and follows Gateway on/off while open", async () => {
+    const { ui, setStatus } = makeFixtureUi({
+      statusPatch: { recordingMode: "bridge", gatewayUrl: "bridge://local", localGatewayUrl: null },
+    });
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => makeReadyAccounts(),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    // Bridge without a discovered local Gateway: every traffic surface is hidden.
+    expect(screen.queryByRole("button", { name: /Requests today/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("button", { name: /Requests and rules/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+
+    // Gateway comes on: tile, menu entry and account settings row appear.
+    await act(async () => {
+      setStatus({ localGatewayUrl: "http://127.0.0.1:4100" });
+      await Promise.resolve();
+    });
+    expect(await screen.findByRole("button", { name: /Requests today/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("button", { name: /Requests and rules/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(within(screen.getByTestId("providers-account-sheet")).getByText("Requests today")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // Gateway goes off again while Settings stays open: they disappear again.
+    await act(async () => {
+      setStatus({ localGatewayUrl: null });
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("button", { name: /Requests today/i })).toBeNull();
   });
 
   it("shows the experimental note only on provider cards with two or more accounts", async () => {

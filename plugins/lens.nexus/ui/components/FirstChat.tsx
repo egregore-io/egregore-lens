@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuietLayout } from "@/lib/lensTheme";
 import { humanErrorMessage } from "@/lib/humanErrors";
+import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { missingHarnessHint } from "../harnesses";
 import { useNexusSnapshot } from "../hooks";
 import { isLivePresence, suggestAgentName, type HarnessModel, type LaunchableHarness, type NexusAgentLaunchArgs, type NexusAgentLaunchResult } from "../model";
@@ -163,12 +164,28 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   useEffect(() => {
     if (!projectRuntime || checking) return;
     let disposed = false;
-    void projectRuntime.list().then(result => {
-      if (!disposed) {
+    let timer = 0;
+    let tries = 0;
+    const load = () => {
+      void projectRuntime.list().then(result => {
+        if (disposed) return;
         setProjects(old => [...result.projects, ...old.filter(p => !result.projects.some(r => r.id === p.id))]);
-      }
-    }).catch(err => { if (!disposed) setError(humanErrorMessage(err, "Could not load projects.")); });
-    return () => { disposed = true; };
+      }).catch(err => {
+        if (disposed) return;
+        const raw = err instanceof Error ? err.message : String(err ?? "");
+        const timedOut = isBackendTimeoutError(err) || /timed out/i.test(raw);
+        if (timedOut && tries < 2) {
+          tries += 1;
+          timer = window.setTimeout(load, 2_000);
+          return;
+        }
+        // Background project loading must never greet a new user with a cold-start timeout.
+        if (timedOut) return;
+        setError(humanErrorMessage(err, "Could not load projects."));
+      });
+    };
+    load();
+    return () => { disposed = true; window.clearTimeout(timer); };
   }, [projectRuntime, checking]);
 
   async function createProject(value: string) {
@@ -1068,7 +1085,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
 
   const [presence, setPresence] = useState<Record<string, boolean | null>>({});
   const [pick, setPick] = useState<{ kind: LaunchableHarness; rechecked?: boolean; gateway?: string | null; generation?: string | null } | null>(null);
-  const picking = landing && !isRemoteLensClient() && isLocalGateway(gateway) && !!window.lensElectron?.firstPrograms;
+  const picking = !isRemoteLensClient() && isLocalGateway(gateway) && !!window.lensElectron?.firstPrograms;
   useEffect(() => {
     if (!picking || discovered) return;
     let cancelled = false;
@@ -1108,7 +1125,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
   useEffect(() => {
     if (installer.job) setChoosingAgain(false);
   }, [installer.job]);
-  const firstPaint = landing && !discovered && !installer.remote && isLocalGateway(gateway);
+  const firstPaint = !discovered && !installer.remote && isLocalGateway(gateway);
   const preparing = firstPaint && loading;
   const remoteReady = installer.remote && installer.job?.state === "ready";
   useEffect(() => {
@@ -1174,7 +1191,8 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       ...installer,
       retryAvailability: unconfirmed ? () => checkAgain(n => n + 1) : undefined,
     } : installer : undefined;
-  const waitingForChoice = !!installation && !installation.job && !installation.remote && (landing || choosingAgain);
+  const waitingForChoice = !!installation && !installation.job && !installation.remote &&
+    (landing || choosingAgain || (!choices.length && installer.available !== false && !installer.unsupported));
   useEffect(() => {
     // The page has something to ask after all, or the message may not leave by itself.
     if (opening?.waiting && (!early || problem || pendingInventory || installation || (ready && !loading && !choices.length))) {
@@ -1224,7 +1242,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       return;
     }
     if (loading || !ready || !current()) return;
-    if (installation && !installation.remote && !installation.text && text && (landing || choosingAgain || needsInstall || installation.job) && generation) {
+    if (installation && !installation.remote && !installation.text && text && (landing || choosingAgain || !choices.length || needsInstall || installation.job) && generation) {
       installation.setText(text);
       if (early) installation.queue();
       hold(null);
@@ -1298,12 +1316,7 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       model={model} noModels={noModels} keys={kind === "opencode" ? keys : undefined} localStarting={localStarting} localFirstStart={localFirstStart}
       ownerNotice={!isRemoteLensClient() && isLocalGateway(gateway ?? snapshot.status?.offlineGatewayUrl)
         ? snapshot.localOwnerNotice : null}
-      olderDaemon={localOlderDaemon ? {
-        detectedVersion: localOlderDaemon.detectedVersion,
-        expectedVersion: localOlderDaemon.expectedVersion,
-        pid: localOlderDaemon.pid,
-        reason: localOlderDaemon.reason,
-      } : undefined}
+      olderDaemon={localOlderDaemon ?? undefined}
       incompatibleStore={localIncompatibleStore ? {
         summary: localIncompatibleStore.summary,
         storePath: localIncompatibleStore.storePath,
@@ -1316,8 +1329,8 @@ export function FirstChat({ ui, landing = false, install, onInstall }: {
       (!!choices.length || installer.available !== undefined || !!installer.unsupported || !!installer.error || installer.remote))}
       programs={canInstall ? [...new Set([...choices, ...missing])] : choices}
       earlyPrograms={picking && (preparing || pendingInventory ||
-        (waitingForChoice && !choices.length && !installer.unsupported && !installer.error &&
-          (installer.available === undefined || installer.harnesses.length > 0))) ? {
+        (waitingForChoice && !choices.length && !installer.unsupported &&
+          (installer.available === undefined || !!installer.error || installer.harnesses.length > 0))) ? {
       installer,
       programs: installer.available === undefined ? ["agy", "claude", "codex", "opencode"] : installer.harnesses.map(h => h.kind),
       presence: confirmed ? Object.fromEntries(legacy.map(k => [k, choices.includes(k)])) : presence,

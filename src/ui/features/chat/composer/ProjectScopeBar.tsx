@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ChevronDown, Layers } from "lucide-react";
 import {
   Button,
@@ -7,7 +8,7 @@ import {
 } from "@/ui/design/primitives";
 import type { ChatProjectScopeAction } from "@/ui/workbench/contracts";
 import { useChatContract } from "../chatContractContext";
-import { useBackToText, useComposerFrame } from "./composerFrame";
+import { useBackToText, useComposerControls, useComposerFrame } from "./composerFrame";
 import { useComposerHost } from "./composerHost";
 import {
   ProjectScopeMenuRows,
@@ -34,11 +35,15 @@ export function ProjectScopeChip({ scope }: { scope: ChatProjectScopeAction }) {
   const framed = useComposerFrame() !== null;
   const choices = useProjectChoices(scope);
   const back = useBackToText();
+  // In a small chat the plus menu opens it.
+  const held = useComposerControls()?.project;
+  const { load } = choices;
+  useEffect(() => { if (held?.open) void load(); }, [held?.open, load]);
   if (folded) return null;
   const label = projectScopeLabel(scope, choices.choices);
   const disabled = Boolean(scope.disabledReason);
   return (
-    <DropdownMenu onOpenChange={(open) => { if (open) void choices.load(); }}>
+    <DropdownMenu open={held?.open} onOpenChange={(open) => { if (held) held.setOpen(open); else if (open) void load(); }}>
       {/* A disabled picker never opens: the reason is its whole content. */}
       <DropdownMenuTrigger asChild disabled={disabled}>
         <Button

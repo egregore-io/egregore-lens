@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, ChevronsUpDown, Folder, Inbox, Info, PanelsTopLeft, X } from "lucide-react";
+import { Folder, Inbox, Info, PanelsTopLeft, X } from "lucide-react";
 import { usePhonePreview } from "@/lib/phoneHistory";
+import { PhonePill } from "@/ui/design/patterns/phone";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
 import { PhoneTitleSlot } from "../frame/phoneTitleSlot";
@@ -13,7 +14,7 @@ const PHONE_STATUS_RENAMES: Record<string, string> = {
   held: "Paused",
   "status unknown": "Status unavailable",
   working: "Working",
-  idle: "Idle",
+  idle: "Quiet",
   "waiting on you": "Waiting on you",
   offline: "Offline",
   unreachable: "Unreachable",
@@ -31,29 +32,35 @@ export function formatPhoneAgentSubtitle(subtitle: string): string {
     .join(" · ");
 }
 
-export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brief, files, tabs, forward, marks }: {
+export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brief, files, tabs }: {
   agent: NonNullable<SurfaceHeaderIdentity["phoneAgent"]>;
   surfaceId: string; title: string; identity: SurfaceHeaderIdentity;
   items?: readonly SurfaceHeaderItem[];
-  brief?: () => void; files(): void; tabs(): void; forward?: () => void;
-  /** Status marks the surface keeps in the phone head (items with `phone`). */
-  marks?: ReactNode;
+  brief?: () => void; files(): void; tabs(): void;
 }) {
   const [sheet, setSheet] = useState<"settings" | "switcher" | null>(null);
   const open = sheet === "settings";
+  // Opened by a tap on the name it opens out of it; a swipe lets it come from below.
+  const from = useRef<Element | null>(null);
+  const show = (next: "settings" | "switcher", event?: { currentTarget: Element }) => {
+    from.current = event?.currentTarget ?? null;
+    setSheet(next);
+  };
+  const showRef = useRef(show);
+  showRef.current = show;
   const [seat, setSeat] = useState<HTMLElement | null>(null);
   const [stopping, setStopping] = useState(false);
   const switcher = agent.switcher;
   const seen = switcher?.seen;
   useEffect(() => { seen?.(); }, [seen]);
-  const follow = useSwitcherFollow(() => setSheet("switcher"));
+  const follow = useSwitcherFollow(() => showRef.current("switcher"));
   const swipe = useHeaderSwipe(follow);
   const hasSwitcher = !!switcher;
   const controls = useMemo(() => ({
-    open: () => setSheet("settings"),
+    open: (event?: { currentTarget: Element }) => showRef.current("settings", event),
     close: () => { setSheet(null); setStopping(false); },
     target: open ? seat : null,
-    ...(hasSwitcher ? { switcher: { open: () => setSheet("switcher"), swipe } } : {}),
+    ...(hasSwitcher ? { switcher: { open: (event?: { currentTarget: Element }) => showRef.current("switcher", event), swipe } } : {}),
   }), [open, seat, hasSwitcher, swipe]);
   usePhonePreview(sheet !== null, controls.close);
   function run(action?: () => void) { controls.close(); action?.(); }
@@ -64,16 +71,11 @@ export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brie
   return <>
     <PhoneTitleSlot surfaceId={surfaceId} title={title} mark={identity.mark} agent={controls} />
     {switcher ?
-      <button className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog"
-        aria-label={"Switch agent: " + title} onClick={controls.switcher!.open} {...swipe}>
-        {identity.mark}<strong>{title}</strong><ChevronsUpDown className="lens-phone-switch-cue" aria-hidden="true" />
-      </button> :
-      <button className="lens-phone-identity" aria-label={"Agent settings: " + title} onClick={controls.open}>
-        {identity.mark}<strong>{title}</strong>
-      </button>}
-    {marks}
-    <button aria-label="Forward" disabled={!forward} onClick={forward}><ArrowRight /></button>
-    {open && <PhoneSheet label={title} subtitle={formatPhoneAgentSubtitle(agent.subtitle)} mark={identity.mark} onClose={controls.close}>
+      <PhonePill className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog" mark={identity.mark} title={title}
+        aria-label={"Switch agent: " + title} onClick={controls.switcher!.open} {...swipe} /> :
+      <PhonePill className="lens-phone-identity" mark={identity.mark} title={title}
+        aria-label={"Agent settings: " + title} onClick={controls.open} />}
+    {open && <PhoneSheet from={from.current} label={title} subtitle={formatPhoneAgentSubtitle(agent.subtitle)} mark={identity.mark} onClose={controls.close}>
       <div className="lens-agent-settings">
         {agent.settings}
         <div ref={setSeat} />
@@ -96,7 +98,7 @@ export function PhoneAgentTitle({ agent, surfaceId, title, identity, items, brie
       </div>
     </PhoneSheet>}
     {switcher && sheet === "switcher" &&
-      <PhoneSheet label="Switch agent" subtitle={switcher.subtitle} onClose={controls.close}>
+      <PhoneSheet from={from.current} label="Switch agent" subtitle={switcher.subtitle} onClose={controls.close}>
         {switcher.render(switcherControls)}
       </PhoneSheet>}
     {switcher && follow.state && <SwitcherFollow follow={follow} switcher={switcher} />}

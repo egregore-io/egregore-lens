@@ -753,7 +753,10 @@ export function useFileOwnership({
       }));
       if (live.current !== visit) {
         sayUnsent(discussionName({ kind: "file", path: shown }),
-          results.flatMap(({ failed }) => failed.map((item) => ({ ...item, ok: false }))), results.flatMap(({ unreachable }) => unreachable));
+          results.flatMap(({ failed, pending }) => [
+            ...failed.map(item => ({ ...item, ok: false })),
+            ...(pending ?? []).map(label => ({ label, ok: false, pending: true as const, error: null })),
+          ]), results.flatMap(({ unreachable }) => unreachable));
       }
       if (typeof sender.listFileUnsent === "function") {
         void readUnsent(visit);

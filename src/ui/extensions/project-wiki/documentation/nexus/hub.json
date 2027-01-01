@@ -1,0 +1,968 @@
+{
+ "pages": [
+  {
+   "id": "hub",
+   "documentation": "hub",
+   "name": "What the hub does",
+   "title": "The MCP hub",
+   "lead": "Agents use tools through one server that Nexus runs for all of them. You decide there which agent may use what.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "hub"
+      },
+      {
+       "kind": "text",
+       "words": "Without the hub every agent would start its own copy of every tool server, and each program would need the keys in its own settings. Ten agents with a browser would be ten browsers."
+      }
+     ]
+    },
+    {
+     "id": "lazy",
+     "title": "Started when needed",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A tool server is started with the first call and ended when nobody has used it for a while. All agents share the one that runs. Until somebody needs a browser, no browser runs."
+      }
+     ]
+    },
+    {
+     "id": "without",
+     "title": "Without the hub",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Agents then have only the tools from their own settings, and each one starts its own servers. Set ",
+        {
+         "code": "NEXUS_MCP_HUB_REQUIRED=1"
+        },
+        " if an agent must not start in that case. Where this is set is told on the page ",
+        {
+         "page": "proxy",
+         "text": "What the proxy does"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Rules",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/grants.rs"
+          }
+         ]
+        ],
+        [
+         "Passes of the agents",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/tokens.rs"
+          }
+         ]
+        ],
+        [
+         "Keys",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/vault.rs"
+          }
+         ]
+        ],
+        [
+         "Starting the tools",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/upstream.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hubmay",
+   "documentation": "hub",
+   "name": "Who may use what",
+   "title": "Who may use what",
+   "lead": "You decide for everybody, for one agent, for a whole server or for a single tool.",
+   "parts": [
+    {
+     "id": "set",
+     "title": "Allow and forbid",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus mcp-hub revoke worker playwright          # worker gets no browser\nnexus mcp-hub grant  worker notes/search         # but this one tool\nnexus mcp-hub effective worker                   # what it has now, and why\nnexus mcp-hub reset  worker                      # back to the usual rule"
+      },
+      {
+       "kind": "text",
+       "words": "A running agent notices it at once. The list of its tools is sent anew, and a tool that you have taken away is refused at the next call."
+      }
+     ]
+    },
+    {
+     "id": "order",
+     "title": "Which rule counts",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The hub goes through the rules in this order and stops at the first that fits:"
+      },
+      {
+       "kind": "steps",
+       "steps": [
+        {
+         "title": "Switched off for everybody",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "The server or the tool is off. Nothing can override that."
+          }
+         ]
+        },
+        {
+         "title": "Forbidden for this agent",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "One no is enough, for all tools, for the server or for the tool."
+          }
+         ]
+        },
+        {
+         "title": "Allowed for this agent",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Again for the tool, the server or everything."
+          }
+         ]
+        },
+        {
+         "title": "No rule",
+         "blocks": [
+          {
+           "kind": "text",
+           "words": "Agents on this computer may by default (unless strict allowlist mode is turned on); agents of another computer may not."
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "kind": "text",
+       "words": [
+        "A rule belongs to the agent and not to its name. If you rename ",
+        {
+         "code": "worker"
+        },
+        ", its rules go with it."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "who",
+     "title": "How the hub knows the agent",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "At its start an agent gets a pass for the hub. The hub keeps only a print of it. If somebody finds the file with the prints, they cannot use a tool with it. A connection is bound to the agent that opened it, so another agent cannot go on with it."
+      }
+     ]
+    },
+    {
+     "id": "audit",
+     "title": "Who changed what",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus mcp-hub audit"
+      },
+      {
+       "kind": "text",
+       "words": "Each change of a rule is kept for 14 days, with the one who made it."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Rules",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/grants.rs"
+          }
+         ]
+        ],
+        [
+         "Passes",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/tokens.rs"
+          }
+         ]
+        ],
+        [
+         "Connections",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/src/session.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hubadd",
+   "documentation": "hub",
+   "name": "Add tools",
+   "title": "Add tools",
+   "lead": "There are three ways: a server that you start here, one on the internet, and a tool of your own program.",
+   "parts": [
+    {
+     "id": "which",
+     "title": "Which way?",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "You have",
+        "Way"
+       ],
+       "rows": [
+        [
+         "An MCP server as a program",
+         "The hub starts it and speaks with it over its input and output"
+        ],
+        [
+         "An address of an MCP server",
+         "The hub calls it over HTTP"
+        ],
+        [
+         "A program of your own that runs anyway",
+         [
+          {
+           "page": "sdktools",
+           "text": "SDK: Give agents a tool"
+          }
+         ]
+        ],
+        [
+         "A plugin of Nexus",
+         [
+          "The point ",
+          {
+           "code": "mcp.tools"
+          },
+          " in its manifest"
+         ]
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "take",
+     "title": "Take over servers you already have",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Servers from the settings of Claude or Codex can be taken over. The hub then runs them once for all. Your files are not changed. Only the agents that had the server before get it at first; you decide who else may use it."
+      }
+     ]
+    },
+    {
+     "id": "keys",
+     "title": "Keys of the tools",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A tool that signs in somewhere needs a key. On Linux it lies in the protected store of your system, on Windows and Mac in an encrypted file in the folder of Nexus. The hub puts it on at the last moment. The agent gets the result, and cannot give away what it has never seen."
+      }
+     ]
+    },
+    {
+     "id": "plugin",
+     "title": "From a plugin",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Any program that speaks MCP can be added, on this computer or over the network. A plugin of Nexus can bring tools too. It names the point ",
+        {
+         "code": "mcp.tools"
+        },
+        " in its manifest and a word its tools begin with:"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "JSON",
+       "text": "\"provides\": [\n  { \"point\": \"mcp.tools\", \"rpc\": \"tide.tools\", \"toolPrefix\": \"tide__\", \"timeoutMs\": 5000, \"failMode\": \"closed\" }\n]"
+      },
+      {
+       "kind": "text",
+       "words": "Nobody has to restart. Running agents are notified that the list changed and see the new tool the next time they ask for it."
+      }
+     ]
+    },
+    {
+     "id": "browser",
+     "title": "The browser",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "One browser serves all agents. Each agent has a room of its own in it, with its own sign-ins and pages. It cannot see or close the pages of another. The room is cleared ten minutes after the last use, and when the last room is empty, the browser ends."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Servers as programs",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/upstream.rs"
+          }
+         ]
+        ],
+        [
+         "Servers over HTTP",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/src/upstream_http.rs"
+          }
+         ]
+        ],
+        [
+         "Taking over",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/src/adopted.rs"
+          }
+         ]
+        ],
+        [
+         "Browser",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/src/browser_pool.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hubwrong",
+   "documentation": "hub",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "Two commands answer most questions: what the hub thinks of itself, and what an agent may do.",
+   "parts": [
+    {
+     "id": "look",
+     "title": "Where to look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus mcp-hub status\nnexus mcp-hub doctor\nnexus mcp-hub effective worker"
+      }
+     ]
+    },
+    {
+     "id": "signs",
+     "title": "What you see",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         "A tool is missing in the list",
+         "Forbidden, switched off, or its server does not start",
+         [
+          {
+           "code": "effective"
+          },
+          " names the rule"
+         ]
+        ],
+        [
+         "\"not allowed to call\"",
+         "The agent still knew the tool, but may not use it any more",
+         "Allow it, or leave it so"
+        ],
+        [
+         "The first call takes long",
+         "The server is started only now",
+         "Nothing. The next calls are quick"
+        ],
+        [
+         "A sign-in is asked again after a restart",
+         "The protected store of the system was locked when the hub started",
+         [
+          "Unlock it, then ",
+          {
+           "code": "nexus mcp-hub restart"
+          }
+         ]
+        ],
+        [
+         "A tool of your own program disappears",
+         "The program has ended or not answered for 30 seconds",
+         "Start it again. It registers itself"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Health and commands",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/src/cli.rs"
+          }
+         ]
+        ],
+        [
+         "Protected store",
+         [
+          {
+           "file": "core/crates/nexus-mcp-hub/src/vault.rs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hubdev",
+   "documentation": "hub",
+   "name": "Change the hub",
+   "title": "Change the hub",
+   "lead": "The hub is part of the repository of Nexus and a program of its own.",
+   "parts": [
+    {
+     "id": "parts",
+     "title": "Its parts",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Part",
+        "What it does"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "http.rs"
+          }
+         ],
+         "The door for agents. Speaks MCP and nothing else; there is no way to change rules here"
+        ],
+        [
+         [
+          {
+           "code": "grants.rs"
+          }
+         ],
+         "The rules, asked for the list and for each call"
+        ],
+        [
+         [
+          {
+           "code": "upstream.rs"
+          },
+          ", ",
+          {
+           "code": "upstream_http.rs"
+          }
+         ],
+         "Starts and calls servers"
+        ],
+        [
+         [
+          {
+           "code": "dynamic.rs"
+          }
+         ],
+         "Tools of running programs"
+        ],
+        [
+         [
+          {
+           "code": "vault.rs"
+          }
+         ],
+         "Keys"
+        ],
+        [
+         [
+          {
+           "code": "builtin_bus.rs"
+          }
+         ],
+         "The tools of Nexus itself, such as writing a message"
+        ]
+       ]
+      },
+      {
+       "kind": "text",
+       "words": "Rules can only be changed through Nexus, never over the door for agents. So an agent that finds the address of the hub cannot give itself a right."
+      }
+     ]
+    },
+    {
+     "id": "true",
+     "title": "What must stay true",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "A no always wins, also over a more exact yes.",
+        "An agent is recognised by its pass. What it writes into the fields of a call about itself is ignored.",
+        "A key appears in no list, no log and no argument.",
+        "When a server is ended, everything it has started ends with it.",
+        "The hub knows no single app. A tool of an app is a tool like any other."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "scripts/check rust -p nexus-mcp-hub"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "For the rules begin with ",
+        {
+         "code": "tests/hub_sole_grant_authority.rs"
+        },
+        ", for servers with ",
+        {
+         "code": "tests/hub_2a.rs"
+        },
+        ", for the browser with ",
+        {
+         "code": "tests/browser_pool_2d.rs"
+        },
+        "."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The manifest",
+         [
+          {
+           "code": "core/crates/nexus-mcp-hub/nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "How a change gets in",
+         [
+          {
+           "page": "change",
+           "text": "Changing Nexus"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "hub": {
+   "says": "One server for all tools. An agent sees only what it may use, and never holds the key to a tool.",
+   "height": 350,
+   "zones": [
+    {
+     "name": "MCP hub, a program of its own",
+     "x": 26,
+     "y": 0,
+     "w": 46,
+     "h": 350
+    }
+   ],
+   "parts": {
+    "ag": {
+     "name": "Agent",
+     "note": "holds a pass of its own",
+     "sign": "term",
+     "tone": "agent",
+     "x": 0,
+     "y": 120,
+     "w": 20,
+     "h": 62,
+     "says": "Its pass says which agent it is, and nothing else. The hub keeps only a print of the pass, never the pass itself.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/tokens.rs"
+     ]
+    },
+    "who": {
+     "name": "Who is it?",
+     "sign": "key",
+     "tone": "check",
+     "x": 31,
+     "y": 34,
+     "w": 16,
+     "h": 56,
+     "says": "The pass is compared with its print. The name of an agent does not count, because names can change.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/tokens.rs"
+     ]
+    },
+    "may": {
+     "name": "May it?",
+     "sign": "check",
+     "tone": "check",
+     "x": 52,
+     "y": 34,
+     "w": 16,
+     "h": 56,
+     "says": "Asked twice: when the agent wants the list of tools, and again for each use. A no always wins over a yes.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/grants.rs"
+     ]
+    },
+    "run": {
+     "name": "Tools",
+     "note": "started when somebody needs them",
+     "sign": "plug",
+     "main": true,
+     "x": 31,
+     "y": 136,
+     "w": 37,
+     "h": 62,
+     "says": "A tool server runs once for all agents. It starts with the first use and ends after being unused past its idle limit.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/upstream.rs"
+     ]
+    },
+    "vault": {
+     "name": "Vault",
+     "note": "keys and sign-ins of the tools",
+     "sign": "store",
+     "tone": "kept",
+     "x": 31,
+     "y": 252,
+     "w": 37,
+     "h": 62,
+     "says": "On Linux the protected store of the system, on Windows and Mac an encrypted file. The hub puts the key on when it calls the tool. No agent and no log ever sees it.",
+     "files": [
+      "core/crates/nexus-mcp-hub/src/vault.rs"
+     ]
+    },
+    "app": {
+     "name": "Your app",
+     "note": "brings its own tools",
+     "sign": "win",
+     "tone": "yours",
+     "x": 80,
+     "y": 34,
+     "w": 20,
+     "h": 56,
+     "says": "An app or a plugin can offer tools too, for example reading and changing a task on its board."
+    },
+    "br": {
+     "name": "Browser",
+     "note": "one for all agents",
+     "sign": "win",
+     "tone": "outside",
+     "x": 80,
+     "y": 139,
+     "w": 20,
+     "h": 56,
+     "says": "Each agent has pages of its own in it and cannot reach those of another."
+    },
+    "out": {
+     "name": "Other servers",
+     "note": "over the network",
+     "sign": "cloud",
+     "tone": "outside",
+     "x": 80,
+     "y": 255,
+     "w": 20,
+     "h": 56,
+     "says": "Any MCP server you add."
+    }
+   },
+   "lines": [
+    {
+     "from": "ag",
+     "to": "who",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "who",
+     "to": "may",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "may",
+     "to": "run",
+     "word": "yes",
+     "sides": "bt",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      10,
+      0
+     ],
+     "shift": [
+      3,
+      0
+     ]
+    },
+    {
+     "from": "vault",
+     "to": "run",
+     "word": "key",
+     "sides": "tb",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      3,
+      0
+     ]
+    },
+    {
+     "from": "run",
+     "to": "app",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "run",
+     "to": "br",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "run",
+     "to": "out",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "An agent uses a tool",
+     "steps": [
+      [
+       "ag",
+       "asks to read a task.",
+       "read task"
+      ],
+      [
+       "who",
+       "knows the pass: this is builder.",
+       "builder"
+      ],
+      [
+       "may",
+       "says yes for this agent and this tool.",
+       "yes"
+      ],
+      [
+       "run",
+       "starts the tool, if it is not running.",
+       "read task"
+      ],
+      [
+       "app",
+       "answers.",
+       "task"
+      ],
+      [
+       "run",
+       "hands the answer back.",
+       "task"
+      ],
+      [
+       "ag",
+       "has it.",
+       "task"
+      ]
+     ]
+    },
+    {
+     "name": "A tool with a key",
+     "steps": [
+      [
+       "ag",
+       "asks for something outside.",
+       "search"
+      ],
+      [
+       "who",
+       "knows the pass.",
+       "builder"
+      ],
+      [
+       "may",
+       "says yes.",
+       "yes"
+      ],
+      [
+       "vault",
+       "gives the key to the hub.",
+       "key"
+      ],
+      [
+       "run",
+       "puts it on.",
+       "search"
+      ],
+      [
+       "out",
+       "sees a signed request.",
+       "search"
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

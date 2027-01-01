@@ -287,4 +287,36 @@ describe("lane inbox read state", () => {
     expect(reads.get("a1", "s1")).toMatchObject({ since: 9_000 });
     expect(invoke).toHaveBeenCalledTimes(1);
   });
+
+  it("makes no Gateway call while it is unsettled whether the agent is on this computer", async () => {
+    const backend = fakeBackend();
+    const store = fakeStore(snapshot({ connected: false, gatewayUrl: null } as never, 0));
+    const reads = new LaneInboxReads({ invoke: backend.invoke, store, now: () => 7_000 });
+    reads.ensure("a1", "s1");
+    reads.resolveTimes("owner", [{ id: "m_dated", sender: null, thread: null }]);
+    await settle();
+    expect(backend.calls).toEqual([]);
+    expect(reads.get("a1", "s1")).toBeNull();
+    store.set(snapshot());
+    reads.ensure("a1", "s1");
+    await settle();
+    expect(backend.calls.filter(([command]) => command === "inbox_marks")).toHaveLength(1);
+    expect(reads.get("a1", "s1")).toMatchObject({ since: 1_500 });
+  });
+
+  it("keeps inbox reads local in bridge mode without asking the Gateway", async () => {
+    const backend = fakeBackend();
+    const reads = new LaneInboxReads({
+      invoke: backend.invoke,
+      store: fakeStore(snapshot({ recordingMode: "bridge", gatewayUrl: A })),
+      now: () => 7_000,
+    });
+    reads.ensure("a1", "s1");
+    reads.resolveTimes("owner", [{ id: "m_dated", sender: null, thread: null }]);
+    reads.markRead("a1", "s1", ["m_dated"]);
+    await settle();
+    expect(backend.calls).toEqual([]);
+    expect(reads.get("a1", "s1")).toMatchObject({ since: 7_000 });
+    expect(reads.get("a1", "s1")!.read.has("m_dated")).toBe(true);
+  });
 });

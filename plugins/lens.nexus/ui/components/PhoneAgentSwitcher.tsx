@@ -8,6 +8,7 @@ import { NewsRings, Rings } from "@/ui/design/motion/Rings";
 import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Check, Search, Settings2 } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
+import { GatewayOfflineMark, phoneGatewayOffline } from "./StatusBanner";
 import { Identicon } from "../identicon";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention } from "../laneAttention";
 import { resolveAgentActivity } from "../agentActivity";
@@ -82,7 +83,7 @@ export function switcherRecent(
 function useSwitcherRoster(ui: NexusUi) {
   const snapshot = useNexusSnapshot(ui.store);
   const gateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl?.trim() || null : null;
-  const offline = Boolean(snapshot.gatewayOffline);
+  const offline = phoneGatewayOffline(snapshot) || Boolean(snapshot.gatewayOffline);
   const base = useMemo(() => switcherOrder(snapshot.members), [snapshot.members]);
   return { snapshot, gateway, offline, base };
 }
@@ -173,6 +174,7 @@ export function PhoneAgentSwitcher({ ui, current, close, settings }: {
 
   return (
     <div className="lens-agent-switcher">
+      {phoneGatewayOffline(snapshot) && <GatewayOfflineMark phone onRetry={() => void ui.store.refresh()} />}
       <label className="lens-agent-switcher-search">
         <Search aria-hidden="true" />
         <input type="search" value={query} placeholder="Search agents" aria-label="Search agents"
@@ -223,7 +225,7 @@ export function switcherRowLine(member: NexusMember, waiting: number, offline: b
   const work = member.currentWork?.trim();
   if (work) return work;
   if (waiting > 0 || activity.laneState.id === "waiting") return "Waiting on you";
-  return activity.working ? "Working" : "Idle";
+  return activity.working ? "Working" : "Quiet";
 }
 
 function SwitcherRow({ member, current, waiting, unread, offline, onPick, onSettings }: RowProps) {
@@ -237,7 +239,7 @@ function SwitcherRow({ member, current, waiting, unread, offline, onPick, onSett
     : activity.inactiveVeto ? "offline"
     : activity.working ? "working" : "idle";
   const line = switcherRowLine(member, waiting, offline);
-  const presenceOnly = ["Working", "Idle", "Offline", "Unreachable"].includes(line);
+  const presenceOnly = ["Working", "Quiet", "Offline", "Unreachable"].includes(line);
   const activate = () => onPick(member);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -267,7 +269,7 @@ function SwitcherRow({ member, current, waiting, unread, offline, onPick, onSett
         <span className="lens-agent-switcher-trail">
           <NewsRings count={!unread ? 0 : unread.kind === "count" ? unread.count : 1}>
           {unread ? unread.kind === "count"
-            ? <span className="lens-agent-switcher-pill" aria-label={`${unread.count} unread`}>{unread.count}</span>
+            ? <span className="lens-agent-switcher-pill" aria-label={`${unread.count} unread`}><bdi>{unread.count}</bdi></span>
             : <span className="lens-agent-switcher-dot" aria-label="Unread messages" />
             : null}
           </NewsRings>

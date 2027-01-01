@@ -59,6 +59,8 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   /** Optional instance mark. Keep the contribution icon until identity is verified. */
   TabMark?: ComponentType<{ pane: WorkbenchPane; fallback: ReactNode }>;
+  /** The mark of one open thing. It stands beside the icon, and a theme decides which of them is seen. */
+  TabSign?: ComponentType<{ params: Readonly<Record<string, unknown>> }>;
   /** Optional live tab activity indicator rendered even while the tab is inactive/unmounted. */
   TabStatus?: ComponentType<{ pane: WorkbenchPane }>;
   /** Optional dynamic tab title bridge used when a surface takes the whole screen. */

@@ -1,3 +1,5 @@
+import { hasRecordedOperatorOrigin } from "./injectedSystemNotice";
+import { programWords } from "./programWords";
 // Live agent peek session bridge for Nexus @agent references.
 // Projects real sessionStream rows, running tool calls, hookRequests, and
 // exact-session prompt/open actions with zero fabricated state.
@@ -476,9 +478,9 @@ export function createNexusAgentPeekSession(
       if (row.evidence || row.authorKind === "evidence") continue;
       if (row.channel === "reasoning" || row.channel === "compaction" || row.channel === "command") continue;
       if (row.tool) continue;
-      let text = row.body;
+      let text = row.mine ? row.body : programWords(row.body, true);
       let aside = false;
-      if (row.mine) {
+      if (row.mine && !hasRecordedOperatorOrigin(row)) {
         if (hasPastedContentWrapper(text)) {
           text = unwrapPastedContent(text);
         }

@@ -77,7 +77,13 @@ export function TranscriptStill({ still }: { still: RefObject<ChatStill | null> 
     const taken = still.current;
     if (!taken?.messages || !place.current) return;
     place.current.replaceChildren(taken.messages, ...taken.over ?? []);
-    taken.messages.scrollTop = taken.scrollTop;
+    const { messages, scrollTop } = taken;
+    const scroll = () => { messages.scrollTop = scrollTop; };
+    if (typeof ResizeObserver === "undefined") return scroll();
+    // After the browser has laid out the page and before it draws. Here it would lay out the new chat just for this.
+    const placed = new ResizeObserver(() => { placed.disconnect(); scroll(); });
+    placed.observe(messages);
+    return () => placed.disconnect();
   }, [still]);
   return <section ref={place} className="lens-copilot lens-chat-shell-history lens-chat-still" aria-hidden="true" {...{ inert: "" }} />;
 }

@@ -364,26 +364,28 @@ describe("Bug 2 — augment lock handling is restorative (captures + restores pr
 
 describe("view activation composition helpers", () => {
   it("detects active main surfaces from composition seed identity", () => {
-    const view = getWorkbenchView("settings");
+    const view = getWorkbenchView("coding");
     expect(view).toBeTruthy();
     const composition = viewCompositionForView(view!);
     const ids = createIdFactory();
     const defaultLayout = createDefaultLayout(ids);
-    const settingsLayout = replaceRegionSurface(
+    const codingLayout = replaceRegionSurface(
       defaultLayout,
       "main",
       {
-        kind: "settings",
+        kind: "extension",
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
         navProvenance: markNavDriven("to"),
-        surfaceId: "settings",
-        title: "Settings",
+        surfaceId: "extension:lens.projects:project-coding:main",
+        title: "Coding Mode",
       },
       ids,
     ).state;
 
     expect(viewMainSurfacePresent(composition, defaultLayout)).toBe(false);
-    expect(viewMainSurfacePresent(composition, settingsLayout)).toBe(true);
-    const restored = deserializeLayout(serializeLayout(settingsLayout));
+    expect(viewMainSurfacePresent(composition, codingLayout)).toBe(true);
+    const restored = deserializeLayout(serializeLayout(codingLayout));
     expect(restored).toBeTruthy();
     expect(viewMainSurfacePresent(composition, restored!)).toBe(true);
   });
@@ -405,7 +407,7 @@ describe("view activation composition helpers", () => {
   });
 
   it("prefers a valid restore snapshot and falls back only when it is unusable", () => {
-    const view = getWorkbenchView("settings");
+    const view = getWorkbenchView("coding");
     expect(view).toBeTruthy();
     const composition = viewCompositionForView(view!);
     const ids = createIdFactory();
@@ -427,7 +429,7 @@ describe("view activation composition helpers", () => {
   });
 
   it("does not capture takeover-owned left panes as the previous workspace", () => {
-    const view = getWorkbenchView("settings");
+    const view = getWorkbenchView("coding");
     expect(view).toBeTruthy();
     const composition = viewCompositionForView(view!);
     const slots: Pick<WorkbenchSlots, "left"> = {
@@ -435,11 +437,11 @@ describe("view activation composition helpers", () => {
         {
           active: false,
           chrome: "rail",
-          componentId: "settings_nav",
-          id: "pane-settings-nav",
-          kind: "settings",
+          componentId: "extension:lens.projects:project-coding-files",
+          id: "extension:lens.projects:project-coding-files:left",
+          kind: "extension",
           slot: "left",
-          title: "Settings",
+          title: "Files",
         },
         {
           active: false,

@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { OneOf, RowGroup, SettingLine, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { useEffect, useRef, useState } from "react";
 import type { ProjectClosePolicy, ProjectSyncConfig } from "@/runtime/types/projects";
@@ -61,10 +62,13 @@ export function ProjectSync({ pluginId, name, workspace = false }: { pluginId: s
   const replica = data?.mode === "local_only" ? "Local copy" : data?.replicaStatus || "No replica connected";
   const lastSync = data?.lastSyncMs ? new Date(data.lastSyncMs).toLocaleString() : "Never synced";
   const words = useSettingsLook()?.rows["projects-sync"];
+  const offeredModes = (["local_only", "egregore_sync", "self_hosted"] as const).filter(
+    (mode) => egregoreChatEnabled || mode !== "egregore_sync",
+  );
   if (workspace && words) return <RowGroup after="Going back to this computer only keeps everything. Action Board has its own setting.">
     <SettingLine label="Sync mode" rowId="projects-sync" stacked>
       {data ? <OneOf label={words.label ?? name} value={data.mode} disabled={busy} onChange={mode => void write(door => door.setSyncConfig?.(pluginId, mode))}
-        options={(["local_only", "egregore_sync", "self_hosted"] as const).map(mode => ({ value: mode, label: words.options?.[mode] ?? mode }))} />
+        options={offeredModes.map(mode => ({ value: mode, label: words.options?.[mode] ?? mode }))} />
         : error ? "Unavailable" : null}
     </SettingLine>
     {data && <>
@@ -81,8 +85,11 @@ export function ProjectSync({ pluginId, name, workspace = false }: { pluginId: s
         void write(door => door.setSyncConfig?.(pluginId, mode));
       }}>
         {!data && <option value="">Unavailable</option>}
+        {data && !offeredModes.includes(data.mode) ? (
+          <option value={data.mode} hidden disabled />
+        ) : null}
         <option value="local_only">Local only</option>
-        <option value="egregore_sync">Egregore Sync</option>
+        {egregoreChatEnabled && <option value="egregore_sync">Hosted</option>}
         <option value="self_hosted">Self-hosted</option>
       </select>
     </label>

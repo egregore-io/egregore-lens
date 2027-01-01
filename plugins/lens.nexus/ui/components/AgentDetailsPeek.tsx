@@ -136,7 +136,7 @@ function deriveState(input: {
   if (input.compaction) return { tone: "compacting", label: "Compacting" };
   if (input.stopped || input.presence === "offline") return { tone: "offline", label: "Offline" };
   if (input.presence === "busy") return { tone: "busy", label: "Working" };
-  if (isLivePresence(input.presence)) return { tone: "online", label: "Idle" };
+  if (isLivePresence(input.presence)) return { tone: "online", label: "Quiet" };
   return { tone: "offline", label: humanAgentStatusLabel(input.presence, "Unknown") };
 }
 

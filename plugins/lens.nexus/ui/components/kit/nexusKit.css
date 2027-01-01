@@ -208,6 +208,7 @@ button.nx-list-row:disabled {
   align-items: center;
   gap: var(--lens-space-2);
 }
+.nx-list-said { color: var(--lens-text-muted); font-size: var(--lens-text-xs); }
 .nx-list-chevron {
   flex: none;
   color: var(--lens-text-secondary);
@@ -732,4 +733,22 @@ button.nx-list-row:disabled {
 .nx-removed-devices em { margin-inline-start: 0.3125rem; font-style: normal; color: var(--lens-text-faint); }
 @container lens-set-page (max-width: 35rem) {
   .nx-memory-now { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+}
+
+/* On the phone: no plates, but quiet headings and the rows of every list. */
+html[data-lens-phone] .nx-page {
+  box-sizing: border-box; width: auto; max-width: none; margin: 0; padding: 0 var(--phone-side) 32px; background: none; color: var(--lens-text-readable); font-size: var(--phone-read);
+  &[data-phone-scroll] { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+  & > .lens-phone-title { margin-inline: calc(var(--phone-side) * -1); }
+  & .nx-page-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 8px; margin: 4px 0 8px; }
+  & .lens-button:not([data-lens-size^="icon"]) { min-height: var(--phone-press); border-radius: var(--lens-radius-full); padding-inline: 16px; font-size: 0.96875rem; }
+  & .lens-button[data-lens-size^="icon"] { width: var(--phone-press); height: var(--phone-press); }
+  & .nx-panel { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  & .nx-panel-head { min-height: var(--phone-press); margin: calc(var(--phone-group-above) - 12px) 0 0; padding: 0; border: 0; & h2 { color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; letter-spacing: 0; } }
+  & .nx-list-row { min-height: var(--phone-row); padding: 6px 0; border: 0; border-radius: 0; background: none; gap: var(--phone-lead); }
+  & .nx-list-text { line-height: 1.28; & strong { font-size: var(--phone-name); font-weight: 520; } & small { font-size: var(--phone-small); } }
+  & .nx-kv { min-height: 48px; padding: 6px 0; border: 0; }
+  & .nx-tabs { flex-wrap: nowrap; gap: 20px; height: 48px; margin: 2px calc(var(--phone-side) * -1) 4px; padding: 0 var(--phone-side); overflow-x: auto; border: 0; background: none; scrollbar-width: none;
+    & button { flex: none; height: var(--phone-press); padding: 0; border: 0; border-radius: 0; background: none; font-size: 1rem; &[aria-current="page"] { background: none; box-shadow: inset 0 -2px var(--lens-text-primary); font-weight: 560; } } }
+  & :is(.nx-search.lens-input, .lens-input, .lens-select) { min-height: var(--phone-press); border-radius: 22px; padding-inline: 16px; font-size: max(16px, 1rem); }
 }

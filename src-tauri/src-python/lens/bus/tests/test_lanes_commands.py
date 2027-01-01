@@ -136,7 +136,7 @@ def test_subscribe_loads_slow_lazy_owner_off_event_loop(tmp_path):
 
 
 def test_subscribe_loads_hyphenated_plugin_owner_before_registering_lane(tmp_path):
-    """A plugin whose id contains a hyphen (e.g. lens.action-board, lens.ext.build-queue)
+    """A plugin whose id contains a hyphen (e.g. lens.action-board, lens.ext.check-queue)
     registers its lazy loader under the underscore namespace; lanes.subscribe must resolve
     that same normalized namespace so cold-boot subscriptions never fail with undeclared_lane."""
     from lens.plugin.generated_schema import plugin_namespace

@@ -20,7 +20,7 @@ vi.mock("@/stores/extensions/commentDelivery", () => {
   const delivery = { projectId: null, targets, rosterTargets: targets, projectManagerLinkId: null, ownerLinkId: null, unavailableReason: null, send: () => { throw new Error("The window sends nothing itself."); } };
   return { useProjectCommentDelivery: () => delivery };
 });
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => null, useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }) }));
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPortOptional: () => null, useLayoutOnPress: () => null, useLayoutPort: () => ({ state: { regions: { main: { activeSurfaceId: null } }, surfaces: {} } }) }));
 vi.mock("@/stores/session/sessions", () => ({ useSessionStore: () => ({ sessionId: null, activeSessionMeta: null, toolCalls: [] }) }));
 
 let sent = 0;

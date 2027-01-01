@@ -4,6 +4,7 @@ import {
   getOverlay,
   registerOverlay,
 } from "@/ui/workbench/overlays/overlayRegistry";
+import { panePickerSourceFrom } from "@/ui/workbench/protocol/panePickerSource";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import {
   Activity,
@@ -140,6 +141,16 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     Icon: Activity,
     Render: ActivityWidget,
   });
+  host.registerPanePicker?.({
+    id: "projects",
+    title: "Projects",
+    description: "Open a project or see them all",
+    order: 70,
+    hue: "indigo",
+    drawing: "layers",
+    // Named, so that a pane that shows one project goes back to all of them.
+    open: { surfaceId: "projects-dashboard", defaultRegion: "right", defaultPlacement: "tab", params: { projectId: "" } },
+  }, panePickerSourceFrom(() => import("./projectsPaneRows").then((m) => m.projectsPaneRows)));
   host.surfaces.register({
     id: "projects-dashboard",
     railBehavior: "available",

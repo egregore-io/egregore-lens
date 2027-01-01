@@ -17,6 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   SurfaceFrameContext,
+  useHeldByFrame,
   useSurfaceHeaderDeclaration,
   type SurfacePlacement,
 } from "./surfaceHeader";
@@ -231,6 +232,7 @@ export function SurfaceFrame({
   ...sectionProps
 }: SurfaceFrameProps) {
   const decl = useSurfaceHeaderDeclaration(frameKey);
+  const holds = useHeldByFrame(frameKey);
   const context = useMemo(
     () => ({ key: frameKey, placement, underAppHeader }),
     [frameKey, placement, underAppHeader],
@@ -267,6 +269,8 @@ export function SurfaceFrame({
         data-surface-frame={placement}
         data-frame-shortcut-owner={frameKey}
         data-frame-seat={seat}
+        data-holds={holds}
+        data-phone-edge={decl?.phoneEdge ? "" : undefined}
         data-whole-screen={wholeScreen ? "true" : undefined}
         data-corner-controls={seat === "tile" && isCornerRow({ quiet: quietRow, decl, tabStrip, identityFallback }) ? "" : undefined}
         {...sectionProps}

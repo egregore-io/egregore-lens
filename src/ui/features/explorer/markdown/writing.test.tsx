@@ -26,9 +26,9 @@ type Props = ComponentProps<typeof FileViewer>;
 const rail: Props["filesRail"] = {
   browsing: false, allFilesPane: null, onShowAllFiles: vi.fn(), onUp: vi.fn(), upDisabled: false, upLabel: "Up",
   folderPath: "/repo", onSubmitFolderPath: vi.fn(),
-  bar: {
+  bar: { walk: { back: null, forward: null },
     pane: {
-      wide: true, place: "shut", shown: false, visited: false, widths: USUAL_WIDTHS,
+      wide: true, place: "shut", tab: { id: "files", label: "Files" }, hosted: false, shown: false, visited: false, widths: USUAL_WIDTHS,
       setWidth: vi.fn(), show: vi.fn(), hide: vi.fn(), leave: vi.fn(), toggle: vi.fn(),
     },
     list: null, onFind: vi.fn(), onOpenPath: vi.fn(),

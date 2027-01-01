@@ -1,5 +1,6 @@
 // What a Needs you item says about itself, and the chat it came from, wherever it is shown.
 import { requestPluginSurfaceOpen } from "@/plugin/registerManifestPlugins";
+import { isOpaqueAgentId } from "@/lib/humanLabels";
 import { openReachableChat } from "@/stores/workbench/agentReach";
 import { openChatAtPlace, type WaitingQuestion } from "@/stores/workbench/chatPlace";
 import { formatHarnessLabel, type NeedsYouItem } from "@/ui/extensions/host";
@@ -103,7 +104,7 @@ export function openConversationAt(item: NeedsYouItem): boolean {
       }
     : { mode: "dm", target: agent, ...gateway, ...focus };
   return openChatAtPlace({ name: agent, agentId }, { key: item.id, messageId: conversation?.message_id, askedAt: toMs(item.created_at), title: item.reason },
-    () => requestPluginSurfaceOpen("lens.nexus", "nexus-conversation", params, agent));
+    () => (!sessionId && openReachableChat({ name: agent, agentId: isOpaqueAgentId(agentId) ? agentId : null, ...gateway })) || requestPluginSurfaceOpen("lens.nexus", "nexus-conversation", params, agent));
 }
 
 export type AgentAddress = Readonly<{ name: string; agentId?: string | null; gatewayUrl?: string | null; node?: string | null }>;
@@ -113,7 +114,7 @@ export type AgentAddress = Readonly<{ name: string; agentId?: string | null; gat
  * that is known. `question`: what waits there, so that the chat opens at it.
  */
 export function openAgentChat({ name, agentId, gatewayUrl, node }: AgentAddress, question: WaitingQuestion | null = null): boolean {
-  return openChatAtPlace({ name, agentId }, question, () => openReachableChat({ agentId, node, gatewayUrl }) || requestPluginSurfaceOpen("lens.nexus", "nexus-conversation", {
+  return openChatAtPlace({ name, agentId }, question, () => openReachableChat({ name, agentId, node, gatewayUrl }) || requestPluginSurfaceOpen("lens.nexus", "nexus-conversation", {
     mode: "dm", target: name, ...(agentId ? { agentId } : {}), ...(gatewayUrl ? { gatewayUrl } : {}), ...(node ? { node } : {}),
   }, name));
 }

@@ -199,7 +199,7 @@
     },
     "fileEditorObject": {
       "violation": "file editor contribution must be an object",
-      "fix": "Declare { id, title, extensions, binaryCapable, maxEditBytes }"
+      "fix": "Declare { id, title, extensions, binaryCapable } with maxEditBytes or surface"
     },
     "fileEditorIdMissing": {
       "violation": "file editor without an id",
@@ -212,6 +212,10 @@
     "fileEditorTitleMissing": {
       "violation": "file editor without a title",
       "fix": "Add a title"
+    },
+    "fileEditorSurfaceUnknown": {
+      "violation": "file editor names a surface the plugin does not declare",
+      "fix": "Name one of contributes.surfaces, or leave surface out for an editor that takes the place of the viewer"
     },
     "fileEditorExtensionsInvalid": {
       "violation": "file editor extensions must be a non-empty array of dotted lowercase file extensions",
@@ -252,6 +256,10 @@
     "panePickerParamsInvalid": {
       "violation": "params must be an object",
       "fix": "Use a durable JSON object for params"
+    },
+    "panePickerLookInvalid": {
+      "violation": "order, atFirst, live, hue or drawing has an unknown value",
+      "fix": "Use an integer order, true or false, and a hue and drawing named in the schema"
     },
     "panePickerCapabilitiesInvalid": {
       "violation": "capabilities must be an array of strings",

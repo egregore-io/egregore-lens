@@ -1,0 +1,889 @@
+{
+ "pages": [
+  {
+   "id": "gateway",
+   "documentation": "gateway",
+   "name": "What the Gateway does",
+   "title": "The Gateway",
+   "lead": "The door to the outside. Phones, other computers, chat services and programs elsewhere come in through it.",
+   "parts": [
+    {
+     "id": "arch",
+     "title": "Architecture",
+     "blocks": [
+      {
+       "kind": "drawing",
+       "id": "gateway"
+      }
+     ]
+    },
+    {
+     "id": "without",
+     "title": "Without the Gateway",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "Agents on this computer go on working and talking to each other, and apps here go on as before. They use the private socket of Nexus. What is missing is everything from outside."
+      },
+      {
+       "kind": "text",
+       "words": "So it can also be stopped and started at any time:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus gateway status\nnexus gateway stop\nnexus gateway start"
+      }
+     ]
+    },
+    {
+     "id": "twice",
+     "title": "Checked twice",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "The Gateway checks who is there and what this device or key may do. Then the daemon checks the same request again, with the same table of rights. If one of the two had a fault, the other would still say no."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Tables",
+         [
+          {
+           "file": "gateway/src/server/store/migrations.ts"
+          }
+         ]
+        ],
+        [
+         "Rights",
+         [
+          {
+           "file": "gateway/src/server/permissions/actions.json"
+          }
+         ]
+        ],
+        [
+         "All addresses",
+         [
+          {
+           "code": "docs/rest-api.md"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gatewaydev1",
+   "documentation": "gateway",
+   "name": "Phones and other devices",
+   "title": "Phones and other devices",
+   "lead": "A device of your own gets in after two steps: it is paired, and you say yes.",
+   "parts": [
+    {
+     "id": "pair",
+     "title": "Pair a phone",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus remote-access enable\nnexus device pair --label \"My phone\""
+      },
+      {
+       "kind": "text",
+       "words": "A code appears in the terminal along with a short confirmation number. Scan the QR code with the phone; the phone shows the same short number for you to compare with the terminal:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus device list\nnexus device approve <request> --code 123-456"
+      },
+      {
+       "kind": "text",
+       "words": "Say yes only when your own phone shows the number. The number belongs to the code, so every device that scans this code gets the same one. A code works once: if your phone says that it has already been used, another device was first. Then refuse that request and begin again:"
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus device refuse <request>"
+      }
+     ]
+    },
+    {
+     "id": "may",
+     "title": "What it may do",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "A new device may only read. You give it more with ",
+        {
+         "code": "nexus device grants"
+        },
+        ". From then on it signs in with a passkey, so with your finger, your face or the code of the phone. There is no password that somebody could guess."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "lost",
+     "title": "A phone is lost",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus device list\nnexus device revoke <device>"
+      },
+      {
+       "kind": "text",
+       "words": "This ends its open connections at once, not at the next sign-in."
+      }
+     ]
+    },
+    {
+     "id": "relay",
+     "title": "Without opening a port",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "At home a computer usually cannot be reached from outside. The Gateway therefore calls a relay, and the phone calls it too. The relay joins the two lines, and everything between phone and computer passes through it. It sees which computer is reached, when, and how much is sent."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Links between computers",
+         [
+          {
+           "page": "links",
+           "text": "Other computers"
+          }
+         ]
+        ],
+        [
+         "Relay",
+         [
+          {
+           "code": "docs/peer-relay.md"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gatewayprog",
+   "documentation": "gateway",
+   "name": "Programs from outside",
+   "title": "Programs from outside",
+   "lead": "A program on another computer uses the same functions as one here. Only the way in is different.",
+   "parts": [
+    {
+     "id": "sdk",
+     "title": "With the SDK",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "For JavaScript take the ",
+        {
+         "code": "Client"
+        },
+        ". It is explained on ",
+        {
+         "page": "sdk",
+         "text": "Start with the SDK"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "http",
+     "title": "With HTTP",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "In every other language you can call the addresses under ",
+        {
+         "code": "/api/v1"
+        },
+        ":"
+       ]
+      },
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "curl \"$NEXUS_GATEWAY_URL/api/v1/members\" \\\n  -H \"Authorization: Bearer $NEXUS_REST_TOKEN\""
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Answers are JSON. An error has the same form everywhere: ",
+        {
+         "code": "{\"error\": {\"code\": \"...\", \"message\": \"...\"}}"
+        },
+        ". Decide by ",
+        {
+         "code": "code"
+        },
+        "; the words of ",
+        {
+         "code": "message"
+        },
+        " may change."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "source",
+     "title": "A service that only reports",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "A build server should not get a key with which it could read. Give it a source instead. It may send to one topic and nothing else, and it signs each call:"
+      },
+      {
+       "kind": "code",
+       "language": "HTTP",
+       "text": "POST /api/v1/sources/builds/push\nX-Nexus-Timestamp: ...\nX-Nexus-Signature: ..."
+      },
+      {
+       "kind": "text",
+       "words": "An old call that somebody has recorded is refused, because the time is part of the signature."
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "All addresses",
+         [
+          {
+           "code": "docs/rest-api.md"
+          }
+         ]
+        ],
+        [
+         "What happens to a message on a topic",
+         [
+          {
+           "page": "transport",
+           "text": "Transport"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gatewayim",
+   "documentation": "gateway",
+   "name": "Chat services",
+   "title": "Chat services",
+   "lead": "A thread in Nexus and a room in Slack or Telegram can be one conversation. An adapter carries the messages.",
+   "parts": [
+    {
+     "id": "write",
+     "title": "Write an adapter",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": "It is a program with up to four functions. The SDK does the rest:"
+      },
+      {
+       "kind": "code",
+       "language": "JavaScript",
+       "text": "import { createImAdapter, receipt, retry } from \"@egregore/nexus-sdk/im\";\n\nconst adapter = createImAdapter({\n  async connect(ctx) {\n    chat.onMessage(m => ctx.emitMessage(toNexus(m)));\n  },\n  async send(delivery) {\n    const sent = await chat.post(delivery);\n    return sent.ok ? receipt(sent.id) : retry(\"busy\", 5000);\n  },\n  async rooms() { return chat.listRooms(); },\n  async members(room) { return chat.listMembers(room); },\n});\nawait adapter.run();"
+      },
+      {
+       "kind": "text",
+       "words": [
+        {
+         "code": "chat"
+        },
+        " and ",
+        {
+         "code": "toNexus"
+        },
+        " stand for your own code around the service."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "answers",
+     "title": "Four answers to a message",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "Answer",
+        "When"
+       ],
+       "rows": [
+        [
+         [
+          {
+           "code": "receipt"
+          }
+         ],
+         "The service has it"
+        ],
+        [
+         [
+          {
+           "code": "retry"
+          }
+         ],
+         "Not now. Nexus tries again after the time you name"
+        ],
+        [
+         [
+          {
+           "code": "uncertain"
+          }
+         ],
+         "The line broke after sending. Nexus does not repeat it, because it could arrive twice"
+        ],
+        [
+         [
+          {
+           "code": "reject"
+          }
+         ],
+         "It will never work, for example because the room is gone"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "key",
+     "title": "The key of the service",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "Give it to Nexus with ",
+        {
+         "code": "nexus gateway transport secret"
+        },
+        " over standard input (never as a command argument). The adapter gets it at its start and keeps it only in RAM. Do not write it into the settings of the adapter."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The adapter",
+         [
+          {
+           "code": "sdk/javascript/src/im.mjs"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gatewaywrong",
+   "documentation": "gateway",
+   "name": "When something is wrong",
+   "title": "When something is wrong",
+   "lead": "First ask whether the Gateway runs. Then look at the device or the link.",
+   "parts": [
+    {
+     "id": "look",
+     "title": "Where to look",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "nexus gateway status\nnexus gateway logs\nnexus link list\nnexus device list"
+      }
+     ]
+    },
+    {
+     "id": "signs",
+     "title": "What you see",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": [
+        "What you see",
+        "What it means",
+        "What to do"
+       ],
+       "rows": [
+        [
+         "The phone loads for ever",
+         "The computer sleeps or the Gateway is off",
+         [
+          {
+           "code": "nexus gateway status"
+          }
+         ]
+        ],
+        [
+         "401",
+         "The key or the device is not known, or was taken away",
+         "Pair again or use a new key"
+        ],
+        [
+         "403",
+         "Known, but it may not do this",
+         [
+          {
+           "code": "nexus device grants"
+          }
+         ]
+        ],
+        [
+         "A message to another computer is \"uncertain\"",
+         "The answer did not come back. It may have arrived",
+         "Look there first. Repeat it only with the same key"
+        ],
+        [
+         "The Gateway does not start and names its tables",
+         "Its version and the tables do not fit together",
+         "Install Nexus and Gateway in the same version"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "Tables and versions",
+         [
+          {
+           "page": "data",
+           "text": "Data"
+          }
+         ]
+        ],
+        [
+         "A message on its way",
+         [
+          {
+           "page": "trouble",
+           "text": "When something is wrong in Nexus"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gatewaydev",
+   "documentation": "gateway",
+   "name": "Change the Gateway",
+   "title": "Change the Gateway",
+   "lead": "It is written in TypeScript and lies in the repository of Nexus, in the folder gateway.",
+   "parts": [
+    {
+     "id": "true",
+     "title": "What must stay true",
+     "blocks": [
+      {
+       "kind": "list",
+       "items": [
+        "Addresses that manage this computer, such as links and the relay, answer only calls from this computer.",
+        "A call that came through the relay or another server never counts as a call from here.",
+        [
+         "The Gateway does not open ",
+         {
+          "code": "nexus.db"
+         },
+         ". It asks the daemon."
+        ],
+        "What only an app needs does not belong here. It belongs into the daemon, so that it works without the Gateway too."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "try",
+     "title": "Try a change",
+     "blocks": [
+      {
+       "kind": "code",
+       "language": "Shell",
+       "text": "pnpm --dir gateway test\npnpm --dir gateway check:contracts"
+      },
+      {
+       "kind": "text",
+       "words": [
+        "Some types are shared with the daemon and made by a program. The second command makes them anew and complains if yours were old. If you change an address, change ",
+        {
+         "code": "docs/rest-api.md"
+        },
+        " in the same step."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "table",
+     "title": "Change a table",
+     "blocks": [
+      {
+       "kind": "text",
+       "words": [
+        "There are two version numbers, and both have to go up. The page ",
+        {
+         "page": "data",
+         "text": "Data"
+        },
+        " shows what happens if one is forgotten."
+       ]
+      }
+     ]
+    },
+    {
+     "id": "ref",
+     "title": "Reference",
+     "blocks": [
+      {
+       "kind": "table",
+       "head": null,
+       "rows": [
+        [
+         "The manifest",
+         [
+          {
+           "code": "gateway/nexus-plugin.json.template"
+          }
+         ]
+        ],
+        [
+         "How a change gets in",
+         [
+          {
+           "page": "change",
+           "text": "Changing Nexus"
+          }
+         ]
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "drawings": {
+  "gateway": {
+   "says": "Everything that comes from outside passes the Gateway. On this computer nobody needs it.",
+   "height": 350,
+   "zones": [
+    {
+     "name": "Your computer",
+     "x": 28,
+     "y": 0,
+     "w": 72,
+     "h": 350
+    }
+   ],
+   "parts": {
+    "ph": {
+     "name": "Phone",
+     "note": "your own device",
+     "sign": "phone",
+     "tone": "outside",
+     "x": 0,
+     "y": 44,
+     "w": 19,
+     "h": 58,
+     "says": "Has to be paired once and approved by you. It then proves itself with a passkey."
+    },
+    "ot": {
+     "name": "Other Nexus",
+     "note": "a linked computer",
+     "sign": "door",
+     "tone": "outside",
+     "x": 0,
+     "y": 142,
+     "w": 19,
+     "h": 58,
+     "says": "Its agents can write to yours. You decide which of yours they see."
+    },
+    "im": {
+     "name": "Chat service",
+     "note": "Slack, Telegram ...",
+     "sign": "cloud",
+     "tone": "outside",
+     "x": 0,
+     "y": 240,
+     "w": 19,
+     "h": 58,
+     "says": "A small adapter brings the messages of a chat room into a thread, and back."
+    },
+    "gw": {
+     "name": "Gateway",
+     "note": "who is it, what may it?",
+     "sign": "door",
+     "tone": "plugin",
+     "main": true,
+     "x": 34,
+     "y": 104,
+     "w": 26,
+     "h": 134,
+     "says": "Speaks HTTP and WebSocket. Knows the devices, the links and the keys. It decides nothing about agents; that stays with the daemon.",
+     "files": [
+      "gateway/src/server/store/migrations.ts"
+     ]
+    },
+    "da": {
+     "name": "Daemon",
+     "note": "decides",
+     "sign": "hex",
+     "x": 76,
+     "y": 44,
+     "w": 21,
+     "h": 62,
+     "says": "Gets each request with the name of the one who has asked, and checks its rights again.",
+     "files": [
+      "core/crates/nexus/src/daemon/daemon_ipc.rs"
+     ]
+    },
+    "sd": {
+     "name": "nexus.db",
+     "note": "tables gateway_...",
+     "sign": "store",
+     "tone": "kept",
+     "x": 76,
+     "y": 140,
+     "w": 21,
+     "h": 62,
+     "says": "Links, devices and keys. The Gateway does not open the file. It asks the daemon to write."
+    },
+    "st": {
+     "name": "stream.db",
+     "note": "what a phone sees",
+     "sign": "store",
+     "tone": "kept",
+     "x": 76,
+     "y": 236,
+     "w": 21,
+     "h": 62,
+     "says": "The state of the screens outside. It is kept for 24 hours and can be lost without harm."
+    }
+   },
+   "lines": [
+    {
+     "from": "ph",
+     "to": "gw",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      -40
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "ot",
+     "to": "gw",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "im",
+     "to": "gw",
+     "sides": "rl",
+     "bend": 27,
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      40
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "da",
+     "word": "asks",
+     "sides": "rl",
+     "bend": 68,
+     "out": [
+      0,
+      -40
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "sd",
+     "sides": "rl",
+     "out": [
+      0,
+      0
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    },
+    {
+     "from": "gw",
+     "to": "st",
+     "sides": "rl",
+     "bend": 68,
+     "out": [
+      0,
+      40
+     ],
+     "in": [
+      0,
+      0
+     ],
+     "shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "ways": [
+    {
+     "name": "A phone asks",
+     "steps": [
+      [
+       "ph",
+       "wants to see the chat of worker.",
+       "chat?"
+      ],
+      [
+       "gw",
+       "checks the device and what it may do.",
+       "chat?"
+      ],
+      [
+       "da",
+       "checks again and answers.",
+       "chat"
+      ],
+      [
+       "gw",
+       "remembers how far the phone has read.",
+       "chat"
+      ],
+      [
+       "ph",
+       "shows it.",
+       "chat"
+      ]
+     ]
+    },
+    {
+     "name": "A message from a chat service",
+     "steps": [
+      [
+       "im",
+       "brings a line from the room.",
+       "\"Hi\""
+      ],
+      [
+       "gw",
+       "looks which thread belongs to the room.",
+       "\"Hi\""
+      ],
+      [
+       "da",
+       "writes it into the thread.",
+       "\"Hi\""
+      ]
+     ]
+    }
+   ]
+  }
+ }
+}

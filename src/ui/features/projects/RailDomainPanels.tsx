@@ -5,6 +5,7 @@ import {
   PinOff,
   Sparkles,
 } from "lucide-react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
@@ -28,6 +29,7 @@ export function AgentsDomainPanel({
   onOpenProfiles: () => void;
   onOpenScaffolds: () => void;
 }) {
+  if (!egregoreChatEnabled) return null;
   return (
     <div className="lens-rail-domain-panel" data-rail-domain="agents">
       <div className="lens-rail-panel-title">Agents</div>

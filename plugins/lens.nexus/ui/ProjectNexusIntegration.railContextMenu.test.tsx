@@ -356,7 +356,7 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
     expect(nameInput.getAttribute("aria-invalid")).toBeNull();
   });
 
-  it("floats the linked session even when an unrelated agent has the same name", async () => {
+  it("opens in rail for the linked session even when an unrelated agent has the same name", async () => {
     const secondAgent = makeMember({ name: "reviewer", agentId: "a_reviewer", sessionId: "s_reviewer" });
     const harness = makeHarness({ members: [
       makeMember({ name: "reviewer", agentId: "another", sessionId: "elsewhere" }), secondAgent,
@@ -365,9 +365,9 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_reviewer", "reviewer")]}
       selectedId={null} onSelect={vi.fn()} ui={harness.ui} />);
     fireEvent.contextMenu(screen.getByRole("button", { name: /^reviewer,/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Float" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in rail" }));
     expect(harness.openAgentSessionInRail).toHaveBeenCalledWith("reviewer",
-      { agentId: "a_reviewer", sessionId: "s_reviewer", gatewayUrl: GATEWAY }, "float");
+      { agentId: "a_reviewer", sessionId: "s_reviewer", gatewayUrl: GATEWAY });
   });
 
   it("opens the existing agent context menu (exact actions and order) on right-click in AGENTS and runs rename/kill/delete", async () => {
@@ -390,18 +390,17 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
 
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((el) => el.textContent?.trim())).toEqual([
-      "Open agent session in main",
-      "Open as tab in main",
-      "Open agent session in rail",
-      "Float",
+      "Open",
+      "Open in rail",
+      "Open tab",
       "Rename agent",
       "Kill runtime",
       "Delete agent…",
     ]);
-    expect(items[6]?.getAttribute("data-variant")).toBe("destructive");
+    expect(items[5]?.getAttribute("data-variant")).toBe("destructive");
 
     // 1. Rename agent
-    fireEvent.click(items[4]!);
+    fireEvent.click(items[3]!);
     const input = await screen.findByLabelText("Rename reviewer");
     fireEvent.change(input, { target: { value: "reviewer-2" } });
     fireEvent.keyDown(input, { key: "Enter" });

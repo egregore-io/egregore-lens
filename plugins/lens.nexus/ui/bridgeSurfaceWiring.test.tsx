@@ -78,6 +78,7 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
 
     const snap = makeBridgeSnapshot();
     const invoke = vi.fn().mockRejectedValue(new Error("Gateway must not be called"));
+    const readHarnessAvailability = vi.fn().mockResolvedValue({ harnesses: [] });
     const launchAgent = vi.fn().mockResolvedValue({
       name: "scout",
       sessionId: "s_scout",
@@ -86,6 +87,7 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
     });
     const refresh = vi.fn().mockResolvedValue(undefined);
     const ui = {
+      readHarnessAvailability,
       ctx: { backend: { invoke } },
       store: {
         getSnapshot: () => snap,
@@ -128,6 +130,7 @@ describe("local bridge wiring across project, brief, health, sessions, compact, 
         expectedGatewayUrl: "bridge://local",
       }),
     );
+    expect(readHarnessAvailability).toHaveBeenCalledTimes(1);
     expect(invoke).not.toHaveBeenCalled();
   });
 

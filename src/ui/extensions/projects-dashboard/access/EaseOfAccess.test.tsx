@@ -6,12 +6,14 @@ import type { WaitingAgentRequest } from "@/ports/attention";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { NeedsYouItem } from "@/runtime/types/projects";
 import { registerAgentReach, type AgentNotice, type AgentReach, type ReachableAgent } from "@/stores/workbench/agentReach";
+import { readCornerRoom } from "@/stores/workbench/cornerRoom";
 import { leaveChatPlace, readChatPlace, returnFromChat } from "@/stores/workbench/chatPlace";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { setOsWindows, type PublishedSurface } from "@/stores/workbench/windows/osWindows";
 import { publishSurfaceHeader, resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { createDefaultLayout, createIdFactory, maximizeSurface, openSurface } from "@/ui/workbench/protocol";
 
 const navigation = vi.hoisted(() => ({ to: vi.fn(), back: vi.fn() }));
@@ -45,6 +47,7 @@ const reach: AgentReach = {
     </div>
   ),
   openChat,
+  openChatNamed: () => true,
   dockChat,
   notices: {
     getSnapshot: () => notices,
@@ -300,16 +303,16 @@ describe("a few words to an agent", () => {
   });
 
   it("says how much of the page an open chat covers, and nothing once it is closed", async () => {
-    const room = () => document.documentElement.style.getPropertyValue("--lens-corner-room");
+    const room = readCornerRoom;
     const tall = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
     try {
       const menu = await fan();
-      expect(room()).toBe("");
+      expect(room()).toBe(0);
       fireEvent.click(within(menu).getByRole("menuitem", { name: /mason/ }));
-      expect(parseInt(room(), 10)).toBeGreaterThanOrEqual(338);
+      expect(room()).toBeGreaterThanOrEqual(338);
       escape();
       fireEvent.pointerDown(document.body);
-      expect(room()).toBe("");
+      expect(room()).toBe(0);
     } finally {
       tall.mockRestore();
     }
@@ -439,5 +442,38 @@ describe("notifications", () => {
     await settle();
     expect(corner()).toBeNull();
     expect(notices).toEqual([]);
+  });
+});
+
+describe("in Paper, where it is the pocket of the window", () => {
+  afterEach(() => wearShipped(null));
+
+  it("stands there without a reason, holds those written to last, and opens the fan with them", async () => {
+    await wearShipped("paper");
+    render(<Window covered={false} />);
+    await settle();
+    expect(button()!.getAttribute("aria-label")).toBe("Ease of access");
+    expect(document.querySelectorAll(".pp-pocket i")).toHaveLength(3);
+    act(() => void vi.advanceTimersByTime(FAINT_AFTER_MS + GONE_AFTER_MS));
+    expect(corner()!.dataset.looked).toBe("there");
+    fireEvent.click(button()!);
+    const fan = within(screen.getByRole("menu", { name: "Ease of access" }));
+    expect(fan.getAllByRole("menuitem").map((entry) => entry.textContent)).toEqual(["mason", "tiler", "glazier", "All agents"]);
+    fireEvent.click(fan.getByRole("menuitem", { name: /^Write to mason/ }));
+    expect(screen.getByRole("dialog", { name: "Chat with mason" })).toBeTruthy();
+  });
+
+  it("carries the number of what waits, and goes back to its rules when the theme goes", async () => {
+    open = [item("one"), item("two", { agent_name: "tiler" })];
+    await wearShipped("paper");
+    render(<Window covered={false} />);
+    await waitFor(() => expect(button()?.getAttribute("aria-label")).toBe("2 need you"));
+    expect(document.querySelector(".pp-pocket[data-reason] b")!.textContent).toBe("2");
+    expect([...document.querySelectorAll(".pp-pocket i")].map((card) => card.hasAttribute("data-waits"))).toEqual([false, true, false]);
+    open = [];
+    act(() => void window.dispatchEvent(new CustomEvent(LENS_NEEDS_YOU_REFRESH_EVENT, { detail: {} })));
+    await waitFor(() => expect(button()?.getAttribute("aria-label")).toBe("Ease of access"));
+    await wearShipped(null);
+    expect(button()).toBeNull();
   });
 });

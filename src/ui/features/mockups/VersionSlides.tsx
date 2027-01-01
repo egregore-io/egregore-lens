@@ -1,4 +1,5 @@
 import { Component, createRef, type ReactElement, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { canMove, GOES } from "@/ui/design/motion/movement";
 import { moving } from "@/ui/design/motion/moving";
 import "./versionSlides.css";
@@ -105,7 +106,8 @@ export class VersionSlides extends Component<Props> {
       moving(gone.animate([{ translate: "0 0" }, { translate: `${-100 * side}% 0` }], timing)),
       moving(page.animate([{ translate: `${100 * side}% 0` }, { translate: "0 0" }], timing)),
     ];
-    this.moves[1].onfinish = over;
+    // At once: the old page would be seen once more where it stood.
+    this.moves[1].onfinish = () => flushSync(over);
   }
 
   render() {

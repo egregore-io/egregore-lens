@@ -107,13 +107,13 @@ test("New-pane picker converts a picker surface to explorer", async ({
   // header control (header z-index:50), clickable without force.
   await addPaneBtn.click();
 
-  // Committed signal: the picker card grid is visible.
-  const filesCard = page.getByTestId("newpane-files");
-  await expect(filesCard).toBeVisible();
+  // Committed signal: the folders of the page are there.
+  const filesFolder = page.locator(".lens-new-pane").getByRole("button", { name: "Files", exact: true });
+  await expect(filesFolder).toBeVisible();
 
-  // Click the Files card — calls layout.convertSurface which replaces the
+  // Click the Files folder — calls layout.convertSurface which replaces the
   // picker surface with an explorer surface in the same slot.
-  await filesCard.click();
+  await filesFolder.click();
 
   // Committed signal: an explorer surface is now mounted; the picker surface
   // for that slot is gone (net count stays the same — convert, not add).

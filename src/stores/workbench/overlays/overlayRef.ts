@@ -13,7 +13,7 @@ export type OverlayRef =
   | { kind: "chat-image-gallery"; images: readonly ChatGalleryImage[]; index: number };
 
 /** One image in a conversation's gallery. `localPath` is what
- * "Open in editor" opens; `src` is an already-renderable URL. */
+ * "Open in Files" opens; `src` is an already-renderable URL. */
 export type ChatGalleryImage = {
   key: string;
   label: string;

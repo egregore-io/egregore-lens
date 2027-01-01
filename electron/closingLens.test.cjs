@@ -229,3 +229,27 @@ test("on closing the mark comes first, the windows go once, and Lens ends when i
   closeUnseen(null, [win]);
   assert.equal(calls.at(-1), "close");
 });
+
+test("only a working supervised Linux child needs confirmation, with a safe choice on roster failure", async () => {
+  const { createQuitGuard } = require("./closingLens.cjs");
+  for (const [platform, ownership, activity, expected] of [
+    ["linux", "supervised", [], ["quit"]],
+    ["linux", "supervised", null, ["ask"]],
+    ["linux", "service", [{}], []],
+    ["linux", "adopted", [{}], []],
+    ["win32", "supervised", [{}], []],
+  ]) {
+    const calls = [];
+    const guard = createQuitGuard({
+      platform, getStatus: () => ({ ownership, pid: 42 }),
+      query: async () => ({ ok: !!activity, workingAgents: activity }),
+      dialog: { showMessageBox: async () => { calls.push("ask"); return { response: 0 }; } },
+      quit: () => calls.push("quit"), bypass: () => false,
+    });
+    let prevented = false;
+    guard({ preventDefault() { prevented = true; } });
+    await after(2);
+    assert.equal(prevented, expected.length > 0);
+    assert.deepEqual(calls, expected);
+  }
+});

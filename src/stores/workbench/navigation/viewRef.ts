@@ -24,6 +24,7 @@ export type MarketplaceSubViewRef =
 export type ViewRef =
   | { kind: "files"; contextScopeBinding?: ContextScopeBinding }
   | { kind: "session"; sessionId: string }
+  | { kind: "settings" }
   | { kind: "app-page"; page: AppPageId }
   | { kind: "marketplace"; page: "profiles" | "scaffolds"; subView: MarketplaceSubViewRef }
   | {
@@ -123,6 +124,8 @@ export function viewRefKey(ref: ViewRef): string {
       // Browse/edit, contents, and tabs are faces of the same pane, not
       // separate destinations in workbench history.
       return "files";
+    case "settings":
+      return "settings";
     case "session":
       return `session:${ref.sessionId}`;
     case "app-page":

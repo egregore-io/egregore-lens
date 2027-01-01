@@ -11,6 +11,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type FormEvent,
@@ -37,6 +38,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useQuietLayout } from "@/lib/lensTheme";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import {
   Identicon,
   LineFigure,
@@ -76,10 +78,11 @@ import {
   type LoopsBackend,
 } from "./loopsApi";
 import type { NexusUi } from "./runtime";
-import { LoopsPage } from "./LoopsPage";
+import { LoopsPage, type LoopsPageProps } from "./LoopsPage";
+import { PhoneJobs } from "./PhoneJobs";
 import { openProfile } from "./components/NexusDirectory";
 import type { IdentityMutationExpected, SystemIdentity } from "./systemIdentities";
-import { CompanionContent, useCompanionStands } from "@/ui/workbench/RailCompanion";
+import { useListInRail, useSideInRail, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 import { RailLine, RailLines } from "@/plugin/railLines";
 import "./jobsPageDeco.css";
 
@@ -1405,7 +1408,8 @@ export function JobsPageDeco({
   nowMs,
 }: JobsPageDecoProps) {
   const paneRef = useRef<HTMLDivElement>(null);
-  const inRail = useCompanionStands();
+  const inRail = useListInRail();
+  const detailInRail = useSideInRail();
   const [narrow, setNarrow] = useState(false);
   const [compactHeight, setCompactHeight] = useState(false);
 
@@ -1437,10 +1441,14 @@ export function JobsPageDeco({
   });
 
   const [editingDraft, setEditingDraft] = useState<SentenceDraft | null>(null);
+  // Grows with every press on a job, also on the one that is open.
+  const [jobAsks, countJobAsk] = useReducer((count: number) => count + 1, 0);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectMenuQuery, setProjectMenuQuery] = useState("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [adoptMenuOpen, setAdoptMenuOpen] = useState(false);
+  const phone = usePhoneLayout();
+  const [looked, setLooked] = useState(false);
 
   const effectiveNowMs = nowMs ?? state.observedAt ?? Date.now();
   const { model, pendingAction } = state;
@@ -1492,6 +1500,7 @@ export function JobsPageDeco({
     setAdoptMenuOpen(false);
     commands.clearFeedback();
     commands.selectJob(id);
+    countJobAsk();
   };
 
   const handleCategoryChange = (category: JobsCategory) => {
@@ -1605,7 +1614,97 @@ export function JobsPageDeco({
     );
   };
 
-  const renderDetailCard = () => {
+  /** What was said and run lately, and the quiet facts. */
+  const renderBelow = ({ job, canEditText }: NonNullable<typeof model.selectedDetail>) => (
+    <>
+      {state.feedback.text && (
+        <p
+          className={`nx-jb-feedback${state.feedback.failed ? " is-failed" : ""}`}
+          role={state.feedback.failed ? "alert" : "status"}
+        >
+          {state.feedback.text}
+        </p>
+      )}
+
+      {job.category !== "scripts" && (job.messages ? renderMessages(job) : renderRuns(job))}
+
+      <div className="nx-jb-fx">
+        <div>
+          <small>Project</small>
+          {job.projectId && onOpenProject ? (
+            <button
+              type="button"
+              className="nx-jb-fx-link nx-jb-cut"
+              onClick={() => onOpenProject(job.projectId!)}
+            >
+              {job.projectLabel ?? job.projectId}
+            </button>
+          ) : (
+            <span className="nx-jb-fx-val">{job.projectLabel ?? "None"}</span>
+          )}
+        </div>
+        {job.script && (
+          <div>
+            <small>Script</small>
+            <span className="nx-jb-fx-val">{job.script}</span>
+          </div>
+        )}
+        {job.command && (
+          <div>
+            <small>{job.kind === "reminder" ? "Message" : "Script"}</small>
+            <span className="nx-jb-fx-val nx-jb-cut" title={job.command}>
+              {job.command}
+            </span>
+          </div>
+        )}
+        <div>
+          <small>Runs as</small>
+          <span className="nx-jb-fx-val">{job.schedulerLabel}</span>
+        </div>
+        <div>
+          <small>May change it</small>
+          <span className="nx-jb-fx-val">{canEditText}</span>
+        </div>
+        {job.targetToken && onOpenAgent && job.targetKind === "agent" && (
+          <div>
+            <small>Recipient</small>
+            <button
+              type="button"
+              className="nx-jb-fx-link nx-jb-cut"
+              onClick={() => onOpenAgent(job.targetToken!)}
+            >
+              {job.targetLabel}
+            </button>
+          </div>
+        )}
+        {job.identity && (
+          <div>
+            <small>Script identity</small>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginTop: "0.25rem" }}>
+              <span className="nx-jb-fx-val">
+                {job.identity.name} ({job.identity.state})
+              </span>
+              <IdentityActionPopover
+                identity={job.identity}
+                pending={isPending("identity", job.identity.name)}
+                disabled={state.busy || !state.canMutateIdentities}
+                identityScope={state.identityScope}
+                onConfirm={(name, action, expected) =>
+                  void commands.changeIdentity(name, action, expected)
+                }
+              />
+            </div>
+          </div>
+        )}
+      </div>
+      {job.category === "scripts" && renderRuns(job)}
+    </>
+  );
+
+  const renderDetailCard = () => phone ? detailCard() : (
+    <WindowSide id="job" label="Job" asked={editingDraft ?? jobAsks}>{detailCard()}</WindowSide>
+  );
+  const detailCard = () => {
     if (editingDraft) {
       return (
         <aside className="nx-jb-sd" aria-label="Job editor">
@@ -1834,87 +1933,7 @@ export function JobsPageDeco({
           </p>
         )}
 
-        {state.feedback.text && (
-          <p
-            className={`nx-jb-feedback${state.feedback.failed ? " is-failed" : ""}`}
-            role={state.feedback.failed ? "alert" : "status"}
-          >
-            {state.feedback.text}
-          </p>
-        )}
-
-        {job.category !== "scripts" && (job.messages ? renderMessages(job) : renderRuns(job))}
-
-        <div className="nx-jb-fx">
-          <div>
-            <small>Project</small>
-            {job.projectId && onOpenProject ? (
-              <button
-                type="button"
-                className="nx-jb-fx-link nx-jb-cut"
-                onClick={() => onOpenProject(job.projectId!)}
-              >
-                {job.projectLabel ?? job.projectId}
-              </button>
-            ) : (
-              <span className="nx-jb-fx-val">{job.projectLabel ?? "None"}</span>
-            )}
-          </div>
-          {job.script && (
-            <div>
-              <small>Script</small>
-              <span className="nx-jb-fx-val">{job.script}</span>
-            </div>
-          )}
-          {job.command && (
-            <div>
-              <small>{job.kind === "reminder" ? "Message" : "Script"}</small>
-              <span className="nx-jb-fx-val nx-jb-cut" title={job.command}>
-                {job.command}
-              </span>
-            </div>
-          )}
-          <div>
-            <small>Runs as</small>
-            <span className="nx-jb-fx-val">{job.schedulerLabel}</span>
-          </div>
-          <div>
-            <small>May change it</small>
-            <span className="nx-jb-fx-val">{detail.canEditText}</span>
-          </div>
-          {job.targetToken && onOpenAgent && job.targetKind === "agent" && (
-            <div>
-              <small>Recipient</small>
-              <button
-                type="button"
-                className="nx-jb-fx-link nx-jb-cut"
-                onClick={() => onOpenAgent(job.targetToken!)}
-              >
-                {job.targetLabel}
-              </button>
-            </div>
-          )}
-          {job.identity && (
-            <div>
-              <small>Script identity</small>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginTop: "0.25rem" }}>
-                <span className="nx-jb-fx-val">
-                  {job.identity.name} ({job.identity.state})
-                </span>
-                <IdentityActionPopover
-                  identity={job.identity}
-                  pending={isPending("identity", job.identity.name)}
-                  disabled={state.busy || !state.canMutateIdentities}
-                  identityScope={state.identityScope}
-                  onConfirm={(name, action, expected) =>
-                    void commands.changeIdentity(name, action, expected)
-                  }
-                />
-              </div>
-            </div>
-          )}
-        </div>
-        {job.category === "scripts" && renderRuns(job)}
+        {renderBelow(detail)}
       </aside>
     );
   };
@@ -2132,6 +2151,37 @@ export function JobsPageDeco({
     );
   };
 
+  if (phone) {
+    const detail = looked ? model.selectedDetail : null;
+    return (
+      <PhoneJobs
+        inProject={Boolean(projectId)} line={subtitleText}
+        kinds={model.categories} kind={model.effectiveCategory} onKind={handleCategoryChange}
+        query={state.searchQuery} onQuery={commands.setSearchQuery}
+        problem={state.status === "unavailable" ? state.error ?? "Jobs could not be read right now." : null} retry={commands.retryLoad}
+        reading={state.status === "loading" || state.status === "idle"}
+        jobs={model.listGroups.flatMap((group) => group.visibleItems)} hidden={model.listGroups.filter((group) => group.hiddenCount > 0).map((group) => ({ title: group.title, count: group.totalCount, show: () => commands.expandGroup(group.id) }))}
+        line2={(job) => [formatWhenWithProject(job, state.projectFilter), job.condition && `only if ${job.condition}`].filter(Boolean).join(", ")}
+        icon={jobIcon} now={effectiveNowMs}
+        projects={projectId ? [] : model.projectOptions.map(({ id, label, count }) => ({ id, label, count }))} project={state.projectFilter} onProject={commands.setProjectFilter}
+        create={model.offline ? undefined : openNewJobEditor}
+        open={(job) => { handleSelectJob(job.id); setLooked(true); }}
+        looked={detail && {
+          job: detail.job, steps: detail.steps, close: () => setLooked(false), busy: state.busy, below: renderBelow(detail),
+          run: detail.canRun ? { label: isPending("run", detail.job.id) ? "Looking…" : detail.runActionLabel, go: () => void commands.runJob(detail.job.id, detail.job.name) } : undefined,
+          toggle: detail.canToggle ? { label: detail.toggleActionLabel, go: () => void commands.toggleJobEnabled(detail.job.id, detail.job.enabled === false, detail.job.name) } : undefined,
+          edit: detail.canEdit ? () => { setLooked(false); openEditJobEditor(detail.job); } : undefined,
+          remove: detail.canDelete ? () => { setLooked(false); void commands.removeJob(detail.job.id, detail.job.name); } : undefined,
+          adopt: detail.canAdopt ? { owners: owners.map(({ agentId, name }) => ({ id: agentId, name })), go: (ownerId) => void commands.adoptJob({ loopId: detail.job.id, title: detail.job.name, ownerId }) } : undefined,
+        }}
+        identities={model.unattachedIdentities.map((identity) => ({ name: identity.name, state: identity.state, control: (
+          <IdentityActionPopover identity={identity} pending={isPending("identity", identity.name)} disabled={state.busy || !state.canMutateIdentities} identityScope={state.identityScope}
+            onConfirm={(name, action, expected) => void commands.changeIdentity(name, action, expected)} />) }))}
+        editor={editingDraft && { title: editingDraft.loopId ? editingDraft.name || "Job" : "New job", close: () => setEditingDraft(null), body: renderDetailCard() }}
+      />
+    );
+  }
+
   const pictureTitle =
     model.effectiveCategory === "conditional"
       ? "Gate"
@@ -2140,15 +2190,15 @@ export function JobsPageDeco({
         : "Wires";
 
   return (
-    <div ref={paneRef} className="nx-jb-page" data-testid="nexus-jobs">
-      <CompanionContent kind="lists">
+    <div ref={paneRef} className="nx-jb-page" data-alone={detailInRail || undefined} data-testid="nexus-jobs">
+      <WindowList kind="lists" label="Jobs">
         <RailLines label="Jobs">
           {model.categories.map((cat) => (
             <RailLine key={cat.id} label={cat.label} count={cat.count} current={model.effectiveCategory === cat.id}
               onOpen={() => handleCategoryChange(cat.id)} />
           ))}
         </RailLines>
-      </CompanionContent>
+      </WindowList>
       <header className="nx-jb-hd">
         <h1>Jobs</h1>
         <p className="nx-jb-subtitle">
@@ -2292,6 +2342,14 @@ function resolveMemberForTarget(
   );
 }
 
+/** The jobs in a project's page. The phone has one list for them, wherever they stand. */
+export function ProjectJobs(props: LoopsPageProps & { projectId: string }) {
+  return usePhoneLayout()
+    ? <JobsPageDeco backend={props.backend} projectId={props.projectId} targets={props.wakeTargets ?? props.targets} targetLabels={props.targetLabels}
+      gatewayUrl={props.gatewayUrl} owners={props.owners} onOpenAgent={props.onOpenAgent} />
+    : <LoopsPage {...props} />;
+}
+
 /**
  * Surface wrapper shared by the dedicated `nexus-jobs` surface and the legacy
  * `nexus` dashboard `view === "loops" | "jobs"` route. Renders the Obsidian
@@ -2304,7 +2362,7 @@ export function JobsSurfaceView({
   ui: NexusUi;
   initialQuery?: string;
 }) {
-  const deco = useQuietLayout();
+  const quiet = useQuietLayout(), deco = usePhoneLayout() || quiet;
   const snapshot = useNexusSnapshot(ui.store);
   const members = snapshot.members;
   const gateway = loopTargetGateway(snapshot);

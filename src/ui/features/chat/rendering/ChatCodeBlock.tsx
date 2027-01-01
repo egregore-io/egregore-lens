@@ -15,7 +15,7 @@ import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { MermaidFence } from "./MermaidFence";
 import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
-import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import { useLayoutOnPress } from "@/stores/workbench/layout/layoutStore";
 import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { ChatFileOpenContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
@@ -74,7 +74,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   );
 
   const runtime = useLensRuntimeOptional();
-  const layout = useLayoutPortOptional();
+  const layout = useLayoutOnPress();
   const fromChat = useContext(ChatFileOpenContext);
   const runScope = useContext(OperatorShellFence);
   const languageName = languageNameFromClass(className);

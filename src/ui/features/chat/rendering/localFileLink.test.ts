@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   exactLocalFileCandidates,
+  growingLocalFilePaths,
   linkifyBareLocalFilePaths,
   localizeMarkdownFileUrls,
   parseLocalFileLink,
@@ -193,5 +194,32 @@ describe("document relative href resolution and #heading anchor parsing", () => 
 
     expect(parseLocalFileLink({ href: "javascript:alert(1)", documentPath: DOC_PATH })).toBeNull();
     expect(parseLocalFileLink({ href: "data:text/html,hi", documentPath: DOC_PATH })).toBeNull();
+  });
+});
+
+describe("local file links in a text that is still being written", () => {
+  const parts = [
+    "See /home/user/a.ts and [doc](file:///tmp/b.md#L4).", "- one /tmp/one.md\n- two", "\n  still two /tmp/two.md", "1. first\n\n   more /tmp/more.md",
+    "```sh\ncat /tmp/in-code.md\n\ncat /tmp/also.md\n```", "```\nopen /tmp/fence.md", "a `half /tmp/x.md", "span` b `/tmp/y.md`", "<pre>\n/tmp/pre.md\n\n", "</pre> /tmp/after.md",
+    "<!-- /tmp/hidden.md", "--> /tmp/shown.md", "<a title=\"", "\"> /tmp/in-a.md </a>", "[x][ref] /tmp/z.md", "[ref]: /tmp/ref.md", "title /tmp/t.md\n---", "    /tmp/indented.md",
+    "> quote /tmp/q.md\nlazy /tmp/l.md", "#", "# Head /tmp/h.md", "| a | b |\n| - | - |\n| /tmp/c.md | d |", "plain words", "*", "C:\\\\work\\\\a.ts (/tmp/p.md).",
+  ];
+  it("links the same as the whole text after every piece, also when the text starts again", () => {
+    let seed = 11;
+    const pick = (count: number) => (seed = (seed * 48271) % 2147483647) % count;
+    for (let round = 0; round < 60; round += 1) {
+      const link = growingLocalFilePaths({ provenance: true });
+      let text = "";
+      for (let piece = 0; piece < 14; piece += 1) {
+        const next = parts[pick(parts.length)]! + ["\n\n", "\n", " ", "", "\n \n"][pick(5)]!;
+        for (let at = 0; at < next.length;) {
+          const step = 1 + pick(9);
+          text += next.slice(at, at + step);
+          at += step;
+          expect(link(text)).toBe(linkifyBareLocalFilePaths(text, { provenance: true }));
+        }
+        if (pick(12) === 0) text = text.slice(0, pick(text.length + 1));
+      }
+    }
   });
 });

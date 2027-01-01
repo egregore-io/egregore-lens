@@ -1,0 +1,52 @@
+/* A ticket on the phone: its name large, one line that says how it stands, then what it is about and what happened. The box stays below. */
+html[data-lens-phone] {
+  & .lens-surface-frame[data-phone-edge] :is(.lens-board-task-tab, .lens-view-enter:has(> .lens-board-task-tab)) { height: 100%; }
+  & .ticket-halves {
+    height: 100%;
+    color: var(--lens-text-readable);
+    font-size: var(--phone-read);
+    line-height: var(--phone-read-line);
+    & .ticket-halves-in { --ticket-side: var(--phone-side); }
+    & .ticket-what { padding-block: 2px 6px; }
+    & .ticket-what > :is(h2, .lens-task-title-field, .lens-comments-mention-field > .lens-task-title-field) {
+      font-size: var(--phone-title); font-weight: 560; letter-spacing: -.042em; line-height: 1.1;
+    }
+    & .ticket-part { height: var(--phone-press); margin-block-end: 0; font-size: var(--phone-small); }
+
+    & .ticket-standing { flex-wrap: nowrap; gap: 2px; min-height: var(--phone-box); margin: 6px -9px 8px; }
+    & .ticket-standing-word { min-width: 0; min-height: var(--phone-press); padding-inline: 9px; font-size: 1rem; white-space: nowrap; }
+    & .ticket-standing-word > .lens-board-status-ring { width: 21px; height: 21px; margin: -2px; }
+    & .ticket-standing-word > .lens-task-owner-mark { flex: none; width: 22px; height: 22px; }
+    & .ticket-standing-word:not([data-strong]) { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+    & .ticket-standing > .ticket-key.lens-button {
+      flex: none; min-height: var(--phone-press); margin-inline: auto 9px; padding-inline: 20px; border-radius: var(--lens-radius-full);
+      background: none; box-shadow: inset 0 0 0 1px var(--lens-border-default); color: var(--lens-text-primary); font-size: 1rem;
+    }
+
+    & .ticket-what > .lens-task-text { margin-block-start: 0; }
+    & .ticket-what h3 { font-size: var(--phone-small); font-weight: 400; color: var(--lens-text-muted); }
+    & .ticket-criteria li { min-height: var(--phone-press); font-size: inherit; }
+    & .ticket-quiet-action { min-height: var(--phone-press); font-size: 0.96875rem; }
+    & .ticket-strip { min-height: var(--phone-press); font-size: 0.96875rem; }
+    & :is(.ticket-parts button, .ticket-unset button, button.ticket-field, .ticket-word, .ticket-tool) { min-height: var(--phone-press); }
+    & .ticket-add input { min-height: var(--phone-press); font-size: max(16px, 1rem); }
+    & .ticket-key.lens-button { min-height: var(--phone-press); border-radius: var(--lens-radius-full); font-size: 1rem; }
+
+    /* The parts of what happened are the tabs of a page. */
+    & .ticket-story-side > nav {
+      display: flex; gap: 20px; height: 48px; padding: 0 var(--phone-side); border: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+      & > span:empty { display: none; }
+      & > button {
+        position: relative; flex: none; height: var(--phone-press); padding: 0; border-radius: 0; background: none; color: var(--lens-text-muted); font-size: 1rem; white-space: nowrap;
+        &::after { content: ""; position: absolute; inset: 0 -10px; }
+        &[aria-pressed="true"] { background: none; box-shadow: inset 0 -2px var(--lens-text-primary); color: var(--lens-text-primary); font-weight: 560; }
+        & > small { margin-inline-start: 6px; color: inherit; font-size: var(--phone-small); }
+      }
+    }
+    & .ticket-happened { padding-inline: var(--phone-side); }
+    & .ticket-fields { padding-inline: var(--phone-side); font-size: 0.96875rem; }
+    & :is(.ticket-say, .lens-comments-foot) { background: linear-gradient(transparent, var(--phone-ground) 14px); }
+    & .ticket-say { padding: 10px var(--phone-side) var(--phone-lift); }
+    & .ticket-say-box { border-radius: var(--phone-box-round); background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 0 0 1px var(--lens-border-default); }
+  }
+}

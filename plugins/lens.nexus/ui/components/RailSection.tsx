@@ -12,6 +12,8 @@ import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { RailRenderProps } from "@lens/plugin";
 import { Spinner } from "@/ui/design/primitives/display/Spinner";
 import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
+import { PhoneSign } from "@/ui/design/patterns/phone";
+import { usePhonePlace } from "@/ui/workbench/frame/phonePlaces";
 import { usePhoneLayout, usePhonePeekGesture } from "@/ui/design/utils/phonePeek";
 import { resolveAgentActivity } from "../agentActivity";
 import { requestAgentSheet } from "../agentSheetIntent";
@@ -37,6 +39,8 @@ import "../railArranged.css";
 import {
   ContextMenu,
   ContextMenuTrigger,
+  useOpenMenuActions,
+  openButtonHandlers,
 } from "@/ui/design/primitives/overlays";
 import type { RailConversation, RailUnreadMark } from "../railUnread";
 import {
@@ -120,6 +124,7 @@ import {
   type NexusCompactionEpisode,
 } from "../sessionStreamStore";
 import {
+  CompactElapsed,
   compactingTooltip,
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
@@ -211,6 +216,9 @@ export function makeRailSection(ui: NexusUi) {
     const arrangement = useWorkspaceArrangement();
     const [expanded, setExpanded] = useState(false);
     const [agentQuery, setAgentQuery] = useState("");
+    // On the phone the search and the filter stand in the head of the drawer.
+    const [searching, setSearching] = useState(false);
+    const drawerSigns = usePhonePlace("drawer");
     const limit = compact && !expanded && !arrangement ? WORKSPACE_LIMIT : undefined;
     const [filter] = useAgentRailFilter(ui.ctx.storage);
     // Unless filtering by online presence, subscribe only to
@@ -609,12 +617,10 @@ export function makeRailSection(ui: NexusUi) {
       ui.openAgentSession(target.name, target.authority, { asTab: true });
     }, [resolveMemberOpenTarget, ui]);
 
-    const handleOpenAgentInRail = useCallback((member: NexusMember, floating = false) => {
+    const handleOpenAgentInRail = useCallback((member: NexusMember) => {
       const target = resolveMemberOpenTarget(member);
       if (!target) return;
-      if (floating) {
-        ui.openAgentSessionInRail?.(target.name, target.authority, "float");
-      } else if (typeof ui.openAgentSessionInRail === "function") {
+      if (typeof ui.openAgentSessionInRail === "function") {
         ui.openAgentSessionInRail(target.name, target.authority);
       } else {
         const openMode =
@@ -779,9 +785,10 @@ export function makeRailSection(ui: NexusUi) {
       );
     }, []);
 
-    const handleOpenChannel = useCallback((name: string) => {
+    const handleOpenChannel = useCallback((name: string, asTab = false) => {
       if (ui.store.phoneRosterPreviewGateway) return;
-      ui.openConversation("thread", name);
+      if (asTab) ui.openConversation("thread", name, undefined, { asTab: true });
+      else ui.openConversation("thread", name);
     }, [ui]);
 
     // the row's ⋯ opens the Channel actions sheet; right-click keeps
@@ -1073,12 +1080,15 @@ export function makeRailSection(ui: NexusUi) {
       setExpanded(false);
     };
     const openAgentsPage = () => ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+    const openFilters = () => ui.ctx.nav.openSurface("nexus", { view: "filters" }, { title: "Nexus" });
+    const filtered = filter.harness !== "all" || filter.presence !== "all" || filter.sort !== "az" ||
+      remoteView.hideAll || remoteView.hiddenNodes.length > 0 || remoteView.hiddenAgents.length > 0;
     const find = (
     <label className="nx-ws-find">
       <Search aria-hidden="true" />
       <input
         type="search"
-        autoFocus={compact && !phone}
+        autoFocus={compact ? !phone : phone}
         aria-label="Search agents"
         placeholder="Search agents"
         value={agentQuery}
@@ -1414,12 +1424,19 @@ export function makeRailSection(ui: NexusUi) {
         data-lens-opening-pending={rosterPending ? "" : undefined}
         data-workspace-section={compact ? (showAgents ? "agents" : "channels") : undefined}
       >
+        {!compact && drawerSigns && createPortal(<>
+          <PhoneSign bare label="Search agents" aria-expanded={searching} lit={!!query} onClick={() => {
+            if (searching) setAgentQuery("");
+            setSearching(!searching);
+          }}><Search /></PhoneSign>
+          <PhoneSign bare label="Filter agents" lit={filtered} onClick={openFilters}><Funnel /></PhoneSign>
+        </>, drawerSigns)}
         {!compact && <SectionHead
           label="Agents"
           count={awaitingRoster ? undefined : members.length}
           onOpen={openAgentsPage}
           waitingRequests={waitingRequests}
-          action={
+          action={drawerSigns ? undefined :
             <>
               <button
                 type="button"
@@ -1440,17 +1457,10 @@ export function makeRailSection(ui: NexusUi) {
                 className="nx-agentfilter-btn"
                 title="Filter agents"
                 aria-label="Filter agents"
-                data-on={
-                  filter.harness !== "all" ||
-                  filter.presence !== "all" ||
-                  filter.sort !== "az" ||
-                  remoteView.hideAll ||
-                  remoteView.hiddenNodes.length > 0 ||
-                  remoteView.hiddenAgents.length > 0
-                }
+                data-on={filtered}
                 onClick={(event) => {
                   event.stopPropagation();
-                  ui.ctx.nav.openSurface("nexus", { view: "filters" }, { title: "Nexus" });
+                  openFilters();
                 }}
               >
                 <Funnel size={13} aria-hidden="true" />
@@ -1459,7 +1469,7 @@ export function makeRailSection(ui: NexusUi) {
           }
         />}
         {showAgents && <div className="nx-rail-section-body">
-          {!compact && railGroups.local.length + railGroups.groups.length > 0 && find}
+          {!compact && (!drawerSigns || searching) && railGroups.local.length + railGroups.groups.length > 0 && find}
           {everyone && (
             <div className="nx-ws-everyone" data-rail-everyone="">
             <button type="button" className="nx-ws-back" aria-label="Back" title="Back" onClick={closeEveryone}>
@@ -1910,7 +1920,7 @@ type AgentRowProps = {
   onOpenBrief?: (member: NexusMember) => void;
   onOpenInMain: (member: NexusMember) => void;
   onOpenAsTabInMain: (member: NexusMember) => void;
-  onOpenInRail: (member: NexusMember, floating?: boolean) => void;
+  onOpenInRail: (member: NexusMember) => void;
   onOpenDetails?: (member: NexusMember) => void;
   onSetJobRole?: (member: NexusMember, jobRoleId: string | null) => Promise<void> | void;
   onRestart?: (member: NexusMember) => void;
@@ -2047,6 +2057,8 @@ const AgentRow = memo(function AgentRow({
   selected = false,
   store = null,
   member: initialMember,
+  sessionStream,
+  laneKey,
   runtime: initialRuntime = null,
   avatarSeed,
   gatewayUrl = null,
@@ -2104,7 +2116,6 @@ const AgentRow = memo(function AgentRow({
     ),
   );
   const allowRemoteOwner = !remoteAgent || isOwnerPeerLink(remotePeerLink);
-  const remoteOpenMode = allowRemoteOwner ? "session" : "dm";
   const liveLifecycleAvail =
     store && liveSnap
       ? resolveAgentLifecycleAvailability({
@@ -2171,9 +2182,7 @@ const AgentRow = memo(function AgentRow({
   const { gesture } = usePhonePeekGesture({
     enabled: canHold, direct: true, open: false,
     dismiss() {}, peek() {},
-    menu: () => {
-      if (gatewayUrl) onOpen(member, { gatewayUrl, epoch: sourceEpoch ?? 0 });
-    },
+    menu: (from) => openRowMenu(from),
   });
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
@@ -2193,12 +2202,26 @@ const AgentRow = memo(function AgentRow({
   const harness = isHumanMember(member) ? null : member.agent?.trim() || "other";
   // Keep the same avatar footprint offline. Sign-in and reachability have their own indicators.
   const badgeHarness = signIn || unreachable ? null : harness;
+  const failedTurn = useSyncExternalStore(
+    useCallback((notify: () => void) =>
+      (laneKey && sessionStream?.subscribeLane?.(laneKey, notify)) || NOOP_SUBSCRIBE(),
+    [laneKey, sessionStream]),
+    () => {
+      if (!laneKey || !sessionStream || readOnly) return null;
+      const lane = sessionStream.getSnapshot(laneKey);
+      if (!lane || lane.turnActive || (lane.runtimeSessionId && lane.runtimeSessionId !== member.sessionId)) return null;
+      if (lane.providerTurnFailure?.status === 413) return "Request too large";
+      return lane.turnFailure || lane.providerTurnFailure ? "Turn failed" : null;
+    },
+    () => null,
+  );
+  const showFailure = failedTurn && !signIn && !unreachable && !inactiveVeto && !waitingOnYou && !working && !compaction && !member.compacting && !lifecycleDisplay;
   const status = readOnly ? "Status unavailable"
     : signIn ? SIGN_IN_REQUIRED_LABEL
     : unreachable ? (remoteNode ? remoteMachineUnreachableLabel(remoteNode) : "Unreachable")
     : inactiveVeto ? "Offline"
     : waitingOnYou ? "Waiting on you"
-    : working ? "Working" : "Online";
+    : working ? "Working" : showFailure ? failedTurn : "Online";
   const presenceTitle = harness && harness !== "other" ? `${formatHarnessLabel(harness)} · ${status}` : status;
   // In the Workspace the colour itself is the state: vivid while the agent
   // works or needs you, faded while it rests, dark while it is off.
@@ -2237,8 +2260,8 @@ const AgentRow = memo(function AgentRow({
     );
   }
 
-  // The row's agent actions menu, opened from its ⋯ or the peek's Actions.
-  const openRowMenu = (from?: HTMLElement | null) => {
+  // The row's agent actions menu, opened from its ⋯, by holding it on the phone, or from the peek's Actions.
+  function openRowMenu(from?: HTMLElement | null) {
     const rect = (from ?? triggerBtnRef.current)?.getBoundingClientRect();
     (menuAnchor.current ?? triggerBtnRef.current)?.dispatchEvent(
       new MouseEvent("contextmenu", {
@@ -2248,7 +2271,7 @@ const AgentRow = memo(function AgentRow({
         clientY: (rect?.bottom ?? 0) + 2,
       }),
     );
-  };
+  }
 
   return (
     <div
@@ -2308,7 +2331,10 @@ const AgentRow = memo(function AgentRow({
             aria-description={presenceTitle}
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
             data-sign-in={!readOnly && signIn ? "true" : undefined}
-            onClick={() => startTransition(() => onOpen(member))}
+            {...openButtonHandlers(
+              () => startTransition(() => onOpen(member)),
+              phone || readOnly ? undefined : () => onOpenAsTabInMain(member),
+            )}
           >
             <span className="nx-agent-ident-wrap" data-vigor={vigor} title={presenceTitle}>
               <span className="nx-agent-ident">
@@ -2421,6 +2447,8 @@ const AgentRow = memo(function AgentRow({
                   <SignInRequiredMark />
                   {SIGN_IN_REQUIRED_LABEL}
                 </span>
+              ) : showFailure ? (
+                <span className={compact && !arranged ? "nx-ws-word" : "nx-sess-sub nx-sess-unreachable"} data-tone="warning">{failedTurn}</span>
               ) : compact && !arranged ? null : (
                 <span
                   className={
@@ -2431,12 +2459,14 @@ const AgentRow = memo(function AgentRow({
                 >
                   {!readOnly && inactiveVeto
                     ? "Offline"
+                    : !readOnly && member.compacting && isLivePresence(member.presence)
+                      ? <CompactElapsed since={member.compactingSince} />
                     : !readOnly && member.currentWork?.trim()
                       ? agentActivityLine(member)
                       : isLivePresence(member.presence)
                         ? working
                           ? "Working"
-                          : "Idle"
+                          : "Quiet"
                         : "Offline"}
                 </span>
               )}
@@ -2461,7 +2491,7 @@ const AgentRow = memo(function AgentRow({
               : <AgentWaitingMark count={waitingRequests} />)}
             {arranged && (
               <span className="nx-rail-state" aria-hidden="true" title={status}
-                data-state={readOnly ? "off" : signIn || waitingOnYou ? "ask" : working || compaction || busy ? "working" : unreachable || inactiveVeto ? "off" : "quiet"} />
+                data-state={readOnly ? "off" : signIn || waitingOnYou || showFailure ? "ask" : working || compaction || busy ? "working" : unreachable || inactiveVeto ? "off" : "quiet"} />
             )}
           </button>
         </ContextMenuTrigger>
@@ -2476,11 +2506,10 @@ const AgentRow = memo(function AgentRow({
               openMachineInSettingsCommand(ctx ? { ctx } : null, node)
             }
             allowRemoteLifecycle={remoteAgent && allowRemoteOwner}
-            openMode={remoteOpenMode}
+            onOpenSettings={canHold && gatewayUrl ? () => onOpen(member, { gatewayUrl, epoch: sourceEpoch ?? 0 }) : undefined}
             onOpenInMain={() => onOpenInMain(member)}
             onOpenAsTabInMain={() => onOpenAsTabInMain(member)}
             onOpenInRail={() => onOpenInRail(member)}
-            onFloat={() => onOpenInRail(member, true)}
             onOpenDetails={onOpenDetails ? () => onOpenDetails(member) : undefined}
             currentJobRole={member.jobRole}
             onSetJobRole={
@@ -2569,7 +2598,7 @@ type ChannelRowProps = {
   unreadMark?: RailUnreadMark | null;
   readOnly?: boolean;
   renaming: RenameState;
-  onOpen: (name: string) => void;
+  onOpen: (name: string, asTab?: boolean) => void;
   onOpenMenu: (name: string, x: number, y: number, triggerEl: HTMLElement | null) => void;
   onContextMenu: (name: string, event: ReactMouseEvent) => void;
   onRenameValue: (name: string, value: string) => void;
@@ -2659,7 +2688,10 @@ const ChannelRow = memo(function ChannelRow({
           data-nxv-ch={name}
           data-active={active || undefined}
           aria-current={active ? "page" : undefined}
-          onClick={() => startTransition(() => onOpen(name))}
+          {...openButtonHandlers(
+            () => startTransition(() => onOpen(name)),
+            phone || readOnly ? undefined : () => onOpen(name, true),
+          )}
           onContextMenu={(event) => readOnly ? event.preventDefault() : onContextMenu(name, event)}
         >
           {arranged ? <Tag className="nx-chan-mark" aria-hidden="true" /> : <span className="nx-hash">#</span>}
@@ -2722,6 +2754,7 @@ function ChannelContextMenu({
   onArchive: () => void;
   onDelete: () => void;
 }) {
+  const actions = useOpenMenuActions({ onOpen, onOpenInRail, onOpenTab: onOpenAsTabInMain });
   const menuRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
@@ -2771,34 +2804,18 @@ function ChannelContextMenu({
       onClick={(event) => event.stopPropagation()}
       onKeyDown={handleKeyDown}
     >
-      <button
-        type="button"
-        className="nx-menu-item nx-menu-item-l"
-        role="menuitem"
-        onClick={onOpen}
-      >
-        Open channel
-      </button>
-      {/* (Operator): the same open, tabbed in beside main's one thing. */}
-      <button
-        type="button"
-        className="nx-menu-item nx-menu-item-l"
-        role="menuitem"
-        onClick={onOpenAsTabInMain}
-      >
-        Open as tab in main
-      </button>
-      {onOpenInRail ? (
+      {actions.map(({ label, run }) => (
         <button
+          key={label}
           type="button"
           className="nx-menu-item nx-menu-item-l"
           role="menuitem"
-          data-desktop-rail-action=""
-          onClick={onOpenInRail}
+          onClick={run}
         >
-          Open in right rail
+          {label}
         </button>
-      ) : null}
+      ))}
+      <div role="separator" className="lens-menu-separator" />
       <button
         type="button"
         className="nx-menu-item nx-menu-item-l"

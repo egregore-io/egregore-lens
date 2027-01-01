@@ -5,6 +5,7 @@
  * plain data without functions.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import type {
   AgentContextFact,
   AgentHelperFact,
@@ -18,7 +19,7 @@ import type {
   SessionRunningAccountFact,
 } from "./agentSessionFacts";
 import type { NexusRuntime } from "./model";
-import { parseRuntimeModelReport } from "./runtimeTelemetry";
+import { countedCapacity, parseRuntimeModelReport } from "./runtimeTelemetry";
 import { buildTelemetrySummary } from "./telemetryBrief";
 
 export type ChatHeaderCardSectionId =
@@ -270,15 +271,15 @@ export function deriveContextFullness(
     const remainingLabel =
       summaryRow?.status === "observed" ? (summaryRow.summary?.split(" · ")[0] ?? null) : null;
 
-    let tokensLabel: string | null = null;
-    if (capacity != null && capacity > 0) {
-      const used =
-        obs.usedTokens?.value ??
-        (obs.remainingTokens != null ? Math.max(0, capacity - obs.remainingTokens.value) : null);
-      if (used != null) {
-        tokensLabel = `${formatCompactTokens(used)} of ${formatCompactTokens(capacity)} tokens`;
-      }
-    }
+    const used =
+      obs.usedTokens?.value ??
+      (obs.remainingTokens != null && capacity ? Math.max(0, capacity - obs.remainingTokens.value) : null);
+    const reportedPercent = obs.usedPercent?.value ??
+      (obs.remainingPercent ? 100 - obs.remainingPercent.value : undefined);
+    const limit = used == null ? null : countedCapacity(used, reportedPercent, capacity);
+    const tokensLabel = used == null ? null
+      : limit ? `${formatCompactTokens(used)} of ${formatCompactTokens(limit)} tokens`
+        : `${formatCompactTokens(used)} tokens`;
 
     return {
       kind: "observed",
@@ -503,9 +504,7 @@ export function formatAgentStatusLine(
     Number.isFinite(status.workingSince)
   ) {
     const date = new Date(status.workingSince);
-    const hours = String(date.getHours()).padStart(2, "0");
-    const minutes = String(date.getMinutes()).padStart(2, "0");
-    return `${status.label}, since ${hours}:${minutes}`;
+    return `${status.label}, since ${timeOfDay(date)}`;
   }
   return status.label;
 }

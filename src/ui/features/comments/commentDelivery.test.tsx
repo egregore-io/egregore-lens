@@ -188,10 +188,13 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     const { rerender } = render(renderOwner(original, "a_shared"));
     await startThread("First note", "Send first comment of a new comment thread to box@peer");
     const first = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
-    await within(first).findByText("Not sent to @box@peer: Reply lost");
+    // A lost reply leaves delivery unconfirmed. Only a refusal proves it failed.
+    await within(first).findByText("On its way to @box@peer. Lens is asking Nexus.");
+    expect(within(first).queryByText(/Not sent to|Sent to @box@peer/)).toBeNull();
     expect(within(first).queryByRole("button", { name: /again|retry/i })).toBeNull();
 
     rerender(renderOwner(next, "a_next"));
+    expect(host.send).toHaveBeenCalledTimes(1);
     const input = await screen.findByRole("textbox", { name: "Comment on TH-1" });
     // Rule 3 + 5: replying to the thread addressed to old owner box@peer warns instead of
     // silently redirecting to the new owner; a leading @mention explicitly sends to box.

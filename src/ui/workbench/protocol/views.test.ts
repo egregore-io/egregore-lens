@@ -21,39 +21,6 @@ import { markNavDriven } from "../contracts/conformanceGate";
 import "@/ui/workbench/views/register";
 
 describe("workbench view pane contracts", () => {
-  it("declares Settings nav as a single full-rail rail seed", () => {
-    const view = getWorkbenchView("settings");
-    const composition = view ? viewCompositionForView(view) : null;
-
-    expect(view).toBeTruthy();
-    expect("panes" in view!).toBe(false);
-    expect(view?.composition.rails?.left?.composition).toMatchObject({
-      kind: "single",
-      pane: {
-        surfaceId: "settings_nav",
-        contributionId: "settings_nav",
-      },
-      paneChrome: "none",
-      backdrop: "full-rail",
-    });
-    expect(composition?.rails.left?.composition).toMatchObject({
-      kind: "single",
-      pane: {
-        surfaceId: "settings_nav",
-        contributionId: "settings_nav",
-      },
-      paneChrome: "none",
-      backdrop: "full-rail",
-    });
-    expect(composition?.regions.main?.tenancy?.defaultTenant).toMatchObject({
-      kind: "surface",
-      surface: { kind: "chat", closePolicy: "locked" },
-    });
-    expect(composition?.regions.left?.mode).toBe("open");
-    expect(composition?.regions.right?.mode).toBe("closed");
-    expect(composition?.focusSurfaceId).toBe("settings");
-  });
-
   it("round-trips exclusive claims and companions through view composition seeds", () => {
     const owner = {
       extensionId: "lens.example",

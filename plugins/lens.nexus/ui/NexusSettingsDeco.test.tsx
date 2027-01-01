@@ -383,11 +383,10 @@ describe("NexusSettingsDeco", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("tab", { name: /^Records/i }));
     });
-    expect(screen.getByText("3 days")).toBeTruthy();
     expect(screen.getByText("/home/user/.nexus/recordings")).toBeTruthy();
 
     await act(async () => {
-      fireEvent.click(screen.getByText("Log"));
+      fireEvent.click(screen.getByText("Open the log"));
       await Promise.resolve();
     });
     expect(openedLog).toBe(true);

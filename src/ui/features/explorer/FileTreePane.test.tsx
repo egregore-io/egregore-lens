@@ -38,6 +38,8 @@ describe("FileTreePane skeleton", () => {
       fireEvent.contextMenu(file);
       expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "Open" })).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "Open in rail" })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "Open tab" })).toBeNull();
     } finally {
       delete document.documentElement.dataset.lensMobile;
       vi.unstubAllGlobals();
@@ -121,9 +123,8 @@ describe("FileTreePane skeleton", () => {
     expect(setData).toHaveBeenCalledWith("application/x-lens-file-path", "/home/user/repo/spec.md");
   });
 
-  it("exposes Open, Open in right rail, Copy path, and Open in default application in the file context menu", async () => {
+  it("opens the selected file in place from the file context menu", async () => {
     const onOpenFile = vi.fn();
-    const onOpenInRightRail = vi.fn();
     const onOpenDefault = vi.fn();
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -140,19 +141,17 @@ describe("FileTreePane skeleton", () => {
         {...baseProps}
         tree={tree}
         onOpenFile={onOpenFile}
-        onOpenInRightRail={onOpenInRightRail}
         onOpenDefault={onOpenDefault}
       />,
     );
     const fileBtn = screen.getByTitle("/home/user/repo/spec.md");
     fireEvent.contextMenu(fileBtn);
     expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Open in right rail" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy path" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Open in default application" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
-    expect(onOpenInRightRail).toHaveBeenCalledWith("/home/user/repo/spec.md");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith(tree.children[0]);
   });
 
   it("omits Sync to context while preserving Remove from context for synced files and File versions", async () => {

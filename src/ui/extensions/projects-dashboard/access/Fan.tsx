@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { ReachableAgent } from "@/stores/workbench/agentReach";
 import { Identicon } from "@/ui/design/primitives";
@@ -31,7 +31,11 @@ export function Fan({ agents, keys, write, focused }: {
     event.preventDefault();
     all[next]?.focus();
   };
-  return <div ref={fan} className="lens-access-fan" role="menu" aria-label="Ease of access" onKeyDown={move}>
+  // A mark here. A rule that looked into the fan for it (`:has`) would be asked again with every change in the window.
+  const overHand = (event: PointerEvent<HTMLDivElement>) => event.currentTarget.toggleAttribute("data-over-hand",
+    event.type === "pointerover" && (event.target as Element).closest(".lens-access-hand") !== null);
+  return <div ref={fan} className="lens-access-fan" role="menu" aria-label="Ease of access" onKeyDown={move}
+    onPointerOver={overHand} onPointerLeave={overHand}>
     {agents.map(({ key, name, seed, working, state }, at) => <button key={key} type="button" role="menuitem" className="lens-access-hand"
       style={{ "--turned": `${-hand[at]!}deg`, "--above": agents.length - at, "--wait": `${at * 34}ms` } as CSSProperties}
       aria-label={`Write to ${name}, ${state.toLowerCase()}`} onClick={() => write(key)}>

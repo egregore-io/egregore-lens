@@ -1,0 +1,109 @@
+/* A chat is a dive: a line runs down through all that was said, with a mark where the person spoke. At its end swims the agent.
+   What the person asked is a headline, what the agent did hangs on small arms. The phone keeps its own chat.
+   Without a layer, as the column of the chat (lens-copilot.css). */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] {
+  /* The room for the line, and where in it the line stands. */
+  & .lens-copilot__messages { --ds-gutter: 15rem; --ds-line-at: 2.125rem; --ds-words: 47.5rem; --ds-dive: 15.5rem; }
+  & .lens-copilot__messages > .lens-copilot__column { position: relative; max-inline-size: calc(var(--ds-words) + var(--ds-gutter)); }
+  & .lens-copilot__column > .lens-copilot__turn, & .lens-copilot__virtual-row > .lens-copilot__turn { box-sizing: border-box; padding-inline-start: var(--ds-gutter); }
+  & .lens-copilot__column::before { content: ""; position: absolute; inset: 1.5rem auto min(var(--ds-dive), max(0px, 100% - 3rem)) calc(var(--ds-gutter) - var(--ds-line-at) - .75px); inline-size: 1.5px; background: linear-gradient(transparent, var(--lens-accent) 5rem); opacity: .55; }
+
+  /* Where the person spoke. */
+  & .lens-copilot__turn[data-asked-at] {
+    position: relative; margin-block-start: 2.75rem;
+    &::before { content: ""; position: absolute; inset: .8125rem auto auto calc(var(--ds-gutter) - var(--ds-line-at) - 6.5px); inline-size: 13px; block-size: 13px; border-radius: 50%; background: var(--ds-2); box-shadow: inset 0 0 0 2px var(--lens-accent), 0 0 0 6px var(--ds-3); }
+    &::after { content: attr(data-asked-at); position: absolute; inset: .5rem auto auto 0; inline-size: calc(var(--ds-gutter) - var(--ds-line-at) - 1.5rem); color: var(--lens-text-muted); font-size: var(--lens-text-sm); font-variant-numeric: tabular-nums; text-align: end; }
+    /* The time stands at the line. */
+    & .lens-chat-timestamp { display: none; }
+    & .lens-chat-turn-user { align-items: flex-start; }
+    & :is(.lens-chat-user-column, .lens-chat-user-bubble) { align-items: flex-start; max-inline-size: 100%; }
+    & .lens-chat-user-bubble { max-inline-size: calc(100% + .25rem); margin: 0 0 -.25rem -.25rem; padding: 0 0 .25rem .25rem; background: none; box-shadow: none; }
+    & .lens-chat-user-text { color: var(--lens-text-primary); font-size: 1.1875rem; font-weight: 500; letter-spacing: -.012em; line-height: 1.42; text-wrap: pretty; }
+    &:not([data-long]) .lens-chat-user-text { font-size: clamp(1.4375rem, 3.4cqi, 1.8125rem); font-weight: 540; letter-spacing: -.034em; line-height: 1.16; text-wrap: balance; }
+    & .lens-chat-user-delivery-status:has(.lens-chat-user-delivery-check) { inset: calc(100% + 8px) auto auto 0; }
+    & .lens-chat-user-column:has(.lens-chat-user-delivery-check) + .lens-chat-user-actions { padding-inline: 20px 0; }
+  }
+  & .lens-chat-version {
+    --chat-wire: var(--ds-line); --chat-pick: var(--ds-lit); --chat-light: none;
+    & .lens-chat-assistant-bounds { color: var(--lens-text-primary); }
+    & .lens-chat-made > button, & .lens-chat-tag { border-radius: 99px; background: var(--ds-2); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line); }
+    & .lens-chat-tag { border-radius: 18px; }
+    & .lens-chat-output-text, & .lens-chat-raw { border-radius: 15px; background: var(--ds-in); box-shadow: none; }
+  }
+  /* What it did: a pill that opens into arms. */
+  & .lens-chat-work-line { padding: .25rem .875rem .25rem 1rem; margin-inline-start: -.25rem; border-radius: 99px; background: var(--ds-2); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line); color: var(--lens-text-secondary); &:is(button):hover { background: var(--ds-lit); } }
+  & .lens-chat-version[data-chat-version="detailed"] .lens-chat-tools .lens-chat-chevron { opacity: 1; }
+  & .lens-chat-steps:not([data-alone]) {
+    margin-inline-start: .5rem; padding: .25rem 0 .5rem; border: 0;
+    & > .lens-chat-step { padding-inline-start: 1.5rem; }
+    & > .lens-chat-step.lens-chat-step::before { content: ""; position: absolute; inset: -.875rem auto auto 0; inline-size: 1.125rem; block-size: 2rem; border: 1.4px solid var(--ds-line); border-width: 0 0 1.4px 1.4px; border-radius: 0 0 0 15px; background: none; }
+  }
+
+  /* The agent at the end of the line. */
+  & .lens-copilot__end { z-index: 0; box-sizing: border-box; inline-size: 100%; max-inline-size: calc(var(--ds-words) + var(--ds-gutter)); margin-inline: auto; pointer-events: none; }
+}
+.ds-diver {
+  position: absolute; inset: auto auto -1rem 0; inline-size: calc(var(--ds-gutter) - var(--ds-line-at)); block-size: calc(var(--ds-dive) + 1rem);
+  & > svg { position: absolute; inset: 0 0 auto auto; inline-size: 40%; block-size: 4.25rem; overflow: visible; fill: none; stroke: var(--lens-accent); stroke-width: 1.5; opacity: .55; }
+  & > canvas { position: absolute; inset: 3.25rem auto auto 0; inline-size: 120%; block-size: 14rem; margin-inline-start: -.1rem; }
+  &[data-rests] > canvas { opacity: .75; }
+}
+@container (max-width: 66rem) { :root:not([data-lens-phone])[data-window-by-theme="deep-sea"] .lens-copilot__messages { --ds-gutter: 9.5rem; --ds-line-at: 1.75rem; --ds-dive: 12rem; } .ds-diver { & > canvas { inset-block-start: 2.5rem; block-size: 11rem; } & > svg { block-size: 3.25rem; } } }
+/* In a narrow pane only the line and its marks are left. */
+@container (max-width: 47.5rem) {
+  :root:not([data-lens-phone])[data-window-by-theme="deep-sea"] {
+    & .lens-copilot__messages { --ds-gutter: 1.5rem; --ds-line-at: 1.125rem; padding-inline: .875rem; }
+    & .lens-copilot__column::before { inset-block-end: 0; }
+    & .lens-copilot__turn[data-asked-at] { &::after { content: none; } & .lens-chat-timestamp { display: inline; } }
+  }
+  .ds-diver { display: none; }
+}
+
+/* In the water the faintest ink would be lost. */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] :is(.lens-copilot__messages, .lens-composer-auxbar) { --lens-text-faint: var(--lens-text-muted); & .lens-chat-timestamp { color: var(--lens-text-secondary); } & .lens-composer-under em { color: var(--lens-text-muted); } }
+
+/* The box one writes in floats near the person. What waits stands over it, further back. */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] {
+  & .lens-composer-auxbar[data-framed="true"] { --frame-light: linear-gradient(transparent 0 0); --frame-depth: inset 0 0 0 0 transparent; }
+  & .lens-composer-frame { border-radius: 26px; }
+  & .lens-composer-frame[data-holds] { background: var(--ds-3); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge); }
+  & .lens-composer-frame > .lens-composer-shell, & .lens-composer-frame > .lens-composer-shell:focus-within, & .lens-composer-frame[data-holds] > .lens-composer-shell { --lens-surface-inset: var(--ds-near); --lens-chrome-bg: var(--ds-near); margin: 0; border-radius: 26px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+  & .lens-composer-frame > .lens-composer-shell:focus-within { box-shadow: inset 0 0 0 1.5px var(--lens-accent), 0 34px 60px -28px var(--ds-drop); }
+  & .lens-composer-line :is(button[type="submit"], .lens-composer-send) { border-radius: 50%; }
+  & :is(.lens-composer-word, .lens-composer-under :is(.lens-composer-scope-chip, .lens-composer-model-chip, .lens-composer-chip)) { border-radius: 99px; }
+  & button:is(.lens-composer-word, .lens-composer-under *):not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--ds-lit); }
+  & .lens-interactive-frame:not([data-active="false"], [data-placement="inline"]) { border-radius: 22px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line); }
+}
+
+/* The small Lens in the settings shows the same chat, and the places at the bottom of its window. */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] .lens-look-small {
+  & .lens-look-talk {
+    --ds-gutter: 12rem; --ds-line-at: 2rem; --ds-words: 47.5rem; --ds-dive: 11.5rem;
+    position: relative; box-sizing: border-box; padding-inline-start: var(--ds-gutter); padding-block-start: 9rem;
+    &::before { content: ""; position: absolute; inset: 0 auto var(--ds-dive) calc(var(--ds-gutter) - var(--ds-line-at) - .75px); inline-size: 1.5px; background: linear-gradient(transparent, var(--lens-accent)); opacity: .55; }
+    & > [data-mine] { position: relative; justify-self: start; padding: 0; background: none; box-shadow: none; font-size: 1.8125rem; font-weight: 540; letter-spacing: -.034em; line-height: 1.16; &::before { content: ""; position: absolute; inset: .75rem auto auto calc(-1 * var(--ds-line-at) - 6.5px); inline-size: 13px; block-size: 13px; border-radius: 50%; background: var(--ds-2); box-shadow: inset 0 0 0 2px var(--lens-accent), 0 0 0 6px var(--ds-3); } }
+    & > .lens-copilot__end { position: absolute; inset: auto 0 0; }
+    & .ds-diver { display: block; }
+  }
+  & .lens-look-write { border-radius: 26px; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line); }
+  & .lens-tiled-rail > .lens-look-plate { padding: 1rem .75rem; }
+  & .lens-tiled-root::after { content: ""; position: absolute; inset: auto auto 10px 50%; inline-size: 30rem; block-size: 46px; border-radius: 99px; translate: -50% 0; background: radial-gradient(circle at 2.75rem 50%, var(--lens-text-primary) 17px, transparent 18px), var(--ds-1); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 14px 26px -12px var(--ds-drop); }
+}
+
+/* The card of the session is the nearest plate. At its side the depth of the chat: how far down it is, and the bar where it makes room by itself. */
+:root:not([data-lens-phone])[data-window-by-theme="deep-sea"] .nx-header-card {
+  --lens-card-corner: 24px; --lens-card-edge: var(--ds-line); --lens-card-ground: var(--ds-near); --lens-card-tint: var(--ds-near);
+  position: relative; margin-inline-start: 2.25rem; overflow: visible; background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), 0 34px 60px -28px var(--ds-drop);
+  &::before {
+    content: ""; position: absolute; inset: 1.625rem auto 1.625rem -2rem; inline-size: 27px;
+    background: linear-gradient(var(--lens-text-muted), var(--lens-text-muted)) 0 85% / 27px 2px no-repeat, linear-gradient(var(--lens-accent), var(--ds-line)) 50% 0 / 1.5px 100% no-repeat, repeating-linear-gradient(var(--ds-line) 0 1px, transparent 1px 10%) 50% 0 / 15px 100% no-repeat;
+  }
+  &[data-fullness]::after { content: ""; position: absolute; inset: calc(1.625rem + (100% - 3.25rem) * var(--nx-card-fullness) - 9px) auto auto calc(-2rem + 4.5px); inline-size: 18px; block-size: 18px; border-radius: 50%; background: var(--lens-key-face); box-shadow: 0 0 0 5px color-mix(in srgb, var(--lens-accent) 30%, transparent); }
+  &[data-fullness="high"]::after { background: var(--ds-wait); box-shadow: 0 0 0 5px color-mix(in srgb, var(--ds-wait) 30%, transparent); }
+  & .nx-header-card-meter .nx-fullness { display: none; }
+  & .nx-header-card-meter { padding-block-end: .375rem; }
+}
+/* Without room at its side the card shows the wave of Lens. */
+@media (max-width: 30rem) {
+  :root:not([data-lens-phone])[data-window-by-theme="deep-sea"] .nx-header-card { margin-inline-start: 0; &::before, &[data-fullness]::after { content: none; } & .nx-header-card-meter .nx-fullness { display: block; } }
+}

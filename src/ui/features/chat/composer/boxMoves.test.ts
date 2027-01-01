@@ -55,6 +55,17 @@ it("the bar opens from a line and closes into one, and the chat is told of its r
   expect(frame.querySelector(".lens-composer-frame-goes")).toBeNull();
 });
 
+it("a question that was answered only fades", () => {
+  const { frame, change } = chat();
+  const card = document.createElement("section");
+  card.dataset.auxActionCard = "";
+  change(frame, 40, { removedNodes: [card] });
+  const ghost = frame.querySelector(".lens-composer-frame-goes")!;
+  expect(moves.filter(({ element }) => element === ghost).map(({ from }) => from)).toEqual([{ opacity: 1 }]);
+  moves.at(-1)!.onfinish!();
+  expect(frame.contains(ghost)).toBe(false);
+});
+
 it("writing makes the box higher without any movement", () => {
   const { shell, change } = chat();
   change(shell, 84, { addedNodes: [document.createElement("br")] });

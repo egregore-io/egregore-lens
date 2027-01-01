@@ -1,7 +1,7 @@
 import { moving } from "./moving";
 import { Component, createRef, type HTMLAttributes, type ReactNode } from "react";
 import { LaidOnce } from "./laidOnce";
-import { canMove, GOES, LANDS } from "./movement";
+import { canMove, GOES } from "./movement";
 import { tellUnfolding } from "./unfolding";
 
 export const UNFOLDS = 180;
@@ -20,9 +20,8 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, "hidden"> & {
   line?: boolean;
 };
 type State = { kept: boolean };
-/** The line comes when the text below has begun to make room, and the text comes back when only the line is left. */
-const LINE_COMES = 40;
-const LINE_LEFT = 100;
+/** Opening from a line, closing into one, and the text below: all one movement. */
+const LINE = 240;
 type Before = { parts: Map<HTMLElement, DOMRect>; home: number };
 
 /** The way of the folding part itself. When the page scrolls along, it has to go with its heading:
@@ -92,7 +91,9 @@ export class Unfolds extends Component<Props, State> {
     };
   }
 
-  componentDidUpdate(was: Props, _state: State, before: Before | null) {
+  componentDidUpdate(was: Props, state: State, before: Before | null) {
+    // Only now is it gone from the page: uncovered any earlier, all of it would be seen once more.
+    if (state.kept && !this.state.kept) this.laid.settle();
     if (was.open === this.props.open) return;
     this.waits?.disconnect();
     this.laid.settle();
@@ -113,23 +114,25 @@ export class Unfolds extends Component<Props, State> {
   }
 
   private glide(before: Before, place: HTMLElement, body: HTMLElement) {
-    const timing = { duration: UNFOLDS, easing: GOES } as const;
+    const timing = { duration: this.props.line ? LINE : UNFOLDS, easing: GOES } as const;
     const home = before.home - place.parentElement!.getBoundingClientRect().top;
     const box = body.getBoundingClientRect();
     const unseen = unseenOf(Math.min(box.top, box.top + home), box.height);
-    glideAround(this.laid, before.parts, this.props.open, home, unseen, this.props.line && !this.props.open ? { ...timing, delay: LINE_LEFT } : timing);
+    glideAround(this.laid, before.parts, this.props.open, home, unseen, timing);
     if (this.props.line) {
       this.line(body, home).onfinish = this.ends;
+      this.laid.startSeen();
       return;
     }
     const move = body.animate(covered(this.props.open, home, unseen), { ...timing, fill: "both" });
     this.laid.moves.push(moving(move));
     move.onfinish = this.ends;
+    this.laid.startSeen();
   }
 
   private ends = () => {
-    this.laid.settle();
-    if (!this.props.open) this.setState({ kept: false });
+    if (this.props.open) this.laid.settle();
+    else this.setState({ kept: false });
   };
 
   private line(body: HTMLElement, home: number): Animation {
@@ -145,14 +148,18 @@ export class Unfolds extends Component<Props, State> {
     Object.assign(line.style, { position: "absolute", insetInline: "0", top: `${middle - 2}px`, height: "4px", background: "var(--lens-text-secondary)", pointerEvents: "none" });
     body.append(line);
     this.laid.onSettle(() => line.remove());
-    if (home) this.laid.carry(body, [0, home], [0, 0], { duration: UNFOLDS, delay: open ? 0 : LINE_LEFT, easing: GOES });
-    const all = UNFOLDS + LINE_LEFT;
+    if (home) this.laid.carry(body, [0, home], [0, 0], { duration: LINE, easing: GOES });
+    const timing = { duration: LINE, easing: GOES, fill: "both" } as const;
+    const [full, shut] = [{ clipPath: "inset(0px 0px 0px 0px)" }, { clipPath: slit("0px") }];
+    // How far the text below is when it passes the line: that is only seen while the text is beyond it.
+    const at = Math.min(0.8, Math.max(0.2, whole.height ? middle / whole.height : 0.5));
+    const off = 1 - at;
     const [lit, shape] = open ? [
-      line.animate([{ opacity: 1 }, { opacity: 1, offset: 0.2 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }], { duration: all, delay: LINE_COMES, fill: "both" }),
-      body.animate([{ clipPath: slit("0px"), opacity: 0 }, { clipPath: slit("0px"), opacity: 1, offset: 0.06 }, { clipPath: slit("0px"), opacity: 1, offset: 0.22, easing: LANDS }, { clipPath: "inset(0px 0px 0px 0px)", opacity: 1 }], { duration: all, delay: LINE_COMES, fill: "both" }),
+      line.animate([{ opacity: 1 }, { opacity: 1, offset: at + 0.02 }, { opacity: 0, offset: at + 0.12 }, { opacity: 0 }], timing),
+      body.animate([{ ...shut, opacity: 0 }, { ...shut, opacity: 0, offset: at - 0.05 }, { ...shut, opacity: 1, offset: at }, { ...full, opacity: 1 }], timing),
     ] : [
-      line.animate([{ opacity: 0 }, { opacity: 0, offset: 0.2 }, { opacity: 1, offset: 0.32 }, { opacity: 1 }], { duration: all, fill: "both" }),
-      body.animate([{ clipPath: "inset(0px 0px 0px 0px)", easing: GOES }, { clipPath: slit("0px"), offset: 0.36 }, { clipPath: slit("50%"), offset: 0.5 }, { clipPath: slit("50%") }], { duration: all, fill: "both" }),
+      line.animate([{ opacity: 0 }, { opacity: 0, offset: off - 0.1 }, { opacity: 1, offset: off }, { opacity: 1 }], timing),
+      body.animate([full, { ...shut, offset: off }, { clipPath: slit("50%"), offset: off + 0.15 }, { clipPath: slit("50%") }], timing),
     ];
     this.laid.moves.push(moving(lit), moving(shape));
     return shape;

@@ -40,13 +40,13 @@ afterEach(() => {
 type Pending = { resolve(value: unknown): void };
 
 async function harness(initialGateway = A, models?: unknown) {
-  const backend = { gateway: initialGateway, holdTranscript: false, waitForAnswer: false, kept: null as unknown };
+  const backend = { gateway: initialGateway, holdTranscript: false, waitForAnswer: false, kept: null as unknown, says: {} as Record<string, unknown> };
   const held: Pending[] = [];
   // The SAME agent name and ids exist on both Gateways.
   const roster = { members: [{ name: "one", ...IDS, agent: "claude", presence: "online" }] };
   const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
     if (verb === "status") {
-      return { configured: true, connected: !!backend.gateway, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway" };
+      return { configured: true, connected: !!backend.gateway, writeAuthenticated: true, gatewayUrl: backend.gateway, recordingMode: "gateway", ...backend.says };
     }
     if (verb === "members") return roster;
     if (verb === "threads") return { threads: [] };
@@ -699,6 +699,37 @@ it("keeps a chat that was live, and what is sent meanwhile, while Nexus restarts
   expect(screen.queryByText("Nexus is restarting, one moment")).toBeNull();
 });
 
+it("keeps what is written while Nexus names nobody for a moment, or is reached another way", async () => {
+  const person = { localOperatorName: "me", localOperatorProject: "default" };
+  const { ui, backend, switchTo } = await harness("");
+  backend.says = person;
+  await switchTo(A);
+  await mount(ui, LINKED);
+  fireEvent.change(await screen.findByRole("textbox"), { target: { value: "half a sentence" } });
+  for (const says of [
+    { ...person, writeAuthenticated: false },
+    { connected: false },
+    { ...person, gatewayUrl: "bridge://local", localGatewayUrl: A, recordingMode: "bridge" },
+    person,
+  ]) {
+    backend.says = says;
+    await switchTo(A);
+    expect(screen.getByDisplayValue("half a sentence")).toBeTruthy();
+  }
+  for (const mismatch of [
+    { localOperatorName: "somebody else", localOperatorProject: null },
+    { localOperatorName: null, localOperatorProject: "other" },
+    { ...person, localOperatorName: "somebody else" },
+  ]) {
+    backend.says = person;
+    await switchTo(A);
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "half a sentence" } });
+    backend.says = mismatch;
+    await switchTo(A);
+    expect(screen.queryByDisplayValue("half a sentence")).toBeNull();
+  }
+});
+
 it("a chat of another computer says which one is away", async () => {
   const { ui } = await harness();
   await mount(ui, { ...LINKED, gatewayUrl: "https://harbour.example" });
@@ -758,7 +789,7 @@ it("holds local restore sends in order until the exact session is back", async (
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByText(message);
   }
-  expect(screen.getByText("Working")).toBeTruthy();
+  expect(screen.getByText(/^Not sent yet/)).toBeTruthy();
   expect(calls(invoke, "prompt")).toEqual([]);
   fireEvent.change(input, { target: { value: "keep this draft" } });
   await switchTo(A);
@@ -767,6 +798,73 @@ it("holds local restore sends in order until the exact session is back", async (
     ...IDS, expectedGatewayUrl: A, message,
   })));
   expect(screen.getByDisplayValue("keep this draft")).toBeTruthy();
+});
+
+it("goes on holding what was sent when Nexus is up at a start but does not answer yet", async () => {
+  vi.useFakeTimers();
+  try {
+    let emit!: (status: unknown) => void;
+    const status = { ownership: "supervised", state: "starting", bundledGatewayUrl: A };
+    vi.stubGlobal("lensElectron", { onNexusStatus(fn: typeof emit) { emit = fn; return () => {}; }, getNexusStatus: async () => status });
+    const { ui, backend, invoke, switchTo } = await harness("");
+    await mount(ui, LINKED);
+    for (const message of ["first", "second"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: message } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    }
+    backend.says = { connected: false, gatewayUrl: A };
+    // Longer than the time in which a start explains everything.
+    await act(async () => { emit({ ...status, state: "healthy" }); await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText("first")).toBeTruthy();
+    expect(screen.queryByDisplayValue(/first/)).toBeNull();
+    backend.says = {};
+    await act(async () => { await switchTo(A); await vi.advanceTimersByTimeAsync(5_000); });
+    expect(calls(invoke, "prompt").map((call) => call.message)).toEqual(["first", "second"]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("releases a chat whose history was read after its own first load had ended", async () => {
+  vi.stubGlobal("lensElectron", {
+    onNexusStatus: () => () => {},
+    getNexusStatus: async () => ({ ownership: "supervised", state: "starting", bundledGatewayUrl: A }),
+  });
+  const { ui, invoke, switchTo } = await harness("");
+  vi.spyOn(ui, "bootstrapSession").mockResolvedValue();
+  vi.spyOn(ui, "retainSessionObserver").mockReturnValue(() => {});
+  vi.spyOn(ui, "canUseBridgeHistory").mockReturnValue(true);
+  let read = false;
+  vi.spyOn(ui.bridgeHistory, "isActive").mockReturnValue(true);
+  vi.spyOn(ui.bridgeHistory, "sessionState").mockImplementation(() => ({
+    retrying: false, status: read ? "ready" : "loading", error: null, olderError: null, olderErrorReason: null,
+    walError: null, hasMore: false, loadingOlder: false, bootId: "b", recordingSource: read ? "pact" : null,
+    recordingSourceVersion: null, recordingSegmentId: null, sourceNotice: null, sourceNoticeKey: null,
+    pactSourceUnavailable: false,
+  }));
+  localStorage.setItem("lens.bridge.history", "1");
+  try {
+    await mount(ui, LINKED);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "waits its turn" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("waits its turn");
+    await switchTo(A);
+    expect(screen.getByText(/^Not sent yet/)).toBeTruthy();
+    expect(calls(invoke, "prompt")).toEqual([]);
+    const lane = ui.sessionLaneKey(LINKED.target, { ...IDS, gatewayUrl: A });
+    const arrives = () => act(async () => ui.bridgeLive.notifySessionExternal(IDS.agentId, IDS.sessionId));
+    read = true;
+    await arrives();
+    await waitFor(() => expect(ui.hasSessionHydrated(lane, true)).toBe(true));
+    await waitFor(() => expect(calls(invoke, "prompt")).toHaveLength(1));
+    expect(calls(invoke, "prompt")[0]).toMatchObject({ ...IDS, message: "waits its turn" });
+    expect(screen.queryByText(/^Not sent yet/)).toBeNull();
+    act(() => {
+      (ui as unknown as { clearKeptSessions(): void }).clearKeptSessions();
+    });
+    await arrives();
+    await waitFor(() => expect(ui.hasSessionHydrated(lane, true)).toBe(true));
+  } finally {
+    localStorage.removeItem("lens.bridge.history");
+  }
 });
 
 it("never transfers restore sends to a different Gateway with identical agent IDs", async () => {

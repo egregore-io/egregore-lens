@@ -28,6 +28,7 @@ async function fixture() {
     ],
   });
   const send = vi.fn(async () => undefined);
+  const openSideChat = vi.fn();
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") return status;
     if (verb === "threads") return { threads: threadList };
@@ -51,7 +52,7 @@ async function fixture() {
   const { channel } = createNexusReferenceOwners({
     store,
     messages: new NexusLoadedMessages(),
-    channelPeek: channelPeekRuntime({ store, channelLanes, send, ctx: { fail: vi.fn() } } as unknown as NexusUi),
+    channelPeek: channelPeekRuntime({ store, channelLanes, send, openSideChat, ctx: { fail: vi.fn() } } as unknown as NexusUi),
   });
   const entry = channel.index(SCOPE)!.get("Nexus")!;
 
@@ -69,7 +70,7 @@ async function fixture() {
     for (const listener of laneListeners) listener();
   };
 
-  return { channel, entry, store, historyRows, send, invoke, update, publishLane };
+  return { channel, entry, store, historyRows, send, openSideChat, invoke, update, publishLane };
 }
 
 async function flushMicrotasks() {
@@ -77,6 +78,16 @@ async function flushMicrotasks() {
 }
 
 describe("nexusChannelPeek", () => {
+  it("moves the channel itself into the right rail, wherever it is open", async () => {
+    const { channel, entry, openSideChat } = await fixture();
+    const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;
+    const unsubscribe = session.subscribe(() => undefined);
+    await flushMicrotasks();
+    session.getSnapshot()!.openRail!();
+    expect(openSideChat).toHaveBeenCalledExactlyOnceWith("thread", "Nexus", undefined, undefined, { moveToRegion: true });
+    unsubscribe();
+  });
+
   it("only sends a mentioned non-member a DM after the channel post succeeds", async () => {
     const { channel, entry, send } = await fixture();
     const session = channel.openChannelPeekSession!("Nexus", entry, SCOPE)!;

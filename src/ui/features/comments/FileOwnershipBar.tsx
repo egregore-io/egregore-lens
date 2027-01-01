@@ -282,6 +282,7 @@ export function FileSendOutcomes({ lastSend }: { lastSend: FileLastSend }) {
           {result.sent.length ? (
             <span className="lens-file-batch-outcome-sent">{`Sent to ${result.sent.map(at).join(" ")}`}</span>
           ) : null}
+          {result.pending?.length ? <span role="status">Delivery unconfirmed for {result.pending.map(at).join(" ")}</span> : null}
           {result.failed.map(({ label, error }) => (
             <span key={`failed-${label}`} className="lens-file-batch-error" role="alert">
               {`Not sent to ${at(label)}: ${error}`}

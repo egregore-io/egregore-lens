@@ -17,7 +17,7 @@ export function agentStatus(
   if (isUnreachablePresence(presence)) return { label: "Unreachable", tone: "warning" };
   if (isSignInRequiredPresence(presence)) return { label: SIGN_IN_REQUIRED_LABEL, tone: "warning" };
   if (presence === "busy") return { label: "Working", tone: "good" };
-  if (isLivePresence(presence)) return { label: "Idle", tone: "default" };
+  if (isLivePresence(presence)) return { label: "Quiet", tone: "default" };
   return { label: "Offline", tone: "default" };
 }
 
@@ -30,6 +30,6 @@ export function sessionStatus(input: {
   if (input.ended) return { label: "Ended", tone: "default" };
   if (input.gatewayOffline) return { label: "Saved", tone: "default" };
   if (input.presence === "busy") return { label: "Running", tone: "good" };
-  if (isLivePresence(input.presence)) return { label: "Idle", tone: "default" };
+  if (isLivePresence(input.presence)) return { label: "Quiet", tone: "default" };
   return { label: "Offline", tone: "default" };
 }

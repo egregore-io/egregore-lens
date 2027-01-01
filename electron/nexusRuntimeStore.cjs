@@ -1046,8 +1046,27 @@ function createWindowsServiceController(options = {}) {
       );
       return { exists: true, confirmedMissing: false, xml: res.stdout, queryError: null };
     } catch (err) {
-      const msg = `${err?.stderr || ""} ${err?.message || ""}`;
-      const confirmedMissing = /cannot find the file|not found|does not exist/i.test(msg);
+      // schtasks reports localized text and exit code 1 for both absence and denial.
+      // Only classify errors from the task lookup, never a failed scheduler connection.
+      let confirmedMissing = false;
+      try {
+        const lookup = await execFileAsync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", [
+            "$ErrorActionPreference = 'Stop'",
+            "$scheduler = New-Object -ComObject Schedule.Service",
+            "$scheduler.Connect()",
+            "$root = $scheduler.GetFolder('\\')",
+            `try { $null = $root.GetTask('${WINDOWS_TASK_NAME}') } catch { $_.Exception.GetBaseException().HResult }`,
+          ].join("; ")],
+          { timeout: commandTimeoutMs, windowsHide: true },
+          execFileFn,
+        );
+        // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND).
+        confirmedMissing = ["-2147024894", "-2147024893"].includes(lookup.stdout.trim());
+      } catch {
+        // Keep the original query error and refuse changes.
+      }
       return {
         exists: false,
         confirmedMissing,

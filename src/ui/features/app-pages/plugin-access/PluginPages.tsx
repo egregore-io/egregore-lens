@@ -11,11 +11,16 @@ import { openSettingsLink } from "../settings/settingsLinks";
 import { groupSettingsContributions, useSettingsContributions } from "../settings/settingsContribution";
 import { usePlugins, LENS_ITSELF, waitingIn, type Asked, type AskedOf, type PluginEntry } from "./pluginList";
 import { pluginWords } from "./pluginWords";
-import { openPluginAccessArea, openPluginPage, usePluginAccessState } from "./pluginAccessStore";
+import { openPluginAccessArea, openPluginPage, openPluginsPagePart, usePluginAccessState, type PluginsPagePart } from "./pluginAccessStore";
 import { ExtensionSurface } from "../frame/ExtensionSurface";
 import { PagePartContext, publishPagePart, usePublishedPagePart } from "../frame/pagePart";
 import { PLUGIN_PARTS, PluginIcon, pluginOpened, usePluginListStands, usePluginPageList } from "./PluginPageList";
-import { DEFAULT_PINNED_EXTENSION_SURFACE_IDS, usePinnedExtensions } from "@/ui/features/projects/usePinnedExtensions";
+import { DEFAULT_PINNED_EXTENSION_SURFACE_IDS } from "@/ui/features/projects/usePinnedExtensions";
+import { setPageInRail, useLeftRail } from "@/ui/features/left-rail/leftRailPreferences";
+import { MOST_PAGES } from "@/ui/features/left-rail/railPages";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePage } from "@/lib/phoneHistory";
+import { PhoneRow, PhoneSign } from "@/ui/design/patterns/phone";
 import "./plugin-access.css";
 
 const LOOK: SettingsLook = { rows: {} };
@@ -48,6 +53,13 @@ export function PluginPages({ onReviewBack }: { onReviewBack: (fromRequest: bool
   const asking = plugins.flatMap((item) => item.asks.filter((asked) => waitingIn(asked).length).map((asked) => ({ item, asked })));
   const list = usePluginPageList({ sees: "page" });
   const listStands = usePluginListStands();
+  const phone = usePhoneLayout();
+  usePhonePage("plugins", phone ? JSON.stringify([tab, shown ?? null, partId ?? null]) : null, (key) => {
+    const [toTab, toPlugin, toPart] = JSON.parse(key) as [string, string | null, PluginsPagePart | null];
+    if (toPart) openPluginsPagePart(toPart);
+    else if (toPlugin || toTab !== "access") openPluginPage(toPlugin);
+    else openPluginAccessArea();
+  });
   return (
     <PageFrame list={list} page={page} elsewhere={listStands ? "shown" : "hidden"} here={part ? added?.here || part.label : plugin?.name ?? (tab === "access" ? "What they may do" : "")}>
         <SettingsLookContext.Provider value={LOOK}>
@@ -70,8 +82,10 @@ type SetEnabled = ReturnType<typeof usePlugins>["setEnabled"];
 
 function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: readonly PluginEntry[]; asking: readonly { item: PluginEntry; asked: AskedOf }[]; busy: boolean; decide: Decide; setEnabled: SetEnabled }) {
   const open = useOpenPlugin();
+  const phone = usePhoneLayout();
   return <>
-    <PageHead title="Plugins" say="The parts Lens is made of." />
+    <PageHead title="Plugins" say="The parts Lens is made of."
+      signs={<PhoneSign bare label="What they may do" lit={asking.length > 0} onClick={openPluginAccessArea}><Shield aria-hidden="true" /></PhoneSign>} />
     {asking.map(({ item, asked }) => {
       const words = pluginWords(item.id)?.asks;
       const waiting = waitingIn(asked);
@@ -88,7 +102,9 @@ function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: read
         </section>
       );
     })}
-    <RowGroup title="Installed" count={plugins.length} action={<RowButton kind="quiet" onClick={openPluginAccessArea}><Shield aria-hidden="true" />What they may do</RowButton>}>
+    {phone ? plugins.map((plugin) => <PhoneRow key={plugin.id} lead={<PluginIcon id={plugin.id} />} title={plugin.name} line={plugin.say}
+      end={<PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />} onPress={() => openPluginPage(plugin.id)} />)
+    : <><RowGroup title="Installed" count={plugins.length} action={<RowButton kind="quiet" onClick={openPluginAccessArea}><Shield aria-hidden="true" />What they may do</RowButton>}>
       <ul className="lens-plugin-grid">
         {plugins.map((plugin) => {
           const start = plugin.failed || !plugin.enabled ? undefined : open(plugin.id);
@@ -108,7 +124,7 @@ function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: read
         })}
       </ul>
     </RowGroup>
-    <RowGroup title="More plugins" say="Nothing to add yet. Every plugin comes with Lens. New ones will show up here." />
+    <RowGroup title="More plugins" say="Nothing to add yet. Every plugin comes with Lens. New ones will show up here." /></>}
   </>;
 }
 
@@ -166,11 +182,12 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
   const navigation = useNavigation();
   const start = useOpenPlugin()(plugin.id);
   const settings = groupSettingsContributions(useSettingsContributions()).flatMap((group) => group.items).find((page) => page.owner === `plugin:${plugin.id}`);
-  const { isPinned, togglePin } = usePinnedExtensions();
+  const { pages: inRail } = useLeftRail();
   // Projects, the Action Board and Nexus have a place there of their own.
   const places = placesOf(plugin.id);
   const more = places.filter((place) => place !== places.find((item) => item.preferredSlot === "main"));
   const pins = places.map(({ id, label }) => ({ id: `extension:${plugin.id}:${id}`, label })).filter(({ id }) => !DEFAULT_PINNED_EXTENSION_SURFACE_IDS.includes(id));
+  const phone = usePhoneLayout();
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (askedOf && loaded) [...(root.current?.querySelectorAll<HTMLElement>("[data-asked-of]") ?? [])].find((group) => group.dataset.askedOf === askedOf)?.scrollIntoView?.({ block: "start" });
@@ -178,6 +195,12 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
   const used = plugins.flatMap((other) => other.asks.filter((asked) => asked.id === plugin.id).map((asked) => ({ other, asked })));
   return (
     <div ref={root}>
+      {phone ? <PageHead inner title={plugin.name} say={plugin.say} drawing={words?.drawing}>
+        <div className="lens-row-actions">
+          <PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />
+          {start && plugin.enabled ? <RowButton kind="key" aria-label={`Open ${plugin.name}`} onClick={start}>Open</RowButton> : null}
+        </div>
+      </PageHead> : <>
       <Picture kind="backdrop" name="settings" of={plugin.id} className="lens-page-drawing"><LineDrawing name={words?.drawing ?? "active"} className="lens-page-drawing" /></Picture>
       <header className="lens-page-head" data-drawn="">
         <button type="button" className="lens-row-back" onClick={onBack}><ArrowLeft aria-hidden="true" />{backLabel}</button>
@@ -189,7 +212,7 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
           {start && plugin.enabled ? <RowButton kind="key" aria-label={`Open ${plugin.name}`} onClick={start}>Open</RowButton> : null}
           <PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />
         </div>
-      </header>
+      </header></>}
       {more.length ? <RowGroup title="Also opens">{more.map((place) => <SettingLine key={place.id} label={place.label}
         onOpen={() => navigation.to({ kind: "extension-surface", extensionId: plugin.id, extensionSurfaceId: place.id, params: {} })} />)}</RowGroup> : null}
       {words ? <RowGroup title="What it does"><Lines lines={words.does} /></RowGroup> : null}
@@ -211,11 +234,14 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
       <RowGroup title="About">
         {settings ? <SettingLine label="Settings" hint={`How ${plugin.name} works for you.`} lead={<Settings />} onOpen={() => openSettingsLink({ pageId: settings.route.pageId })} /> : null}
         {loaded ? <SettingLine label="Version">{plugin.version ?? "Part of Lens"}</SettingLine> : null}
-        {pins.map(({ id, label }) => (
-          <SettingLine key={id} label={pins.length > 1 ? `${label} in the folded sidebar` : "In the folded sidebar"} hint="Its icon stands there while the sidebar is small." lead={<Pin />}>
-            <OnOff label={`${label} in the folded sidebar`} value={isPinned(id)} onChange={() => togglePin(id)} />
-          </SettingLine>
-        ))}
+        {pins.map(({ id, label }) => {
+          const stands = inRail.includes(id), full = !stands && inRail.length >= MOST_PAGES;
+          return (
+            <SettingLine key={id} label={pins.length > 1 ? `${label} in the left rail` : "In the left rail"} hint={full ? "The rail is full: take one out first." : "Its icon stands there with your other pages."} lead={<Pin />}>
+              <OnOff label={`${label} in the left rail`} value={stands} disabled={full} onChange={(on) => setPageInRail(id, on)} />
+            </SettingLine>
+          );
+        })}
         {words ? <SettingLine label="Made by">Egregore, comes with Lens</SettingLine> : null}
       </RowGroup>
     </div>
@@ -226,12 +252,14 @@ const Lines = ({ lines }: { lines: readonly string[] }) => <ul className="lens-p
 
 function Access({ plugins, busy, decide }: { plugins: readonly PluginEntry[]; busy: boolean; decide: Decide }) {
   const quiet = plugins.filter((plugin) => !plugin.asks.length);
+  const phone = usePhoneLayout();
+  const title = "What plugins may do", say = "What they ask of each other. Nothing happens until you allow it.";
   return <>
-    <header className="lens-page-head">
+    {phone ? <PageHead inner title={title} say={say} /> : <header className="lens-page-head">
       <button type="button" className="lens-row-back" onClick={() => openPluginPage(null)}><ArrowLeft aria-hidden="true" />Plugins</button>
-      <h1>What plugins may do</h1>
-      <p>What they ask of each other. Nothing happens until you allow it.</p>
-    </header>
+      <h1>{title}</h1>
+      <p>{say}</p>
+    </header>}
     {plugins.flatMap((plugin) => plugin.asks.map((asked) => (
       <AskedGroup key={`${plugin.id}/${asked.id}`} title={`${plugin.name} with ${asked.name}`} asked={asked} busy={busy} decide={decide} />
     )))}

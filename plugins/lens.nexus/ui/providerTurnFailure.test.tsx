@@ -7,6 +7,32 @@ import { ProviderTurnErrorStrip } from "./components/ProviderTurnErrorStrip";
 const LANE = "lane:s_drafter";
 
 describe("Mid-stream and exhausted provider errors surface failed turn with Retry (never silent stop)", () => {
+  it("explains a size refusal even without a client message ID and does not offer a blind resend", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: LANE, runtimeSessionId: "s_drafter", op: "delivery_status",
+      delivery: {
+        kind: "proxy_error", stage: "failed", tier: "proxy", state: "failed",
+        status: 413, errorKind: "request_too_large", retriesExhausted: true,
+        sessionId: "s_drafter", reason: "provider upstream error (413)", ts: 2000,
+      },
+    });
+    const view = render(<ProviderTurnErrorStrip failure={store.getSnapshot(LANE).providerTurnFailure}
+      input={null} onRetry={vi.fn()} onDismiss={vi.fn()} />);
+    expect(screen.getByRole("alert").textContent).toContain("too large (413)");
+    expect(screen.getByRole("button", { name: "Retry failed turn" }).hasAttribute("disabled")).toBe(true);
+    view.unmount();
+    store.dispose();
+  });
+
+  it("explains an older proxy refusal without guessing its cause", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({ session: LANE, runtimeSessionId: "s_drafter", op: "turn_failure",
+      turnError: '{"error":{"code":"proxy_protocol_invalid"}}' });
+    expect(store.getSnapshot(LANE).turnFailure?.reason).toContain("The proxy rejected the request");
+    store.dispose();
+  });
+
   it("records providerTurnFailure on mid-stream drop even after PACT in_context, while keeping in_context delivery authority", () => {
     const store = new NexusSessionStreamStore();
     store.apply({
@@ -246,7 +272,31 @@ describe("Mid-stream and exhausted provider errors surface failed turn with Retr
     store.dispose();
   });
 
-  it("clears providerTurnFailure strictly by matching ID/exchange and sequence, never by unrelated message or wall-clock ts (including reversed and equal ts)", () => {
+  it("retires the warning after a later exchange answers in sequence even with reversed timestamps", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession(LANE, "s_drafter");
+    const apply = (deliveredSeq: number, deliveryEpoch: string, failed = false) => store.apply({
+      session: LANE, runtimeSessionId: "s_drafter", op: "delivery_status",
+      delivery: {
+        sessionId: "s_drafter", deliveredSeq, deliveryEpoch,
+        ...(failed
+          ? { kind: "proxy_error" as const, stage: "failed" as const, midStream: true,
+              clientMessageIds: ["first"], exchangeId: "original", ts: 5000 }
+          : { stage: "answered" as const, clientMessageIds: ["second"], exchangeId: "next", ts: 1000 }),
+      },
+    });
+    apply(10, "stream", true);
+    apply(9, "stream");
+    apply(11, "other");
+    expect(store.getSnapshot(LANE).providerTurnFailure?.clientMessageId).toBe("first");
+    apply(12, "stream");
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+    apply(10, "stream", true);
+    expect(store.getSnapshot(LANE).providerTurnFailure).toBeNull();
+    store.dispose();
+  });
+
+  it("keeps a warning on unrelated admission and clears it on matching recovery regardless of timestamps", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession(LANE, "s_drafter");
 

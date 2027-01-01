@@ -109,7 +109,7 @@ export type NativeModelSwitchRequest = Readonly<{
   feedbackDismissed?: true;
   reportBaseline?: number;
   firstMismatchAt?: number;
-  failureReason?: "catalog_changed" | "model_not_found";
+  failureReason?: "catalog_changed" | "model_not_found" | "gateway_off";
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
   observedAfter: number; status: "unchanged" | "sending" | "pending" | "unknown" | "not-sent" | "rejected";
 }>;
@@ -120,6 +120,7 @@ export function nativeSwitchSettled(status?: NativeModelSwitchRequest["status"])
 }
 
 export type SessionModelSnapshot = Readonly<{
+  heldChoice?: Readonly<{ scope: string; id: string; label: string }>;
   nativeSwitch?: NativeModelSwitchRequest;
   catalog: SessionModelCatalog | null;
   acpCatalog?: AcpModelCatalog;
@@ -168,13 +169,23 @@ export class NexusSessionModelState {
     );
   }
 
+  replaceHeldChoice(
+    binding: SessionModelBinding,
+    expected: SessionModelSnapshot,
+    choice?: SessionModelSnapshot["heldChoice"],
+  ): boolean {
+    if (this.getSnapshot(binding) !== expected) return false;
+    this.commit(binding, { ...expected, heldChoice: choice });
+    return true;
+  }
+
   /** Keep bounded frozen originals, but never reuse another caller's claim. */
   invalidateCallerCorrelations(): void {
     this.pendingCallerScope = crypto.randomUUID();
     this.retryPending.clear();
     for (const [key, snapshot] of this.records) {
-      if (snapshot.retryDraft)
-        this.records.set(key, deepFreeze({ ...snapshot, retryDraft: null }));
+      if (snapshot.retryDraft || snapshot.heldChoice)
+        this.records.set(key, deepFreeze({ ...snapshot, retryDraft: null, heldChoice: undefined }));
     }
     this.notify();
   }
@@ -335,7 +346,7 @@ export class NexusSessionModelState {
     this.commit(binding, current);
   }
 
-  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "not-sent" | "rejected", failureReason?: "catalog_changed"): void {
+  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "not-sent" | "rejected", failureReason?: "catalog_changed" | "gateway_off"): void {
     const snapshot = this.getSnapshot(binding);
     if (snapshot.nativeSwitch?.id !== id) return;
     if (nativeSwitchSettled(snapshot.nativeSwitch.status)) return;
@@ -630,6 +641,9 @@ export class NexusSessionModelState {
     binding: SessionModelBinding,
     snapshot: SessionModelSnapshot,
   ): void {
+    // Catalog replacements rebuild the snapshot while the same binding is busy.
+    const heldChoice = this.getSnapshot(binding).heldChoice;
+    if (heldChoice && !("heldChoice" in snapshot)) snapshot = { ...snapshot, heldChoice };
     // Reports may arrive before or after the RPC outcome. Compare against
     // the previous observation on this runtime, never the client clock.
     const request = snapshot.nativeSwitch;

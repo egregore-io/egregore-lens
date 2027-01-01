@@ -12,6 +12,7 @@ import type {
   ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
+import { PHONE_GATEWAY_OFF } from "@/runtime/mobile";
 import type { ChatInput, ChatMediaAttachment, ReasoningEffort } from "@/ports/chat/ChatPort";
 import type { ProviderGroup, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
@@ -55,6 +56,7 @@ import {
 import type { NexusCompactionEpisode } from "./sessionStreamStore";
 import { commentStep, stepOutcome } from "./commentStep";
 import { discussionExtras, isDecisionDiscussion, isFileDiscussion, parseTaskDiscussion, readableMessage } from "./messageThread";
+import { inputWords, programWords } from "./programWords";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
@@ -266,11 +268,44 @@ const NEXUS_ATTACHMENT_HEADER = "Attachments:";
  * shell chip path (terminal styling, command-led summary) engages. */
 const MESSAGE_ID_RE = /m_[0-9a-f]{16,}/;
 
+/** The chip of a row as long as that row exists, without the message its result names. */
+const PLAIN_TOOL_CHIPS = new WeakMap<NexusConversationRow, {
+  tool: NexusObserveToolCall; chip: ToolCallChip; name: string; args: string; status: string; result: string;
+}>();
+/** What a step does with a comment is told by what other rows have said about its place, so it is read every time. */
+const MAY_NAME_A_DISCUSSION = /TH-|\\u00/i;
+
 function toToolChip(
   row: NexusConversationRow,
   tool: NexusObserveToolCall,
   resolveMessage?: (id: string) => NexusResolvedMessage | null,
 ): ToolCallChip {
+  const known = PLAIN_TOOL_CHIPS.get(row);
+  let chip: ToolCallChip;
+  if (known && known.tool === tool && known.name === tool.name && known.args === tool.args &&
+      known.status === tool.status && known.result === tool.result) {
+    chip = known.chip;
+  } else {
+    chip = plainToolChip(row, tool);
+    if (!chip.words && !MAY_NAME_A_DISCUSSION.test(`${tool.name}\n${tool.args}\n${tool.summary ?? ""}`)) {
+      PLAIN_TOOL_CHIPS.set(row, { tool, chip, name: tool.name, args: tool.args, status: tool.status, result: tool.result });
+    }
+  }
+  // Nexus calls whose result names a message id get the O1 envelope: the
+  // full message (from / lane / body) resolved from bus history by id. The
+  // answer can change at any time, so it is asked for on every build.
+  if (chip.words || !resolveMessage || !chip.name.startsWith("nexus")) return chip;
+  const messageId = tool.result.match(MESSAGE_ID_RE)?.[0];
+  const resolved = messageId ? resolveMessage(messageId) : null;
+  if (!resolved) return chip;
+  const fanout = tool.result.match(/\(fanout (\d+)\)/)?.[1];
+  return {
+    ...chip,
+    params: { ...chip.params, nexusMessage: { ...resolved, fanout: fanout ? Number(fanout) : null } },
+  };
+}
+
+function plainToolChip(row: NexusConversationRow, tool: NexusObserveToolCall): ToolCallChip {
   const looksLikeCommand = /\s/.test(tool.name) || tool.name.startsWith("/");
   let params: Record<string, unknown> = looksLikeCommand
     ? { command: tool.name }
@@ -323,24 +358,6 @@ function toToolChip(
       sessionId: row.sessionId,
       ...(bridgeTurnId ? { turnId: bridgeTurnId } : {}),
     };
-  }
-  // Nexus calls whose result names a message id get the O1 envelope: the
-  // full message (from / lane / body) resolved from bus history by id.
-  if (name.startsWith("nexus") && resolveMessage) {
-    const messageId = tool.result.match(MESSAGE_ID_RE)?.[0];
-    if (messageId) {
-      const resolved = resolveMessage(messageId);
-      if (resolved) {
-        const fanout = tool.result.match(/\(fanout (\d+)\)/)?.[1];
-        params = {
-          ...params,
-          nexusMessage: {
-            ...resolved,
-            fanout: fanout ? Number(fanout) : null,
-          },
-        };
-      }
-    }
   }
   return {
     id: `nexus-tool:${row.occurrenceId || tool.id}`,
@@ -493,9 +510,34 @@ function hasOperatorClientMessageId(clientMessageId?: string | null): boolean {
   return !trimmed.startsWith("nexus_prompt_");
 }
 
+/** Where an agent's words stand in its recording. One message there can hold several texts, so the
+ * message id alone would not tell them apart; the row therefore carries none. */
+export function recordedMessageAddress(row: NexusConversationRow): string | null {
+  if (row.mine || row.tool || (row.rowSource !== "pact" && row.rowSource !== "live")) return null;
+  const step = row.bridgeStepId?.trim();
+  return step ? `${step}:${row.bridgePartIndex ?? 0}` : row.bridgeBlockId?.trim() || null;
+}
+
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
+  laneOwner?: string,
+): ChatPlaneMessage {
+  // The line of a channel message depends on what other comments have said; a session's row only on itself.
+  if (mode !== "session") return newChatMessage(row, mode, laneOwner);
+  const known = SESSION_MESSAGES.get(row);
+  if (known && known.laneOwner === laneOwner) return known.message;
+  const message = newChatMessage(row, mode, laneOwner);
+  SESSION_MESSAGES.set(row, { laneOwner, message });
+  return message;
+}
+
+/** The message of a session's row as long as that row exists. A row that changes is a new object. */
+const SESSION_MESSAGES = new WeakMap<NexusConversationRow, { laneOwner: string | undefined; message: ChatPlaneMessage }>();
+
+function newChatMessage(
+  row: NexusConversationRow,
+  mode: ConversationMode,
   laneOwner?: string,
 ): ChatPlaneMessage {
   const bridgeTurnId =
@@ -548,7 +590,8 @@ export function toChatMessage(
       metadata: { source: "nexus-slash-command", slashCommand, ...bridgeTurnMeta },
     };
   }
-  const summary = readableMessage(row.summary ?? summarizeBody(row.body));
+  const summaryText = row.summary ?? summarizeBody(row.body);
+  const summary = mode === "session" ? summaryText : readableMessage(summaryText, row.mine);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
   const harness = row.authorKind === "human" ? "human" : row.authorKind;
   const replyPayload =
@@ -593,6 +636,7 @@ export function toChatMessage(
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
+    ...(mode === "session" && row.mine && hasRecordedOperatorOrigin(row) ? { xmlKind: "none" as const } : {}),
     ...(row.channel === "reasoning" && !row.mine ? { renderKind: "provider_reasoning" } : {}),
     timestamp: row.when,
     metadata:
@@ -614,13 +658,6 @@ export function toChatMessage(
                     : {}),
                 }
               : {}),
-            ...(row.bridgeUnsaved === true && !row.mine ? { bridgeUnsaved: true } : {}),
-            ...(row.bridgeUnsaved === true &&
-            !row.mine &&
-            typeof row.bridgeFinalizedAt === "number" &&
-            row.bridgeFinalizedAt > 0
-              ? { bridgeFinalizedAt: row.bridgeFinalizedAt }
-              : {}),
             ...(row.recordedTurnEnded || row.liveTurnEnded ? { turnEnded: true } : {}),
             ...(row.mine && row.deliveryStatus === "not_delivered"
               ? {
@@ -633,7 +670,9 @@ export function toChatMessage(
             // (no byline: the session row stays a 1:1 bubble).
             ...(row.boundAgent === true && row.messageId
               ? { nexusSession: { messageId: row.messageId, boundAgent: true } }
-              : {}),
+              : row.boundAgent === true && recordedMessageAddress(row)
+                ? { nexusSession: { messageId: recordedMessageAddress(row), boundAgent: true, recorded: true } }
+                : {}),
           }
         : {
             author: {
@@ -759,6 +798,7 @@ export function buildNexusChatContract(options: {
   backgroundWorkActive?: boolean;
   /** Set only by the owner of an exact, current Claude Code session lane. */
   claudeSession?: boolean;
+  programName?: string;
   identity?: NexusConversationIdentity;
   prepareSubmit?: (input: ChatInput) => ChatInput;
   commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
@@ -863,7 +903,13 @@ export function buildNexusChatContract(options: {
     if (isRecordingRow(sourceRow)) {
       continue;
     }
-    const row = unwrapSessionInput(sourceRow, options.mode);
+    const personal = options.mode === "session" && sourceRow.mine && hasRecordedOperatorOrigin(sourceRow) &&
+      // What a program reports in the middle of a turn is recorded with the origin of that turn, the person's.
+      (sourceRow.clientMessageId?.startsWith("lens:nexus:") === true || !parseHarnessNotice(sourceRow.body));
+    const input = unwrapSessionInput(sourceRow, options.mode);
+    const answer = options.mode === "session" && !input.mine && !input.tool && !input.channel
+      ? programWords(input.body, true) : input.body;
+    const row = answer === input.body ? input : { ...input, body: answer };
     // The one classification shared with the inbox, made on the row as it
     // came (it removes the paste envelope itself).
     const delivery = sessionDelivery(sourceRow, options.mode);
@@ -949,8 +995,25 @@ export function buildNexusChatContract(options: {
     beforeVisibleRow(row);
     if ((row.tool && !row.evidence) || row.channel === "reasoning") working = true;
     else if (!row.mine || row.evidence || row.channel || options.interactive?.rowRoles.has(row.key)) working = false;
-    const operatorInput = options.mode === "session" && row.mine && hasRecordedOperatorOrigin(row);
-    const ticketNotice = options.mode === "session" && row.mine && !operatorInput ? ticketNoticeSentAsPerson(row.body) : null;
+    if (options.mode === "session" && row.mine && !personal && !row.channel && !row.tool &&
+        row.body.includes("<") && !parseHarnessNotice(row.body) && !parseTaskDiscussion(row.body) &&
+        // A cut-off message still names its sender.
+        !parseInjectedSystemNotice(row.body)) {
+      const words = inputWords(row.body, row);
+      if (words !== row.body) {
+        openGroup = null;
+        const label = options.programName ? `Note from ${options.programName}` : "Program note";
+        const content = words.trim() || label;
+        const note = {
+          id: row.key, role: "system" as const, renderKind: "unknown_xml" as const, timestamp: row.when,
+          content, metadata: { noteLabel: label, sourceText: sourceRow.body },
+        };
+        messages.push(note);
+        rows.push({ ...note, kind: "message" });
+        continue;
+      }
+    }
+    const ticketNotice = options.mode === "session" && row.mine && !personal ? ticketNoticeSentAsPerson(row.body) : null;
     if (ticketNotice) {
       working = false;
       openGroup = null;
@@ -1089,7 +1152,7 @@ export function buildNexusChatContract(options: {
         }
       : row;
     const discussion =
-      !operatorInput &&
+      !personal &&
       !effectiveRow.evidence &&
       effectiveRow.channel !== "reasoning" &&
       effectiveRow.channel !== "compaction" &&
@@ -1153,7 +1216,7 @@ export function buildNexusChatContract(options: {
       markedSystemNotice ??
       (options.mode === "session" &&
       effectiveRow.mine &&
-      !operatorInput && !hasOperatorClientMessageId(effectiveRow.clientMessageId) &&
+      !personal && !hasOperatorClientMessageId(effectiveRow.clientMessageId) &&
       !effectiveRow.evidence &&
       !effectiveRow.channel &&
       !parseHarnessNotice(effectiveRow.body)
@@ -1170,13 +1233,13 @@ export function buildNexusChatContract(options: {
               ? "provider_reasoning"
               : options.mode === "thread" || options.mode === "dm"
                 ? NEXUS_CHANNEL_MESSAGE_KIND
-                : effectiveRow.mine && !operatorInput && parseHarnessNotice(effectiveRow.body)
+                : effectiveRow.mine && !personal && parseHarnessNotice(effectiveRow.body)
                   ? NEXUS_HARNESS_NOTICE_KIND
                   : systemNotice
                     ? NEXUS_SYSTEM_NOTICE_KIND
                     : null;
     // Drawn without the envelope it came in; what came can still be opened.
-    const sourceText = row !== sourceRow ? sourceRow.body : null;
+    const sourceText = input !== sourceRow ? sourceRow.body : null;
     const rowMetadata =
       systemNotice || options.readOnly || sourceText
         ? {
@@ -1412,6 +1475,10 @@ export function createNexusSessionModelProfile(options: {
   programLabel?: string;
   /** Display only during launch, before any session model is known. */
   fallbackProgram?: string;
+  retryMissingModels?: boolean;
+  programModels?: readonly { id: string; name: string }[];
+  holdChoice?: (id: string, label: string) => void;
+  heldLabel?: string;
 }): NexusSessionModelProfile {
   // The model report is display evidence, not a catalog or native apply ack.
   // Omitted preserves the legacy applied-ack path; null means no live report.
@@ -1467,7 +1534,7 @@ export function createNexusSessionModelProfile(options: {
           : "Model not found. Choose another model."
         : change + " rejected by the agent."
       : nativeRequest?.status === "unknown"
-        ? change + " unconfirmed."
+        ? nativeRequest.failureReason === "gateway_off" ? PHONE_GATEWAY_OFF : change + " unconfirmed."
         : undefined;
   const configureNative = options.configureNative;
   const configureNativeWithFeedback = configureNative && (async (choice: NativeChoice, effort?: string) => {
@@ -1482,7 +1549,13 @@ export function createNexusSessionModelProfile(options: {
   });
   const nativeSelectable = Boolean(options.configureNative && catalogCurrent && catalog?.choices.length);
   const julySelectable = Boolean(julyCatalogCurrent && julyCatalog?.availability === "selectable");
-  const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable);
+  const provisional = options.holdChoice && !catalog?.choices.length && !julyCatalog?.models?.length &&
+    options.snapshot.catalogError !== INVALID_SESSION_MODEL_CATALOG
+    ? options.programModels?.map(({ id, name }) => ({
+      provider: id, available: true, models: [{ id, model: id, label: name, catalogOffer: "program:" + id }],
+    })) : undefined;
+  const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable && !provisional?.length);
+  const canRefresh = options.retryMissingModels && !nativeBusy && !catalog?.choices.length && !julyCatalog?.models?.length;
   const unhealthyReason = runtimeUnhealthyReason(catalog?.runtimeId ?? julyCatalog?.runtimeId, options.runtimeSnapshot);
   const catalogError = options.snapshot.catalogError;
   // Only an invalid catalog earns the chip warning. A failed read (transport,
@@ -1557,6 +1630,7 @@ export function createNexusSessionModelProfile(options: {
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
   else if (pendingChoice) actionTitle = "";
+  else if (canRefresh) actionTitle = "Open to check for models again.";
   else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
   else if (readOnly) actionTitle = unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ?? "Model selection is read-only in Lens.";
   else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
@@ -1568,7 +1642,7 @@ export function createNexusSessionModelProfile(options: {
     : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeId);
   return {
     presentation: {
-      label: nativeChoiceLabel ? `Changing to ${nativeChoiceLabel}` : desiredLabel ?? currentLabel ?? fallback,
+      label: options.heldLabel ? `Waiting for ${options.heldLabel}` : nativeChoiceLabel ? `Changing to ${nativeChoiceLabel}` : desiredLabel ?? currentLabel ?? fallback,
       ...(fallback === LOADING_MODEL && !nativeChoiceLabel && !desiredLabel && !currentLabel ? { pending: true } : {}),
       ...(pendingChoice && !pendingChoice.configId ? { effortLabel: chosenEffortLabel } : {}),
       title: `${selectedTitle}${currentTitle}${actionTitle ? ` ${actionTitle}` : ""}`,
@@ -1588,9 +1662,9 @@ export function createNexusSessionModelProfile(options: {
       ...(readOnly && {
         readOnlyReason: nativeBusy ? "Model selection is read-only in Lens."
           : unhealthyReason ?? catalog?.readOnlyReason ?? julyUnsupportedReason ??
-            (fallback ? "This chat has not said which models it offers." : "Model selection is read-only in Lens."),
+            (canRefresh ? "The agent has not supplied its model list yet. Reopen to check again." : fallback ? "This chat has not said which models it offers." : "Model selection is read-only in Lens."),
         // A chat that has just opened keeps the picker of the page it came from.
-        ...(fallback && { explains: true }),
+        ...((fallback || canRefresh) && { explains: true }),
       }),
     },
     ...(catalog && catalogCurrent && !catalogInvalid ? {
@@ -1620,12 +1694,13 @@ export function createNexusSessionModelProfile(options: {
       : null,
     activeProfile: null,
     apiMode: "stream",
-    ...(liveModelGroups ? { modelGroups: liveModelGroups } : {}),
+    modelGroups: provisional?.length ? provisional : liveModelGroups,
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
       const groups = snapshot.catalogError === INVALID_SESSION_MODEL_CATALOG
         ? undefined
         : snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeId);
+      if (!groups?.length && provisional?.length && snapshot.catalogError !== INVALID_SESSION_MODEL_CATALOG) return provisional;
       if (snapshot.catalogError && !groups?.length) throw new Error(snapshot.catalogError);
       return groups ?? [];
     },
@@ -1634,6 +1709,11 @@ export function createNexusSessionModelProfile(options: {
       throw new Error("Nexus session model routing does not change API mode");
     },
     setModel(selection) {
+      const offered = provisional?.find(group => group.provider === selection.provider);
+      if (offered && selection.catalogOffer === "program:" + selection.provider && options.holdChoice) {
+        options.holdChoice(selection.provider, offered.models[0]!.label);
+        return;
+      }
       const snapshot = options.readSnapshot();
       const currentRuntime = readRuntimeSnapshot();
       if (snapshot.acpCatalog && configureNativeWithFeedback) {

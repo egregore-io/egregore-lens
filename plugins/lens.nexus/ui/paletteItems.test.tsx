@@ -159,7 +159,7 @@ describe("createPaletteItemSource (lens.nexus)", () => {
     expect(agentItem.kind).toBe("person");
     expect(agentItem.avatarSeed).toBeTruthy();
     expect(agentItem.harness?.label).toBe("Claude Code");
-    expect(agentItem.state).toEqual({ label: "online", tone: "positive" });
+    expect(agentItem.state).toEqual({ label: "quiet", tone: "positive" });
 
     agentItem.run();
     expect(harness.openAgentSession).toHaveBeenCalledWith("reviewer", {

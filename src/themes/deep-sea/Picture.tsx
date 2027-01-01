@@ -41,7 +41,7 @@ const BACKDROPS: Record<string, Sight> = {
 };
 
 /** The same name always gives the same look at the same sculpture. */
-function named(name: string, x: number, zoom: number): Sight {
+function named(name = "", x: number, zoom: number): Sight {
   const n = [...name].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 99991, 7);
   const lean = (k: number) => ((n * (k * 37 + 11)) % 997) / 997 - .5;
   return { ...COVERS[n % COVERS.length], at: n % 60, turn: [lean(1) * .6, lean(2) * .3, lean(3) * .5], x: x + lean(4) * .06, zoom: zoom + lean(5) * .2, y: 0 };

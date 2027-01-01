@@ -1,3 +1,4 @@
+import { LaunchModeChoices, useLaunchMode } from "../launchMode";
 import { missingHarnessHint } from "../harnesses";
 import { useState } from "react";
 import {
@@ -28,6 +29,7 @@ export function LaunchAgentForm({
   submitLabel?: string;
 }) {
   const [kind, setKind] = useState<LaunchableHarness>("claude");
+  const mode = useLaunchMode(ui, kind);
   // The daemon no longer auto-names: a nameless spawn is a staged a_<session>
   // identity, and Lens's conversation layer is name-keyed. Prefill a
   // roster-unique suggestion — the name stays visible and editable (clearing
@@ -52,6 +54,7 @@ export function LaunchAgentForm({
     setErrorUncertain(false);
     const body = {
       kind,
+      ...(mode.headless ? { headless: true } : {}),
       ...(name.trim() ? { name: name.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
       // R-012: the one boot line naming the skills to load, nothing else.
@@ -98,6 +101,7 @@ export function LaunchAgentForm({
             <option value="hermes">hermes</option>
           </select>
         </label>
+        <LaunchModeChoices {...mode} />
         <label className="nx-launch-field">
           <span>Agent name</span>
           <input

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { Button } from "@/ui/design/primitives";
 import { paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 
@@ -46,7 +47,7 @@ export function ContextExplorerTabBar({
   return (
     <div className="lens-explorer-tab-bar" {...paneTabStripShortcuts()}>
       <div className="lens-explorer-tab-group">
-        {CONTEXT_EXPLORER_TABS.map((tab) => (
+        {CONTEXT_EXPLORER_TABS.filter((tab) => egregoreChatEnabled || tab.id !== "bus").map((tab) => (
           <ContextExplorerTabButton
             key={tab.id}
             active={activeTab === tab.id}

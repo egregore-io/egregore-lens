@@ -143,7 +143,7 @@ describeDesigns("composer model options column", (design) => {
       render(<SurfaceFrameContext.Provider value={{ key: "chat", placement: "main", underAppHeader: true }}>
         <ChatContractProvider contract={contract}><ComposerInput /></ChatContractProvider>
       </SurfaceFrameContext.Provider>);
-      expect(header.container.textContent).toBe("triage · GPT-5.5");
+      expect(header.container.textContent).toBe("triageGPT-5.5 · Medium");
       expect(header.container.querySelectorAll("button")).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: /triage/ }));
       expect(agent.open).toHaveBeenCalledOnce();
@@ -190,7 +190,7 @@ describeDesigns("composer model options column", (design) => {
       </SurfaceFrameContext.Provider>);
       expect(header.container.textContent).toBe("");
       header.rerender(<PhoneTitleSlot surfaceId="chat" title="triage" onBrief={onBrief} />);
-      expect(header.container.textContent).toBe("triage · GPT-5.5");
+      expect(header.container.textContent).toBe("triageGPT-5.5");
       const input = screen.getByRole("textbox") as HTMLTextAreaElement;
       expect(input.placeholder).toBe("Message triage");
       const row = input.closest(".lens-composer-chrome");
@@ -201,11 +201,11 @@ describeDesigns("composer model options column", (design) => {
       expect(row?.querySelectorAll("button")).toHaveLength(2);
       expect(screen.queryByTestId("composer-chip-effort")).toBeNull();
       fireEvent.change(input, { target: { value: "Still my draft" } });
-      fireEvent.pointerDown(add, { button: 0, ctrlKey: false });
-      const attachment = await screen.findByRole("menuitem", { name: "Add attachment" });
-      expect(attachment.closest('[role="menu"]')?.textContent).not.toContain("GPT-5.5");
+      fireEvent.click(add);
+      const attachment = await screen.findByRole("button", { name: /^Add attachment/ });
+      expect(attachment.closest('[role="dialog"]')?.textContent).not.toContain("GPT-5.5");
       fireEvent.keyDown(attachment, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add" })).toBeNull());
       openMenu();
       expect(await screen.findByRole("menuitem", { name: "Agent brief" })).toBeTruthy();
       const effort = await screen.findByRole("slider", { name: "Effort" });

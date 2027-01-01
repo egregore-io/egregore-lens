@@ -1,7 +1,11 @@
 import { lightsEdge } from "@/ui/design/motion/edge";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { ArrowRight, Check, ChevronDown, ChevronRight, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronRight, Ellipsis, MessageSquare, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button, IconButton, Input } from "@/ui/design/primitives";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { PhoneRow } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhonePreview } from "@/lib/phoneHistory";
 import "./needCard.css";
 
 /** One way to answer. A press gives this answer at once. */
@@ -36,6 +40,8 @@ export type NeedCardProps = {
   /** Who asks. Absent: nobody does, it is about a thing. */
   who?: string | null;
   since: string;
+  /** Its number, "D-4". */
+  number?: string;
   /** Where it belongs, when the page does not say so already. */
   place?: string;
   openChat?(): void;
@@ -77,9 +83,10 @@ const BRIEF_ANSWERS = 2;
  * words. As a line it says who, what and why, and opens in place.
  */
 export function NeedCard({
-  label, face, who, since, place, openChat, tools, question, why, withoutWhy, about, children, answers = [], actions, ask, own,
+  label, face, who, since, number, place, openChat, tools, question, why, withoutWhy, about, children, answers = [], actions, ask, own,
   foot, status, result, below, open = true, toggle, brief,
 }: NeedCardProps) {
+  const phone = usePhoneLayout();
   const title = useId();
   const card = useRef<HTMLElement>(null);
   const undo = useRef<HTMLButtonElement>(null);
@@ -142,10 +149,12 @@ export function NeedCard({
     }}>
     <div className="lens-need-by">
       <span className="lens-need-face" aria-hidden="true">{face}</span>
-      <span className="lens-need-who">{who && <b>{who}</b>}<span>{[since, place].filter(Boolean).join(" · ")}</span></span>
+      <span className="lens-need-who">{phone ? <span>{[who, place, since.replace(/^at /, "")].filter(Boolean).join(", ")}</span>
+        : <>{who && <b>{who}</b>}<span>{[since, number, place].filter(Boolean).join(" · ")}</span></>}</span>
       {brief && why && <span className="lens-need-hint">{why}</span>}
       {open && !brief && tools}
-      {open && !brief && openChat && <Button variant="ghost" size="sm" className="lens-need-chat" title={who ? `Open the chat with ${who}` : undefined}
+      {phone && open && !brief && (number || openChat) && <PhoneNeedMore question={question} number={number} who={who} openChat={openChat} />}
+      {!phone && open && !brief && openChat && <Button variant="ghost" size="sm" className="lens-need-chat" title={who ? `Open the chat with ${who}` : undefined}
         aria-label={who ? `Open chat with ${who}` : undefined} onClick={openChat}>
         <span>Open chat</span><ChevronRight aria-hidden="true" />
       </Button>}
@@ -183,6 +192,24 @@ export function NeedCard({
     </>}
     {!open && result && <Result result={result} undo={undo} />}
   </article>;
+}
+
+/** What else there is about a card, behind its three dots. */
+function PhoneNeedMore({ question, number, who, openChat }: Pick<NeedCardProps, "question" | "number" | "who" | "openChat">) {
+  const [from, setFrom] = useState<Element | null>(null);
+  const close = () => setFrom(null);
+  usePhonePreview(from !== null, close);
+  return <>
+    <IconButton variant="ghost" size="icon-sm" className="lens-need-dots" aria-label={`More about ${question}`} aria-haspopup="dialog" onClick={event => setFrom(event.currentTarget)}>
+      <Ellipsis aria-hidden="true" />
+    </IconButton>
+    {from && <PhoneSheet label={number ?? question} from={from} onClose={close}>
+      <div className="lens-phone-page">
+        {number && <p className="lens-phone-none">{question}</p>}
+        {openChat && <PhoneRow lead={<MessageSquare aria-hidden="true" />} title={who ? `Open the chat with ${who}` : "Open the chat"} onPress={() => { close(); openChat(); }} />}
+      </div>
+    </PhoneSheet>}
+  </>;
 }
 
 function Result({ result, undo }: { result: NeedResult; undo: RefObject<HTMLButtonElement> }) {

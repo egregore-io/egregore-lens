@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { formatHarnessLabel } from "@/ui/features/references/chips/HarnessIcon";
 import { Gauge } from "lucide-react";
 import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
+import { PhoneGroup, PhoneRow } from "@/ui/design/patterns/phone";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useUsageClock } from "@/ui/extensions/projects-dashboard/usage/usagePresentation";
 import { UsageAllowanceTrack } from "@/ui/extensions/projects-dashboard/usage/UsageAllowanceBars";
 import "@/ui/extensions/projects-dashboard/usage/usage.css";
@@ -81,6 +83,9 @@ export function numberAccounts(accounts: AccountView[]) {
   return accounts.map((a) => ({ ...a, number: numbers.get(a.id) }));
 }
 
+/** What is left in the window that ends first. */
+const lowest = (layers: readonly { value?: number | null }[] = []) => layers.reduce<number | null>((least, { value }) => value == null ? least : Math.min(least ?? value, value), null);
+
 function roster(accounts: AccountView[]) {
   return numberAccounts(accounts).map((a) => ({
     ...a,
@@ -94,10 +99,13 @@ export function makeNexusUsageStrip(ui: NexusUi) {
   // rollout `rate_limits`) support explicit provider probes; other harnesses
   // receive observed windows via Gateway runtime/proxy telemetry.
   const nextProbe = new Map<string, number>();
+  // The rail unmounts and remounts this strip on navigation. Keep the last
+  // good accounts so the strip does not disappear for a first read.
+  let lastAccounts: AccountView[] | null = null;
   return function NexusUsageStrip() {
-    const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), []);
+    const client = useMemo(() => createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }), []);
     const runtimes = useLiveRuntimes(ui);
-    const [rows, setAccounts] = useState<AccountView[]>([]);
+    const [rows, setAccounts] = useState<AccountView[]>(() => lastAccounts ?? []);
     const mergedRows = useMemo(
       () => mergeRuntimeQuotaByAccountRef(rows, runtimes),
       [rows, runtimes],
@@ -108,16 +116,23 @@ export function makeNexusUsageStrip(ui: NexusUi) {
     const trigger = useRef<HTMLButtonElement>(null);
     const [prefs, setPrefs] = useState(() => loadNexusManagerPreferences());
     const descriptionId = useId();
+    const phone = usePhoneLayout();
     const now = useUsageClock();
 
     useEffect(() => {
       let generation = 0;
+      let retryTimer: number | null = null;
       const load = async () => {
         const request = ++generation;
+        if (retryTimer !== null) {
+          window.clearTimeout(retryTimer);
+          retryTimer = null;
+        }
         try {
           const res = await client.listAccounts();
           if (request !== generation) return;
           const listed = res.providerAvailable && Array.isArray(res.accounts) ? res.accounts : [];
+          lastAccounts = listed;
           setAccounts(listed);
           for (const a of listed) {
             const provider = canonicalUsageProvider(a.harness);
@@ -167,7 +182,15 @@ export function makeNexusUsageStrip(ui: NexusUi) {
             outcome: "fail",
             summary: `accounts list load failed: ${error instanceof Error ? error.message : String(error)}`,
           });
-          if (request === generation) setFailed(true);
+          if (request === generation) {
+            setFailed(true);
+            if (retryTimer === null) {
+              retryTimer = window.setTimeout(() => {
+                retryTimer = null;
+                if (!document.hidden) void load();
+              }, 5000);
+            }
+          }
         }
       };
       const sync = () => setPrefs(loadNexusManagerPreferences());
@@ -182,6 +205,7 @@ export function makeNexusUsageStrip(ui: NexusUi) {
       window.addEventListener("storage", sync);
       return () => {
         generation++;
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
         window.clearInterval(timer);
         document.removeEventListener("visibilitychange", check);
         window.removeEventListener(ACCOUNTS_CHANGED, load);
@@ -204,7 +228,15 @@ export function makeNexusUsageStrip(ui: NexusUi) {
 
     return (
       <div className="lens-nexus-usage-strip" data-testid="nexus-usage-strip">
-        <TooltipProvider>
+        {phone ? <>
+          <PhoneGroup title="Accounts" />
+          {meters.map(({ id, account, reading }) => {
+            const left = lowest(reading?.layers);
+            return <PhoneRow key={id} className="phone-workspace-row" lead={account ? <ProviderMark harness={account.harness} /> : <Gauge aria-hidden="true" />}
+              title={account?.label ?? "Account unavailable"} end={left == null ? undefined : `${Math.round(left)} % left`} aria-label={reading?.description} onPress={() => setOpen(true)} />;
+          })}
+          {!meters.length && <PhoneRow className="phone-workspace-row" lead={<Gauge aria-hidden="true" />} title="Choose accounts" onPress={() => setOpen(true)} />}
+        </> : <TooltipProvider>
           <button
             type="button"
             ref={trigger}
@@ -247,7 +279,7 @@ export function makeNexusUsageStrip(ui: NexusUi) {
           <span id={descriptionId} className="lens-rl-usage-description">
             {meters.map((m) => m.reading?.description ?? "Account unavailable").join(". ")}
           </span>
-        </TooltipProvider>
+        </TooltipProvider>}
         {open && (
           <NexusUsageQuickView
             accounts={accounts}

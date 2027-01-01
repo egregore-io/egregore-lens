@@ -121,7 +121,7 @@
     flex-direction: column;
   }
 
-  .lens-settings-divide > * + * {
+  .lens-settings-divide > :where(:not(:first-child)) {
     border-top: 1px solid var(--lens-border-subtle);
   }
 

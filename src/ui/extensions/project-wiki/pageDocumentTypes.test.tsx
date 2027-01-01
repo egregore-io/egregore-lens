@@ -9,11 +9,11 @@ const mockReadProjectPageReview = vi.fn();
 const mockNeedsYouItems: NeedsYouItem[] = [];
 const mockCompanionCalls: Array<{ kind: string; count: number }> = [];
 
-vi.mock("@/ui/workbench/RailCompanion", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/ui/workbench/RailCompanion")>();
+vi.mock("@/ui/workbench/wholeScreen", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/workbench/wholeScreen")>();
   return {
     ...actual,
-    CompanionContent: ({ kind, children }: { kind: string; children?: unknown }) => {
+    WindowList: ({ kind, children }: { kind: string; children?: unknown }) => {
       mockCompanionCalls.push({ kind, count: Array.isArray(children) ? children.length : children ? 1 : 0 });
       return null;
     },

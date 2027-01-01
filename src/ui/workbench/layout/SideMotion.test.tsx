@@ -4,16 +4,17 @@ import { useRef } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { followEdge, isDrawingHeld } from "./edgeMoves";
+import { SHIFTS, shiftsMs } from "@/ui/design/motion/movement";
 import { SideMotion } from "./SideMotion";
 import { isMovementActive } from "@/ui/workbench/routing/panelDragSignals";
 
-type Move = { name: string; from: Keyframe; to: Keyframe; timing: KeyframeAnimationOptions; onfinish?: () => void; cancel: () => void; effect: { getTiming(): KeyframeAnimationOptions } };
+type Move = { element: Element; name: string; from: Keyframe; to: Keyframe; timing: KeyframeAnimationOptions; onfinish?: () => void; cancel: () => void; pause: () => void; play: () => void; effect: { getTiming(): KeyframeAnimationOptions } };
 let moves: Move[] = [];
 
 beforeEach(() => {
   moves = [];
   Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
-    const move: Move = { name: this.className || "piece", from: frames[0], to: frames.at(-1)!, timing, cancel: vi.fn(), effect: { getTiming: () => timing } };
+    const move: Move = { element: this, name: this.className || "piece", from: frames[0], to: frames.at(-1)!, timing, cancel: vi.fn(), pause: vi.fn(), play: vi.fn(), effect: { getTiming: () => timing } };
     moves.push(move);
     return move as unknown as Animation;
   } as typeof Element.prototype.animate;
@@ -30,8 +31,8 @@ afterEach(() => {
   Reflect.deleteProperty(Element.prototype, "animate");
 });
 
-type Shown = { side?: string | null; width?: number; foot?: boolean; page?: string; covered?: boolean; large?: boolean };
-function Lens({ side = null, width = 300, foot = false, page = "chat", covered = false, large = false }: Shown) {
+type Shown = { side?: string | null; width?: number; foot?: boolean; page?: string; covered?: boolean; large?: boolean; behind?: boolean };
+function Lens({ side = null, width = 300, foot = false, page = "chat", covered = false, large = false, behind = false }: Shown) {
   const root = useRef<HTMLDivElement>(null);
   const center = side ? 995 - width : 1000;
   return (
@@ -44,6 +45,7 @@ function Lens({ side = null, width = 300, foot = false, page = "chat", covered =
             </div>
             <p className="text" data-left={(center - 400) / 2} data-width={400} data-top={foot ? 300 : 500} data-height={20}>Words</p>
           </div>
+          {behind ? <div className="lens-tiled-side" data-behind-maximized>Unseen</div> : null}
           {side ? <div className="lens-tiled-side" data-left={1000 - width} data-width={width}>
             <div className="pane" style={{ backgroundColor: side === "Brief" ? "red" : undefined }} data-in-place={large ? "large" : undefined} data-left={large ? 0 : 1000 - width} data-width={large ? 1000 : width}>
               <p className="own" data-left={large ? 300 : 1010 - width} data-width={200} data-height={20}>{side}</p>
@@ -57,6 +59,20 @@ function Lens({ side = null, width = 300, foot = false, page = "chat", covered =
   );
 }
 const move = (name: string) => name === "piece" ? moves.findLast((one) => one.name === name) : moves.find((one) => one.name === name);
+/** Frames that come only when asked for; one that was called off never comes. */
+function heldFrames() {
+  const waiting = new Map<number, FrameRequestCallback>();
+  let last = 0;
+  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => { waiting.set(++last, run); return last; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => { waiting.delete(id); });
+  return () => {
+    const [next] = waiting;
+    if (!next) return false;
+    waiting.delete(next[0]);
+    next[1](0);
+    return true;
+  };
+}
 async function change(from: Shown, to: Shown) {
   const view = render(<Lens {...from} />);
   await act(async () => view.rerender(<Lens {...to} />));
@@ -68,6 +84,14 @@ it("the side comes from the right edge with its gap, and the words glide", async
   expect(move("lens-tiled-side")!.from.translate).toBe("305px 0px");
   expect(move("piece")!.from.translate).toBe("305px 0px");
   expect(move("text")!.from.translate).toBe("152.5px 0px");
+});
+
+it("beside a whole screen its own side comes and goes, not the one that lies unseen behind it", async () => {
+  const moved: string[] = [], animate = Element.prototype.animate;
+  Element.prototype.animate = function (...how) { if (this.matches(".lens-tiled-side")) moved.push(this.textContent!); return animate.apply(this, how); };
+  const { rerender } = await change({ behind: true }, { behind: true, side: "Chat" });
+  await act(async () => rerender(<Lens behind />));
+  expect(moved).toEqual(["Chat", "Chat"]);
 });
 
 it("nothing starts beyond where the center reached", async () => {
@@ -103,54 +127,53 @@ it("the closed side is not covered by the ground that leaves with it", async () 
   expect(row.findIndex((one) => one.matches("[aria-hidden]:not([class])"))).toBeLessThan(row.findIndex((one) => one.matches(".lens-tiled-side")));
 });
 
-it("another width: the new page stands there at once and goes with the edge", async () => {
-  await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
-  for (const name of ["piece", "lens-tiled-side"]) {
-    expect(move(name)).toMatchObject({ from: { translate: "-150px 0px" }, timing: { duration: 180 } });
-  }
+it.each([["narrower", 400, 250, "-150px 0px"], ["wider", 250, 400, "150px 0px"]])("a %s page stands there at once and goes with its edge, calmly", async (_name, from, to, away) => {
+  const { container } = await change({ side: "Files", width: from }, { side: "Brief", width: to });
+  for (const name of ["piece", "lens-tiled-side"]) expect(move(name)).toMatchObject({ from: { translate: away }, timing: { easing: SHIFTS, duration: shiftsMs(150) } });
   expect(screen.queryByText("Files")).toBeNull();
-  expect(moves.some(({ from, to }) => "opacity" in from || "opacity" in to)).toBe(false);
-});
-
-it("a narrower page reaches to the edge of the window with its own ground until it has arrived", async () => {
-  const { container } = await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
-  const more = [...container.querySelectorAll<HTMLElement>(".lens-tiled-content-row > [aria-hidden] div")].find((one) => one.style.background === "rgb(255, 0, 0)")!;
-  // The moving ground begins at the edge of the center, at 745; the page ends at 1000.
-  expect(more.style).toMatchObject({ left: "255px", width: "150px" });
-});
-
-it("the stage behind a moving side stands still", async () => {
-  await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
-  // The piece comes from the left, and what is drawn on it goes the other way by as much.
-  expect(moves.filter(({ name }) => name === "piece").map(({ from, to }) => [from.translate, to.translate])).toEqual(
-    expect.arrayContaining([["-150px 0px", "0px 0px"], ["150px 0px", "0px 0px"]]));
-});
-
-it("the tools of the center stay beside the edge, the tabs where they are", async () => {
-  await change({ side: "Files", width: 250 }, { side: "Brief", width: 400 });
-  expect(move("tools")).toMatchObject({ from: { translate: "150px 0px" }, timing: { duration: 180 } });
-  expect(move("tabs")).toBeUndefined();
-});
-
-it("a pane that takes the whole center: its edge goes there and its words set out from where they stood", async () => {
-  const { container } = await change({ side: "Files" }, { side: "Files", large: true });
-  const content = container.querySelector<HTMLElement>(".lens-tiled-content")!;
-  expect(move("piece")!.from.translate).toBe("700px 0px");
-  expect(move("own")!.from.translate).toBe("410px 0px");
-  // The center is seen until it is covered.
-  expect(content.dataset.sideMotion).toBe("growing");
   await act(async () => move("piece")!.onfinish!());
-  expect(content.dataset.sideMotion).toBeUndefined();
+  expect(container.querySelectorAll("[aria-hidden]")).toHaveLength(0);
+  expect(isDrawingHeld()).toBe(false);
 });
 
-it("the pane gives the center back: it is small at once and goes with its edge", async () => {
-  await change({ side: "Files", large: true }, { side: "Files" });
-  for (const name of ["piece", "lens-tiled-side"]) expect(move(name)!.from.translate).toBe("-700px 0px");
+it("another width sets out when its first picture has been seen, and one that is overtaken never does", async () => {
+  const nextFrame = heldFrames();
+  const view = await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
+  const first = [...moves];
+  for (const one of first) expect(one.pause).toHaveBeenCalledTimes(1);
+  nextFrame();
+  await act(async () => view.rerender(<Lens side="Files" width={400} />));
+  for (const one of first) expect(one.cancel).toHaveBeenCalledTimes(1);
+  while (nextFrame());
+  for (const one of first) expect(one.play).not.toHaveBeenCalled();
+  expect(moves.at(-1)!.play).toHaveBeenCalledTimes(1);
+});
+
+it("a movement that waits ends with its page, also when the next one has the same width", async () => {
+  const nextFrame = heldFrames();
+  const view = await change({ side: "Files", width: 400 }, { side: "Brief", width: 250 });
+  nextFrame();
+  const waits = moves.length;
+  await act(async () => view.rerender(<Lens side="Browser" width={250} />));
+  expect(moves[0]!.cancel).toHaveBeenCalledTimes(1);
+  while (nextFrame());
+  expect(moves[0]!.play).not.toHaveBeenCalled();
+  expect(moves).toHaveLength(waits);
 });
 
 it("another tab of the same width does not move anything", async () => {
   await change({ side: "Files" }, { side: "Browser" });
   expect(moves).toEqual([]);
+});
+
+it("the ground a narrower side leaves behind stands still, also where the window does not end beside it", async () => {
+  const view = render(<Lens side="Files" width={500} />);
+  await act(async () => { view.rerender(<Lens side="Brief" width={300} />); });
+  const left = [...view.container.querySelectorAll<HTMLElement>("div:not(.pane)")].find((one) => /red|255, 0, 0/.test(one.style.background))!;
+  expect([left.style.left, left.style.width]).toEqual(["800px", "200px"]);
+  const way = (element: Element | null) => parseFloat(String(moves.find((one) => one.element === element)?.from.translate));
+  expect(way(left.parentElement!.parentElement)).toBe(-200);
+  expect(way(left.parentElement)).toBe(200);
 });
 
 it("the drawer comes from below and the words rise", async () => {
@@ -168,23 +191,23 @@ it.each([
 });
 
 it("overtaken by another change before it began, it touches nothing that is still in use", async () => {
-  function Changing({ side, width, narrow }: { side: string; width: number; narrow: boolean }) {
+  function Changing({ foot = null, narrow }: { foot?: string | null; narrow: boolean }) {
     const root = useRef<HTMLDivElement>(null);
     return (
       <div ref={root}>
         <div className="lens-tiled-content"><div className="lens-tiled-content-row" data-height={600}>
-          <div className="lens-tiled-main" data-width={995 - width}><p className="text" data-left={100} data-width={200}>Words</p></div>
-          <div className="lens-tiled-side" data-narrow-overlay={narrow || undefined} data-left={1000 - width} data-width={width}>{side}</div>
+          <div className="lens-tiled-main" data-width={695}><p className="text" data-left={100} data-width={200}>Words</p></div>
+          <div className="lens-tiled-side" data-narrow-overlay={narrow || undefined} data-left={700} data-width={300}>Files</div>
         </div></div>
-        <SideMotion root={root} side={narrow ? null : side} width={`${width}`} foot={null} page="chat" covered={narrow} />
+        <SideMotion root={root} side={narrow ? null : "Files"} width="300" foot={foot} page="chat" covered={narrow} />
       </div>
     );
   }
-  const view = render(<Changing side="Files" width={300} narrow={false} />);
+  const view = render(<Changing narrow={false} />);
   const live = view.container.querySelector<HTMLElement>(".lens-tiled-side")!;
   await act(async () => {
-    flushSync(() => view.rerender(<Changing side="Brief" width={200} narrow={false} />));
-    flushSync(() => view.rerender(<Changing side="Brief" width={200} narrow />));
+    flushSync(() => view.rerender(<Changing foot="Logs" narrow={false} />));
+    flushSync(() => view.rerender(<Changing foot="Logs" narrow />));
   });
   expect(moves).toEqual([]);
   expect(live.isConnected).toBe(true);
@@ -195,12 +218,11 @@ it("overtaken by another change before it began, it touches nothing that is stil
 
 it("with reduced motion nothing moves, and what is heavy waits for the first picture", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
-  const frames: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+  const nextFrame = heldFrames();
   await change({}, { side: "Files" });
   expect(moves).toEqual([]);
-  frames.shift()!(0);
+  nextFrame();
   expect(isMovementActive()).toBe(true);
-  frames.shift()!(16);
+  nextFrame();
   expect(isMovementActive()).toBe(false);
 });

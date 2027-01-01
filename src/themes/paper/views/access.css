@@ -1,0 +1,79 @@
+/* Without a layer, as the button and what it opens (easeOfAccess.css): what lies in a layer could not always reach over it. */
+.lens-access[data-window-by-theme="paper"] { --plate: var(--pp-sheet); --drop: 0 9px 14px -6px var(--pp-near); --line: 0 0 0 1px var(--pp-line); --well: 0 0 0 1px var(--pp-line); }
+:root[data-window-by-theme="paper"]:not([data-lens-phone]) {
+  --pp-pocket: 98px;
+  &[data-lens-access] [data-region="right-wrap"] .lens-composer-under { padding-inline-end: 0; }
+
+  & .lens-access {
+    &[data-window-signs] { --pp-pocket: 46px; }
+    inset: auto 5px 20px auto; inline-size: var(--pp-pocket); block-size: 80px; opacity: 1;
+    & .lens-access-button { border-radius: 10px; &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 3px; } &:disabled { opacity: 1; } }
+    &:is([data-face="button"], [data-face="fan"]) { & .lens-access-body { inline-size: 100%; block-size: 100%; } & .lens-access-plate { display: none; } }
+  }
+
+  /* The fan opens on the table behind the pocket. */
+  & .lens-access-fan {
+    position: absolute; inset: auto calc(var(--pp-pocket) / 2 - 22px) 10px auto; inline-size: 44px; block-size: 44px;
+    &::before { content: ""; position: absolute; inset: auto -270px -270px auto; z-index: -1; inline-size: 540px; block-size: 540px; border-radius: 50%; background: radial-gradient(closest-side, var(--pp-desk) 30%, transparent); pointer-events: none; }
+    & > .lens-access-key { border-radius: 4px 4px 12px 4px; background: var(--pp-sheet); color: var(--lens-text-primary); &[data-hot] { background: var(--pp-noted); box-shadow: 0 0 0 1px var(--pp-line), 0 9px 13px -6px var(--pp-near); } &:is(:hover, :focus-visible) { background: var(--lens-key-face); color: var(--lens-key-ink); }
+      & > em { border-radius: 3px; background: var(--pp-sheet); color: var(--lens-text-primary); }
+      & > b { background: var(--pp-sheet); box-shadow: 0 0 0 1.5px var(--pp-line); color: var(--lens-text-primary); }
+      &[data-hot] > b { box-shadow: 0 0 0 1.5px var(--lens-warning-ink); color: var(--lens-warning-ink); } }
+    /* The cards lie so far apart that every name is read. The one that is meant comes forward as it lies, and carries the ring itself. */
+    & > .lens-access-hand { transform: rotate(calc(-45deg + (var(--turned) + 45deg) * 1.43)) translateY(-108px); &:focus-visible { outline: none; } &:focus-visible > span { outline: 2px solid var(--lens-accent); outline-offset: 2px; } &:is(:hover, :focus-visible) > span { transform: translateY(-8px); background: var(--pp-sheet); } }
+    & > .lens-access-key { transform: translate(calc(var(--x) * var(--pp-reach, 1.2)), calc(var(--y) * 1.2)); }
+    & .lens-access-hand > span { border-radius: 4px; background: var(--pp-sheet); }
+    & .lens-access-hand strong { color: var(--lens-text-primary); }
+  }
+
+  &[data-lens-access="fan"] .pp-window-fold { visibility: hidden; }
+
+  /* What it opens is another sheet, with its corner folded over; what asks is on yellow paper. */
+  & .lens-access:not([data-face="button"], [data-face="fan"]) {
+    & .lens-access-plate { border-radius: 4px; background: var(--pp-page); box-shadow: 0 0 0 1px var(--pp-line), 6px 6px 0 -1px var(--pp-under), 6px 6px 0 0 var(--pp-edge), 0 30px 46px -14px var(--pp-near); &::before { content: ""; position: absolute; inset: 0 auto auto 0; inline-size: 26px; block-size: 26px; border-radius: 0 0 4px; background: linear-gradient(135deg, var(--pp-desk) 49%, var(--pp-4) 50%); } }
+    & .lens-access-face { border-radius: 4px; }
+    & header { padding-inline-start: 2.125rem; }
+    & .lens-access-card { padding-inline-start: .75rem; }
+    & .lens-access-passing { padding-inline-start: 2.125rem; }
+    & .lens-access-last { padding-inline-start: 1.5rem; }
+    & .lens-access-rows > li + li { border-block-start: 1px dashed var(--pp-line); }
+    & .lens-access-row { border-radius: 0; }
+    & .lens-access-find { border-radius: 0; background: none; box-shadow: inset 0 -1.5px 0 var(--pp-line); }
+    & .lens-access-chat { background: none; }
+    & .lens-access-said > div[data-mine] { border-radius: 2px 2px 10px 2px; }
+    & .lens-access-bar { border-block-start: 2px dashed var(--pp-line); & .lens-access-send { border-radius: 5px; } }
+    & .lens-access-along, & .lens-access-passing > .lens-button { border-radius: 5px; }
+  }
+  & .lens-access[data-face="come"] .lens-access-plate { background: var(--pp-noted); }
+}
+
+.pp-pocket {
+  position: absolute; inset: 0; display: block; color: var(--lens-text-primary);
+  & > span:first-child { position: absolute; inset: auto 0 14px; display: flex; justify-content: center; transition: translate .25s ease; }
+  & > span:first-child > i {
+    box-sizing: content-box; margin-inline: -4px; padding: 7px 6px 30px; border-radius: 7px 7px 0 0; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 -2px 5px -2px var(--pp-far); transition: padding .25s ease;
+    & svg { display: block; inline-size: 24px; block-size: 24px; border-radius: 5px; }
+    &:nth-child(2) { translate: 0 -9px; }
+    &[data-waits] { box-shadow: 0 0 0 2px var(--lens-warning-ink); }
+  }
+  /* The pocket itself, with its seam. */
+  & > span:nth-child(2) {
+    position: absolute; inset: auto 0 0; block-size: 42px; border-radius: 3px 3px 10px 10px; background: var(--pp-0); box-shadow: 0 -3px 6px -3px var(--pp-near), inset 0 0 0 1px var(--pp-edge);
+    &::after { content: ""; position: absolute; inset: 6px 7px 7px; border: 1.5px dashed var(--pp-hang); border-block-start: 0; border-radius: 0 0 6px 6px; opacity: .55; }
+  }
+  &:not([data-reason]) > span:first-child > i { padding-block-end: 5px; &[data-waits] { box-shadow: 0 0 0 1px var(--pp-edge); } }
+  button:hover > & > span:first-child { translate: 0 -5px; }
+  &[data-open] > span:first-child { visibility: hidden; }
+  & > svg { position: absolute; inset: auto auto 12px 50%; inline-size: 18px; block-size: 18px; margin-inline-start: -9px; }
+  & > b { position: absolute; inset: 9px -4px auto auto; z-index: 3; display: grid; place-items: center; box-sizing: border-box; min-inline-size: 23px; block-size: 23px; padding-inline: 6px; border-radius: 12px; background: var(--pp-sheet); box-shadow: 0 0 0 1.5px var(--lens-warning-ink); color: var(--lens-warning-ink); font-size: var(--lens-text-note); font-weight: 540; font-variant-numeric: tabular-nums; }
+  /* With nobody in it the number stands on the pocket itself. */
+  & > span:first-child:empty ~ b { inset-block-start: 28px; }
+  & > b[data-new] { inset: 24px 0 auto auto; min-inline-size: 0; inline-size: 12px; block-size: 12px; padding: 0; background: var(--lens-text-primary); box-shadow: 0 0 0 3px var(--pp-sheet); }
+  & > em { position: absolute; inset: 24px auto auto -4px; z-index: 3; display: grid; place-items: center; inline-size: 22px; block-size: 22px; border-radius: 50%; background: var(--lens-key-face); color: var(--lens-key-ink); & > svg { inline-size: 12px; block-size: 12px; } }
+}
+/* A narrow pocket: the cards stand behind each other. */
+@container style(--pp-pocket: 46px) {
+  .pp-pocket { & > span:first-child { flex-direction: column; align-items: center; inset-block-end: 18px; } & > span:first-child > i { margin: -4px 0 0; padding: 4px 6px 9px; &:nth-child(2) { translate: none; } } & > span:nth-child(2) { block-size: 28px; &::after { inset: 4px 5px 5px; } } & > svg { inset-block-end: 5px; } & > b { inset-block-start: -22px; } &:not([data-reason]) > span:first-child { translate: 0 14px; } }
+}
+@media (max-width: 999px) { :root[data-window-by-theme="paper"]:not([data-lens-phone]) { --pp-pocket: 46px; --pp-reach: 1.08; } }
+@media (prefers-reduced-motion: reduce) { .pp-pocket > span, .pp-pocket i { transition: none !important; } }

@@ -7,6 +7,7 @@
  * warnings configuration.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { humanAgentName } from "@/lib/humanLabels";
 import { sameHarness } from "./accountSignIn";
 import { selectSessionRunningAccount } from "./agentAccountStore";
@@ -211,13 +212,11 @@ function formatResetTimestamp(
   }
   const date = new Date(target);
   const today = new Date(now);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
   const day =
     date.toDateString() === today.toDateString()
       ? "today"
       : WEEKDAYS[date.getDay()]!;
-  return { hours, minutes, phrase: `full again ${day} ${hh}:${mm}` };
+  return { hours, minutes, phrase: `full again ${day} ${timeOfDay(date)}` };
 }
 
 function windowTone(

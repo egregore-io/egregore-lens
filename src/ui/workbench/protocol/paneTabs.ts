@@ -284,10 +284,8 @@ export function resolvePaneTarget(
       // into main replaces its shown thing; a second tab there comes only
       // from a deliberate tab-in (moveTab onto its strip, or a dwell).
       const main = mainPaneLeaf(state) ?? current;
-      // "Open as tab in main" (Operator, r2) tabs in deliberately. The Files tab
-      // is a window's static tab (one per window, holding
-      // its files as sub-tabs): it joins beside the chat.
-      if (options.asTab || tabPlacementKindOf(input) === "file") return { kind: "tab", leafId: main.id };
+      // Files joins beside the chat by default. Explicit Open can opt out.
+      if (options.asTab ?? (tabPlacementKindOf(input) === "file")) return { kind: "tab", leafId: main.id };
       return { kind: "replace", leafId: main.id };
     }
     case "bottom": {

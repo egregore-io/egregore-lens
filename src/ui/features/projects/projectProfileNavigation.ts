@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectDetail } from "@/runtime/types/projects";
 import { useAppPageNavigation } from "@/ui/features/app-pages/appPageNavigation";
@@ -19,6 +20,7 @@ export function useProjectProfileNavigation() {
       projectDetail,
       projectId,
     }: OpenProjectProfileTarget): Promise<boolean> => {
+      if (!egregoreChatEnabled) return false;
       let profileId = normalizeProfileId(projectDetail?.project.default_profile_id);
 
       if (!profileId && projectId) {

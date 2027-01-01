@@ -246,3 +246,21 @@ it("stays the same size in a theme's own page with 900 tickets, 60 agents and 25
   expect(within(card("needs")).getByText("1 of 25")).toBeTruthy();
   expect(document.querySelectorAll(".sl-overview button").length).toBeLessThan(120);
 });
+
+it("is one folded sheet in Paper, where every part still opens, leads on and comes back", async () => {
+  await wearShipped("paper");
+  const { props } = page({ needs: needs(archive("one", "Keep Harbor?")) });
+  expect(document.querySelector(".od-hero, .od-dial")).toBeNull();
+  expect(screen.getByRole("img", { name: "1 of 6 done" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^1 ?In review$/ }));
+  fireEvent.click(screen.getByRole("button", { name: "View queue" }));
+  expect(props.onQueue).toHaveBeenCalledTimes(2);
+  for (const part of ["tickets", "changes", "agents", "pages", "threads"]) {
+    fireEvent.click(card(part).querySelector("[data-turn]")!);
+    expect(card(part).hasAttribute("data-open")).toBe(true);
+    fireEvent.click(within(card(part)).getByRole("button", { name: "Back to the overview" }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Put away for now" }));
+  fireEvent.click(screen.getByRole("button", { name: "1 thing needs you" }));
+  expect(card("needs").hasAttribute("data-open")).toBe(true);
+});

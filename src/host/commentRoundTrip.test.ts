@@ -1,7 +1,7 @@
 // @vitest-environment node
 // A comment on its way to an agent and back, over a whole local Nexus. Python stands still in all of it.
 import { howToAnswer } from "@/threads/commentMessage";
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeDesks, desk, IGOR, KATE } from "./__tests__/desk";
@@ -170,6 +170,37 @@ it("notes that Nexus took each of 25 comments, whatever else changes in the disc
   expect(new Set(nexus.messages.map(row => row.body)).size).toBe(25);
   expect(nexus.messages).toHaveLength(25);
 }, 40_000);
+
+it("retries a saved local recipient once after cold startup without Gateway discovery", async () => {
+  const { start, connected, nexus, onTicket, onFile, to } = await desk();
+  const local = to(IGOR);
+  const peer = to(KATE);
+  peer.recipient.target_id = JSON.stringify([KATE, "peer"]);
+  unlinkSync(join(nexus.home, "gateway.json"));
+  const host = start();
+  await connected(host);
+  const thread = await host.comments.openThread(onTicket());
+  const entry = await host.comments.append(thread.id, { kind: "ask", body: "Review" });
+  const retry = () => host.comments.deliver!(entry.id, { recipients: [local] });
+  nexus.state.rosterNode = "other";
+  expect((await retry()).recipients[0]?.state).toBe("unknown");
+  nexus.state.rosterNode = "local";
+  nexus.state.liveBoot = "different-stream";
+  expect((await retry()).recipients[0]?.state).toBe("unknown");
+  nexus.state.liveBoot = null;
+  expect(nexus.messages).toHaveLength(0);
+  nexus.agents.delete(IGOR);
+  expect((await retry()).recipients[0]?.state).toBe("refused");
+  nexus.agents.set(IGOR, local.label);
+  expect((await retry()).recipients[0]?.state).toBe("sent");
+  expect((await retry()).recipients[0]?.state).toBe("sent");
+  const file = await host.comments.openThread(onFile());
+  const note = await host.comments.append(file.id, { kind: "ask", body: "Check" });
+  expect((await host.comments.deliver!(note.id, { recipients: [local, peer] })).recipients.map(r => r.state))
+    .toEqual(["sent", "refused"]);
+  expect(nexus.messages.map(m => m.toAgentId)).toEqual([IGOR, IGOR]);
+  expect(nexus.http).toHaveLength(0);
+}, 30_000);
 
 it("says that it was not sent only when Nexus refused it, and sends it then under the same number", async () => {
   const { host, nexus, onTicket, to, states } = await ready();

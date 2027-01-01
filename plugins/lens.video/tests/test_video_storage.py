@@ -1,10 +1,14 @@
 import asyncio
 import base64
+import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from lens_video import backend as video
+from lens_video.media_file import HEAD_SIZE
 
 
 class VideoStoreTest(unittest.IsolatedAsyncioTestCase):
@@ -60,9 +64,24 @@ class VideoStoreTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("media_read", **media, offset=0))["data"], chunk)
         self.assertEqual((await self.call("media_read", **media, offset=video.CHUNK))["data"], "eA==")
 
-    async def test_limits_abort_and_isolation(self):
-        with self.assertRaises(ValueError):
-            await self.call("media_begin", mime="video/mp4", size=video.LIMIT + 1)
+    async def test_only_the_free_disk_limits_a_clip_and_older_copies_stay_readable(self):
+        size = 5 * 1024 ** 3
+        with mock.patch("lens_video.media_file.shutil.disk_usage", return_value=mock.Mock(free=2 * 10 ** 9)):
+            with self.assertRaisesRegex(ValueError, "5.4 GB needed, 2.0 GB free"):
+                await self.call("media_begin", mime="video/mp4", size=size)
+        with mock.patch("lens_video.media_file.shutil.disk_usage", return_value=mock.Mock(free=size)):
+            media = await self.call("media_begin", mime="video/mp4", size=size)
+        # All but the last piece is a hole in the file, so nothing large is written.
+        os.truncate(self.root / (media["id"] + ".part"), HEAD_SIZE + size - 4)
+        await self.call("media_append", **media, offset=size - 4, data="dGFpbA==")
+        await self.call("media_commit", **media)
+        self.assertEqual(await self.call("media_read", **media, offset=size - 4), {"size": size, "mime": "video/mp4", "data": "dGFpbA=="})
+
+        older = "a" * 32
+        (self.root / f"{older}.media").write_bytes(struct.pack(">I24s", 3, b"video/webm") + b"old")
+        self.assertEqual(await self.call("media_read", id=older, offset=0), {"size": 3, "mime": "video/webm", "data": "b2xk"})
+
+    async def test_abort_and_isolation(self):
         with self.assertRaises(ValueError):
             await self.call("media_read", id="../library.json", offset=0)
         media = await self.call("media_begin", mime="video/mp4", size=1)

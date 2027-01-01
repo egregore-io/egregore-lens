@@ -1,14 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { Settings } from "lucide-react";
 import type { LayoutPort } from "@/ports";
 import { useWorkspaceSectionCount, useWorkspaceSectionSearch } from "@/plugin/workspaceSectionDoor";
-import {
-  CompanionContent,
-  MainRailOwner,
-  RailCompanions,
-} from "@/ui/workbench/RailCompanion";
+import { WholeScreenOwnerContext, WholeScreenSlotsProvider, WindowList } from "@/ui/workbench/wholeScreen";
 import { WorkspaceRail, type WorkspaceProjects } from "./WorkspaceRail";
 import type { PluginBlockEntry } from "./PluginBlock";
 
@@ -91,7 +88,7 @@ function Fixture({
 }: {
   current: string;
   focused?: string;
-  drawer?: { close(): void; settings(): void; search(): void };
+  drawer?: ComponentProps<typeof WorkspaceRail>["drawer"];
   sections?: boolean;
   projects?: WorkspaceProjects;
 }) {
@@ -119,7 +116,7 @@ function Fixture({
     },
   } as unknown as LayoutPort;
   return (
-    <RailCompanions>
+    <WholeScreenSlotsProvider>
       <WorkspaceRail
         layout={layout}
         head={drawer ? undefined : { search: () => {}, toggle: () => {} }}
@@ -144,12 +141,12 @@ function Fixture({
         footer={null}
         bottomAction={drawer ? undefined : <button>Settings</button>}
       />
-      <MainRailOwner.Provider value="doc">
-        <CompanionContent kind="files">
+      <WholeScreenOwnerContext.Provider value={{ surfaceId: "doc", wholeScreen: false, ownsLeftRail: true, ownsRightDrawer: false }}>
+        <WindowList kind="files" label="Files">
           <button>File tree</button>
-        </CompanionContent>
-      </MainRailOwner.Provider>
-    </RailCompanions>
+        </WindowList>
+      </WholeScreenOwnerContext.Provider>
+    </WholeScreenSlotsProvider>
   );
 }
 afterEach(() => {
@@ -327,8 +324,9 @@ it("does not offer a section whose plugin is missing and never fills it with sam
 });
 
 it("keeps the phone drawer header and puts Edit there on Workspace", () => {
-  const drawer = { close: vi.fn(), search: vi.fn(), settings: vi.fn() };
-  render(<Fixture current="e" drawer={drawer} sections projects={projectList()} />);
+  const does = { close: vi.fn(), search: vi.fn(), chats: vi.fn(), createProject: vi.fn(), settings: vi.fn() };
+  const { settings, ...rest } = does;
+  render(<Fixture current="e" drawer={{ ...rest, places: [{ name: "Settings", Icon: Settings, open: settings }] }} sections projects={projectList()} />);
   expect(screen.queryByText("Lens")).toBeNull();
   expect(screen.queryByText("More")).toBeNull();
   expect(screen.getByText("Workspace")).toBeTruthy();
@@ -336,10 +334,11 @@ it("keeps the phone drawer header and puts Edit there on Workspace", () => {
   const edit = screen.getByRole("button", { name: "Edit workspace" });
   expect(edit.getAttribute("title")).toBe("Edit workspace");
   click("Search");
-  click("More tabs");
   click("Settings");
-  click("Close More drawer");
-  for (const action of Object.values(drawer))
+  click("New project");
+  click("Back to chats");
+  click("Close Workspace drawer");
+  for (const action of Object.values(does))
     expect(action).toHaveBeenCalledOnce();
 });
 

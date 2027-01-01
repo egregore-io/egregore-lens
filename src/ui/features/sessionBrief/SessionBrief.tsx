@@ -200,7 +200,7 @@ function LiveTurnCard({
           aria-hidden="true"
         />
         <span className="lens-brief-live-label">
-          {live?.label ?? (subagents.length > 0 ? "Running subagents" : "Idle")}
+          {live?.label ?? (subagents.length > 0 ? "Running subagents" : "Quiet")}
         </span>
       </div>
       {subagents.length > 0 ? (

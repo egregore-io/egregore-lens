@@ -9,7 +9,8 @@ export type FileDomainType =
   | "document"
   | "spreadsheet"
   | "presentation"
-  | "image";
+  | "image"
+  | "video";
 export type ContentRoute =
   | BrowserContentType
   | Readonly<{ domain: "files"; fileType: FileDomainType }>;
@@ -67,6 +68,7 @@ export function contentTypeFor(pathOrUrl: string, mimeType?: string): ContentRou
     if (mime.includes("html")) return { domain: "files", fileType: "html" };
     if (mime.includes("pdf")) return { domain: "files", fileType: "pdf" };
     if (mime.startsWith("image/")) return { domain: "files", fileType: "image" };
+    if (mime.startsWith("video/")) return { domain: "files", fileType: "video" };
     if (mime.includes("spreadsheet") || mime.includes("excel")) {
       return { domain: "files", fileType: "spreadsheet" };
     }
@@ -90,6 +92,7 @@ export function contentTypeFor(pathOrUrl: string, mimeType?: string): ContentRou
   if (["apng", "avif", "gif", "jpeg", "jpg", "png", "webp"].includes(extension)) {
     return { domain: "files", fileType: "image" };
   }
+  if (["mp4", "m4v", "webm", "mov", "mkv", "ogv"].includes(extension)) return { domain: "files", fileType: "video" };
   return { domain: "files", fileType: CODE_EXTENSIONS.has(extension) ? "code" : "code" };
 }
 

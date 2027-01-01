@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronDown, LockOpen } from "lucide-react";
+import { ChevronDown, Globe, LockOpen } from "lucide-react";
 import type { SurfaceContract } from "@/ui/workbench/contracts";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { ListPane } from "@/ui/workbench/listPane/ListPane";
 import { useListPane, type PaneListHandle } from "@/ui/workbench/listPane/useListPane";
+import { WalkButtons } from "@/ui/workbench/listPane/PaneWalk";
 import { usePaneAtLeast } from "@/ui/workbench/listPane/usePaneAtLeast";
 import { readAddressPin, writeAddressPin } from "./addressPin";
 import { BrowserBar, StartBar, type PageControls } from "./BrowserBar";
@@ -26,6 +27,7 @@ const GLIMPSE_MS = 900;
 const ROOMY_PX = 480;
 const ZOOM_STEP = 1.15;
 const TWO_SIZES: SurfaceHeaderDeclaration = {growsInPlace: true};
+const SITES_TAB = { id: "sites", label: "Sites", Icon: Globe };
 const copy = (url: string) => void navigator.clipboard?.writeText(url).catch(() => undefined);
 
 /** The Browser in its two sizes: the page has the pane, the bar and the sites come when wanted. */
@@ -39,7 +41,7 @@ export function DesktopBrowser({ sites, contract, paneId, active }: {
   const list = useRef<PaneListHandle>(null);
   const { tabs, activeTab, draftOpen, asleep } = sites;
   const activeId = activeTab?.id ?? null;
-  const pane = useListPane({ name: "browser", root, list, active, nothingOpen: false });
+  const pane = useListPane({ name: "browser", tab: SITES_TAB, root, list, active, nothingOpen: false });
   const roomy = usePaneAtLeast(root, ROOMY_PX);
   const local = useLocalSites(active && (pane.shown || !activeTab));
   const places = useSitePlaces();
@@ -190,9 +192,17 @@ export function DesktopBrowser({ sites, contract, paneId, active }: {
 
   const press = useRef(askAddress);
   press.current = askAddress;
+  const fromRow = useRef<(way: "back" | "forward") => void>(() => {});
+  fromRow.current = (way) => {
+    controls[way]?.();
+    rest();
+  };
   const site = activeTab && !pinned ? activeTab : null;
   const url = site?.source.url;
   const title = site?.title;
+  // Above the page the bar has them.
+  const walkable = !stays;
+  const { back: canBack, forward: canForward } = status;
   const notSecure = Boolean(url) && !status.failed && isNotSecure(url!);
   const header = useMemo<SurfaceHeaderDeclaration>(() => (url && title ? {
     ...TWO_SIZES,
@@ -202,15 +212,23 @@ export function DesktopBrowser({ sites, contract, paneId, active }: {
       label: hostOf(url),
       kind: "tool",
       content: (
-        <button type="button" className="browser-where" aria-expanded={bar.shown} aria-label={`${hostOf(url)}${notSecure ? ", not secure" : ""}, address and controls`}
-          title={`${title}\n${url}\nAddress and controls, Ctrl+L`} onClick={() => press.current()}>
-          {roomy ? <SiteMark url={url} /> : null}
-          {notSecure ? <small title="Not secure">{roomy ? "Not secure" : <LockOpen aria-hidden="true" />}</small> : null}
-          <SiteHost url={url} /><ChevronDown aria-hidden="true" />
-        </button>
+        <span className="browser-row">
+          {walkable ? (
+            <WalkButtons className="browser-row-walk" walk={{
+              back: canBack ? () => fromRow.current("back") : null,
+              forward: canForward ? () => fromRow.current("forward") : null,
+            }} />
+          ) : null}
+          <button type="button" className="browser-where" aria-expanded={bar.shown} aria-label={`${hostOf(url)}${notSecure ? ", not secure" : ""}, address and controls`}
+            title={`${title}\n${url}\nAddress and controls, Ctrl+L`} onClick={() => press.current()}>
+            {roomy ? <SiteMark url={url} /> : null}
+            {notSecure ? <small title="Not secure">{roomy ? "Not secure" : <LockOpen aria-hidden="true" />}</small> : null}
+            <SiteHost url={url} /><ChevronDown aria-hidden="true" />
+          </button>
+        </span>
       ),
     }],
-  } : TWO_SIZES), [bar.shown, notSecure, roomy, title, url]);
+  } : TWO_SIZES), [bar.shown, canBack, canForward, notSecure, roomy, title, url, walkable]);
   useSurfaceHeader(header);
 
   const toggleList = { wide: pane.wide, onToggle: pane.toggle };
@@ -229,6 +247,7 @@ export function DesktopBrowser({ sites, contract, paneId, active }: {
             status={status}
             controls={controls}
             wide={pane.wide}
+            listHosted={pane.hosted}
             listShown={pane.shown}
             shown={bar.shown}
             pinned={pinned}
@@ -261,7 +280,7 @@ export function DesktopBrowser({ sites, contract, paneId, active }: {
             onMenu={setMenuOpen}
             onRest={rest}
           />
-        ) : <StartBar {...toggleList} shown={pane.shown} />}
+        ) : <StartBar {...toggleList} hosted={pane.hosted} shown={pane.shown} />}
       >
         <div className="browser-content" data-testid="browser-content" data-as-phone={activeId && asPhone === activeId ? "" : undefined}>
           {tabs.length > 0 ? (

@@ -74,7 +74,8 @@ def test_an_uncertain_outcome_after_publication_is_kept_and_never_rewritten(tmp_
     real_replace = file_edit.os.replace
 
     def counting_replace(src, dst):
-        publishes.append((str(src), str(dst)))
+        if os.fspath(dst) == str(path):
+            publishes.append((str(src), str(dst)))
         real_replace(src, dst)
 
     def failing_directory_sync(_folder):

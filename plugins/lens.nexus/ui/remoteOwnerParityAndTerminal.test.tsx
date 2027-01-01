@@ -657,7 +657,7 @@ describe("Owner remote parity & terminal attach", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Remote · outpost" }));
         const talkRow = await screen.findByRole("button", { name: /approver@outpost/i });
         fireEvent.contextMenu(talkRow, { clientX: 40, clientY: 120 });
-        expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+        expect(await screen.findByRole("menuitem", { name: "Open" })).toBeTruthy();
         expect(screen.queryByRole("menuitem", { name: "Restart agent" })).toBeNull();
         expect(screen.queryByRole("menuitem", { name: "Stop agent" })).toBeNull();
         expect(screen.queryByRole("menuitem", { name: "Switch to headless" })).toBeNull();

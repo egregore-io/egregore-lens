@@ -45,7 +45,12 @@ import {
   type NexusSettingsTabId,
   type NexusSettingsViewModel,
 } from "./nexusSettingsModel";
-import { useNexusSystemFact } from "./nexusSystemStore";
+import {
+  getNexusSystemStore,
+  useNexusSystemFact,
+  type NexusLogSettingsData,
+  type NexusLogSettingsPatch,
+} from "./nexusSystemStore";
 import { isLocalGateway } from "./components/GatewaySettings";
 import { isRemoteLensClient } from "./accountSignIn";
 import type { NexusUi } from "./runtime";
@@ -74,6 +79,10 @@ export type NexusSettingsHookState = Readonly<{
   recordingRootDraft: string;
   savingRecordingRoot: boolean;
   recordsNotice: NexusSettingsNotice | null;
+  logSettingsStatus: "loading" | "ready" | "error";
+  logSettings: NexusLogSettingsData | null;
+  logSettingsError: string | null;
+  savingLogSettings: boolean;
   ramNotice: NexusSettingsNotice | null;
   connectionNotice: NexusSettingsNotice | null;
   generalNotice: NexusSettingsNotice | null;
@@ -107,6 +116,11 @@ export type NexusSettingsHookActions = Readonly<{
   retryUndelivered: (id: string) => Promise<void>;
   dismissUndelivered: (id: string) => Promise<void>;
   openLog: () => Promise<void>;
+  setLogMode: (mode: "errors" | "everything") => Promise<void>;
+  setArchiveEnabled: (enabled: boolean) => Promise<void>;
+  stepArchiveDays: (deltaDays: number) => Promise<void>;
+  stepArchiveRoomGb: (deltaGb: number) => Promise<void>;
+  retryLogArchive: () => Promise<void>;
   openRecordingsFolder: () => Promise<void>;
   startEditRecordingRoot: () => void;
   cancelEditRecordingRoot: () => void;
@@ -164,6 +178,14 @@ export function useNexusSettings(
   const [savingRecordingRoot, setSavingRecordingRoot] = useState(false);
   const [recordsNotice, setRecordsNotice] =
     useState<NexusSettingsNotice | null>(null);
+  const [logSettingsStatus, setLogSettingsStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [logSettings, setLogSettings] = useState<NexusLogSettingsData | null>(
+    null,
+  );
+  const [logSettingsError, setLogSettingsError] = useState<string | null>(null);
+  const [savingLogSettings, setSavingLogSettings] = useState(false);
 
   const writeAuthenticated = snapshot.status?.writeAuthenticated === true;
   useEffect(() => {
@@ -189,6 +211,68 @@ export function useNexusSettings(
     setUndeliveredOpen(false);
     setUndeliveredNotice(null);
   }, [snapshot.sourceEpoch, currentGatewayUrl]);
+
+  // Read unified log & archive settings directly from local Nexus (works with Gateway off).
+  useEffect(() => {
+    if (tab !== "records") return;
+    let cancelled = false;
+    const read = getNexusSystemStore(ui).getPort().readLogSettings;
+    if (typeof read !== "function") {
+      setLogSettingsStatus("error");
+      setLogSettings(null);
+      setLogSettingsError("Could not read the log setting from Nexus.");
+      return;
+    }
+    setLogSettingsStatus((prev) => (prev === "ready" ? prev : "loading"));
+    setLogSettingsError(null);
+    void read()
+      .then((next) => {
+        if (cancelled) return;
+        setLogSettings(next);
+        setLogSettingsStatus("ready");
+        setLogSettingsError(null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        const msg =
+          error instanceof Error
+            ? error.message
+            : "Could not read the log setting from Nexus.";
+        setLogSettings(null);
+        setLogSettingsStatus("error");
+        setLogSettingsError(msg);
+      });
+    const onChanged = (
+      typeof window !== "undefined"
+        ? (
+            window as {
+              lensElectron?: {
+                onLogModeChanged?: (
+                  cb: (snap: { mode?: string; source?: string }) => void,
+                ) => () => void;
+              };
+            }
+          ).lensElectron?.onLogModeChanged
+        : undefined
+    );
+    const unsub =
+      typeof onChanged === "function"
+        ? onChanged((snap) => {
+            if (cancelled) return;
+            if (snap?.mode !== "errors" && snap?.mode !== "everything") return;
+            const nextMode = snap.mode;
+            const nextSource: "saved" | "channel" =
+              snap.source === "saved" ? "saved" : "channel";
+            setLogSettings((prev) =>
+              prev ? { ...prev, mode: nextMode, source: nextSource } : prev,
+            );
+          })
+        : undefined;
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [tab, ui]);
 
   const model = useMemo(
     () =>
@@ -461,6 +545,100 @@ export function useNexusSettings(
     }
   }, [ui]);
 
+  const applyLogSettingsPatch = useCallback(
+    async (patch: NexusLogSettingsPatch) => {
+      const write = getNexusSystemStore(ui).getPort().setLogSettings;
+      if (typeof write !== "function") {
+        setRecordsNotice({
+          tone: "error",
+          text: "Could not save the log setting right now.",
+        });
+        return;
+      }
+      setSavingLogSettings(true);
+      setRecordsNotice(null);
+      try {
+        const next = await write(patch);
+        setLogSettings(next);
+        setLogSettingsStatus("ready");
+        setLogSettingsError(null);
+      } catch (error) {
+        setRecordsNotice({
+          tone: "error",
+          text: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        setSavingLogSettings(false);
+      }
+    },
+    [ui],
+  );
+
+  const setLogMode = useCallback(
+    (mode: "errors" | "everything") => applyLogSettingsPatch({ mode }),
+    [applyLogSettingsPatch],
+  );
+
+  const setArchiveEnabled = useCallback(
+    (enabled: boolean) => applyLogSettingsPatch({ archiveEnabled: enabled }),
+    [applyLogSettingsPatch],
+  );
+
+  const stepArchiveDays = useCallback(
+    async (deltaDays: number) => {
+      if (!logSettings?.archive) return;
+      const next = Math.min(
+        365,
+        Math.max(5, logSettings.archive.retentionDays + deltaDays),
+      );
+      if (next === logSettings.archive.retentionDays) return;
+      await applyLogSettingsPatch({ archiveRetentionDays: next });
+    },
+    [applyLogSettingsPatch, logSettings],
+  );
+
+  const stepArchiveRoomGb = useCallback(
+    async (deltaGb: number) => {
+      if (!logSettings?.archive) return;
+      const gib = 1024 * 1024 * 1024;
+      const curGb = Math.max(1, Math.round(logSettings.archive.maxSizeBytes / gib));
+      const nextGb = Math.min(50, Math.max(1, curGb + deltaGb));
+      if (nextGb === curGb) return;
+      await applyLogSettingsPatch({ archiveMaxSizeBytes: nextGb * gib });
+    },
+    [applyLogSettingsPatch, logSettings],
+  );
+
+  const retryLogArchive = useCallback(async () => {
+    const retry = getNexusSystemStore(ui).getPort().retryLogArchive;
+    if (typeof retry !== "function") {
+      setRecordsNotice({
+        tone: "error",
+        text: "Manual retry is not available on this Nexus version yet.",
+      });
+      return;
+    }
+    setSavingLogSettings(true);
+    setRecordsNotice(null);
+    try {
+      await retry();
+      const read = getNexusSystemStore(ui).getPort().readLogSettings;
+      if (typeof read === "function") {
+        const next = await read();
+        setLogSettings(next);
+        setLogSettingsStatus("ready");
+      }
+      setRecordsNotice({ tone: "good", text: "Archive finished." });
+    } catch (error) {
+      setRecordsNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSavingLogSettings(false);
+    }
+  }, [ui]);
+
   const openRecordingsFolder = useCallback(async () => {
     const folder = model.records.recordingsPath;
     if (!folder) return;
@@ -569,6 +747,11 @@ export function useNexusSettings(
       retryUndelivered,
       dismissUndelivered,
       openLog,
+      setLogMode,
+      setArchiveEnabled,
+      stepArchiveDays,
+      stepArchiveRoomGb,
+      retryLogArchive,
       openRecordingsFolder,
       startEditRecordingRoot,
       cancelEditRecordingRoot,
@@ -595,6 +778,11 @@ export function useNexusSettings(
       retryUndelivered,
       dismissUndelivered,
       openLog,
+      setLogMode,
+      setArchiveEnabled,
+      stepArchiveDays,
+      stepArchiveRoomGb,
+      retryLogArchive,
       openRecordingsFolder,
       startEditRecordingRoot,
       cancelEditRecordingRoot,
@@ -623,6 +811,10 @@ export function useNexusSettings(
     recordingRootDraft,
     savingRecordingRoot,
     recordsNotice,
+    logSettingsStatus,
+    logSettings,
+    logSettingsError,
+    savingLogSettings,
     ramNotice,
     connectionNotice,
     generalNotice,

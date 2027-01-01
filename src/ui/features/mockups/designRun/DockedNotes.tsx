@@ -1,7 +1,8 @@
 // the Notes panel docked on the right edge of the Mock-ups pane, with a leader line from
 // each note to its spot (docked-notes design, variant A, approved). It extends the
 // run's existing Notes panel (same card parts); notes still come from useRunNotes, unchanged.
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRoomOfCorner } from "@/stores/workbench/cornerRoom";
 import type { AttachmentRef } from "@/ports/attachments/AttachmentStore";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { MentionText, withMentionOwner, type CommentMentionControl, type MentionCandidate } from "@/ui/features/comments/CommentMentions";
@@ -277,6 +278,7 @@ const NOBODY: readonly MentionCandidate[] = [];
 export function NotesDock(props: NotesDockProps) {
   const { run, notes, current, layout, livePath, hot, picked } = props;
   const [filter, setFilter] = useState<Filter>("open");
+  const cornerRoom = useRoomOfCorner();
   const ownFold = useResolvedFold();
   const fold = props.resolvedFold ?? ownFold;
   const open = notes.filter((n) => !n.resolved);
@@ -401,7 +403,7 @@ export function NotesDock(props: NotesDockProps) {
         {/* G2: the owner chip of the live board's file sits in the Notes panel header. */}
         {props.owner ? <div className="dr-owner" data-testid="design-run-owner">{props.owner}</div> : null}
       </div>
-      <div className="dr-notes-list" ref={props.listRef}>
+      <div className="dr-notes-list" ref={props.listRef} style={props.hosted && cornerRoom ? { "--lens-corner-room": `${cornerRoom}px` } as CSSProperties : undefined}>
         {!notes.length ? <div className="dr-empty">Choose Note, then a spot on any design.</div> : null}
         {list}
         {resolvedGroup}

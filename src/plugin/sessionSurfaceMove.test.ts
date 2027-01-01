@@ -22,6 +22,7 @@ import {
   closeFloatingSurface,
   closeRegion,
   closeSurface,
+  convertSurface,
   createDefaultLayout,
   createIdFactory,
   defaultExit,
@@ -44,6 +45,7 @@ import {
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import { PluginNavBridge } from "./registerManifestPlugins";
+import { openPanePickerTarget } from "./openPanePickerTarget";
 import { openOrMoveBoundChatSurface, floatBoundChatSurface } from "./sessionSurfaceMove";
 
 afterEach(() => {
@@ -101,6 +103,11 @@ function makeLayoutHarness() {
     },
     float(surfaceId: string) {
       state = floatSurface(state, surfaceId, ids, { x: 40, y: 40, width: 420, height: 320 });
+    },
+    convertSurface(surfaceId: string, input: SurfaceOpenInput) {
+      const res = convertSurface(state, surfaceId, input, ids);
+      state = res.state;
+      return res.surfaceId;
     },
     split(surfaceId: string, input: SurfaceOpenInput) {
       const res = splitSurface(state, surfaceId, "row", input, ids);
@@ -190,6 +197,35 @@ describe("Float from a project or rail row", () => {
     expect(floats.openFloatingSurface).not.toHaveBeenCalled();
     floatBoundChatSurface(floats, sideChatInput);
     expect(floats.openFloatingSurface).toHaveBeenCalledWith(sideChatInput);
+  });
+});
+
+describe("a chat chosen on New pane", () => {
+  const register = () => registerBundledExtension(
+    { id: "lens.nexus", name: "Nexus", description: "", status: "installed", Icon: () => null },
+    (host) => host.surfaces.register({
+      id: "nexus-conversation", label: "Chat", description: "", listed: false, preferredSlot: "right",
+      preferredChrome: "inspector", Render: () => null,
+    }),
+  );
+  const target = { surfaceId: "nexus-conversation", title: "ace", params: { mode: "session", target: "ace" }, chatBinding: binding };
+  const newPane = { kind: "picker", surfaceId: "picker", regionAffinity: "right", placement: "tab" } as const;
+
+  it("takes the place of the page, and comes from the main area instead of standing there twice", () => {
+    register();
+    const layout = makeLayoutHarness();
+    layout.openSurface(newPane);
+    expect(openPanePickerTarget(layout as unknown as LayoutPort, "picker", "lens.nexus", target)).toBe(true);
+    const [chat] = allSurfaceIdsForSpecialist(layout.state);
+    expect(layout.state.regions.right.activeSurfaceId).toBe(chat);
+    expect(layout.state.surfaces.picker).toBeUndefined();
+
+    layout.moveSurface(chat!, "main");
+    layout.openSurface(newPane);
+    openPanePickerTarget(layout as unknown as LayoutPort, "picker", "lens.nexus", target);
+    expect(allSurfaceIdsForSpecialist(layout.state)).toHaveLength(1);
+    expect(findSurfaceRegion(layout.state, allSurfaceIdsForSpecialist(layout.state)[0]!)).toBe("right");
+    expect(layout.state.surfaces.picker).toBeUndefined();
   });
 });
 

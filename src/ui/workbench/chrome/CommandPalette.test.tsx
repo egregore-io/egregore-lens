@@ -19,6 +19,7 @@ const {
   mockListSessions,
   mockNewChat,
   mockOpenContributionPane,
+  mockProfiles,
   mockSelectSession,
   mockSurfaceUserActionError,
   mockTo,
@@ -40,6 +41,7 @@ const {
     }),
     mockListSessions: vi.fn(async () => [session]),
     mockNewChat: vi.fn(),
+    mockProfiles: [] as Array<{ id: string; name: string; provider: string; origin: string }>,
     mockOpenContributionPane: vi.fn(),
     mockSelectSession: vi.fn(),
     mockSurfaceUserActionError: vi.fn(),
@@ -60,7 +62,7 @@ vi.mock("@/stores/session/sessions", () => ({
 
 vi.mock("@/stores/ai/profiles", () => ({
   useProfilePort: () => ({
-    profiles: [],
+    profiles: mockProfiles,
     activeProfile: null,
     switchProfile: vi.fn(),
   }),
@@ -141,6 +143,7 @@ import {
 afterEach(() => {
   cleanup();
   buildFeatures.egregoreChatEnabled = true;
+  mockProfiles.length = 0;
   __resetPaletteStoreForTest();
 });
 
@@ -579,5 +582,30 @@ describe("CommandPalette contributed people and channels", () => {
     // Subsequent ArrowDown recovers selection cleanly.
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(screen.getAllByTestId("palette-item")[0]!.getAttribute("data-active")).toBe("true");
+  });
+});
+
+describe("CommandPalette legacy entries with the switch", () => {
+  it("shows populated profile switch commands when the switch is on", () => {
+    mockProfiles.push({ id: "p_worker", name: "Worker", provider: "claude", origin: "user" });
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    expect(screen.getAllByTestId("palette-item").some((el) => el.textContent?.includes("Switch profile: Worker"))).toBe(true);
+  });
+
+  it("hides legacy pages and populated profile switches when the switch is off, keeping Plugins and Nexus", () => {
+    buildFeatures.egregoreChatEnabled = false;
+    mockProfiles.push({ id: "p_worker", name: "Worker", provider: "claude", origin: "user" });
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [{ id: "agent:scout", kind: "person", label: "scout", run: vi.fn() }],
+      subscribe: () => () => {},
+    });
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const labels = screen.getAllByTestId("palette-item").map((el) => el.textContent ?? "");
+    expect(labels.some((label) => label.includes("Open Plugins"))).toBe(true);
+    expect(labels.some((label) => label.includes("scout"))).toBe(true);
+    expect(labels.some((label) => label.includes("Open Agents"))).toBe(false);
+    expect(labels.some((label) => label.includes("Open Profiles"))).toBe(false);
+    expect(labels.some((label) => label.includes("Open Scaffolds"))).toBe(false);
+    expect(labels.some((label) => label.includes("Switch profile"))).toBe(false);
   });
 });

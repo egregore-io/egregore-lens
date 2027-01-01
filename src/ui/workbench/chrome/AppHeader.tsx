@@ -43,6 +43,9 @@ import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame
 import { useRoomToGrow } from "@/ui/workbench/frame/useGrowsInPlace";
 import { SurfaceTabStripMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { PaneTab, PaneTabButton } from "@/ui/workbench/frame/PaneTab";
+import { TabHand } from "@/ui/workbench/layout/TabHand";
+import { dealTabs } from "@/ui/workbench/layout/tabHandShape";
+import { isChatSurface } from "@/ui/workbench/layout/warmTabs";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type { LayoutPort } from "@/ports";
@@ -214,6 +217,7 @@ export function AppHeader() {
   const agentChat = mainSurface?.extensionId === "lens.nexus" &&
     mainContributionId === "nexus-conversation" &&
     (mainSurface.chatBinding?.target.mode ?? mainSurface.params?.mode) === "session";
+  const settingsInFront = mainSurface?.kind === "settings";
   const onToggleSide = () => {
     if (wholeScreenOwnerId && slotsStore) {
       if (wholeScreenRightOpen) {
@@ -232,6 +236,17 @@ export function AppHeader() {
         wholeScreenRight: true,
       });
       if (createdId) slotsStore.openRightSurface(wholeScreenOwnerId, createdId);
+      return;
+    }
+    // Beside Settings the rail begins with a new pane, and hiding it changes nothing for the other tabs.
+    if (settingsInFront && !rightCovered) {
+      if (sideOpen) {
+        if (layout.state.maximized?.regionId === "right") layout.restoreMaximizedSurface();
+        requestNarrowRightRailHide();
+      } else {
+        openNewPanePickerSurface();
+        notifySurfaceOpenRequested({ regionId: "right" });
+      }
       return;
     }
     // Hide puts the panel away in every width, so a large pane of it is small first.
@@ -473,7 +488,11 @@ export function AppHeader() {
   const back = reviewFocused ? leaveReview : navigation.back;
   const { canGoForward, forward } = navigation;
   useNavigationHotkeys({ canGoBack, canGoForward, back, forward });
-  const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
+  const headerStyle = {
+    ...appHeaderStyleVars(chrome),
+    // A large window opens the right side for its own tabs, also when nothing is docked there.
+    ...(wholeScreenRightOpen ? { "--lens-header-side-width": "var(--side-panel-width-px, 0px)" } : undefined),
+  } as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
     .map((surfaceId) => surfaceForDisplay(layout.state.surfaces[surfaceId]))
     .filter((surface): surface is NonNullable<typeof surface> =>
@@ -850,9 +869,28 @@ function HeaderEditorTabs({
     strip.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeId, activeOwnTabId, sessionActive, panes.length, ownTabs.length]);
+  const surfaceOf = (pane: WorkbenchPane) => surfaces.find((candidate) => candidate.id === (pane.surfaceId ?? pane.id));
+  const dealt = dealTabs(panes, (pane) => !exclusive && isChatSurface(surfaceOf(pane)));
+  const shownPane = !sessionActive && !activeOwnTabId ? activeId : null;
+  const tabOf = (pane: WorkbenchPane) => {
+    return (
+      <PaneTab
+        size="xs"
+        key={pane.id}
+        pane={pane}
+        surface={surfaceOf(pane)}
+        port={port}
+        exclusive={exclusive}
+        isActive={pane.id === shownPane}
+        onClose={onClosePane}
+        onSelect={onSelect}
+      />
+    );
+  };
   return (
     <div
-      className="u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
+      className="lens-header-side-tab-row u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
+      data-hand-strip=""
       role={exclusive ? undefined : "tablist"}
       {...paneTabStripShortcuts(
         sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
@@ -924,26 +962,13 @@ function HeaderEditorTabs({
               </span>
             </Button>
           ) : null}
-          {panes.map((pane) => {
-            const surface = surfaces.find(
-              (candidate) => candidate.id === (pane.surfaceId ?? pane.id),
-            );
-            return (
-              <PaneTab
-                size="xs"
-                key={pane.id}
-                pane={pane}
-                surface={surface}
-                port={port}
-                exclusive={exclusive}
-                isActive={!sessionActive && !activeOwnTabId && pane.id === activeId}
-                onClose={onClosePane}
-                onSelect={onSelect}
-              />
-            );
-          })}
+          {dealt.map((one) => one.hand ? (
+            <TabHand key="hand" ids={one.hand.map((pane) => pane.id)} active={shownPane} onSelect={onSelect}>
+              {(id) => tabOf(one.hand.find((pane) => pane.id === id)!)}
+            </TabHand>
+          ) : tabOf(one.tab))}
           <TabMotion within={strip} along={drawTabsAlong} after=".lens-header-add-pane"
-            stamp={[...ownTabs.map((tab) => tab.id), sessionAvailable || sessionActive ? "@session" : "", ...panes.map((pane) => pane.id)].join("\n")} />
+            stamp={[...ownTabs.map((tab) => tab.id), sessionAvailable || sessionActive ? "@session" : "", ...dealt.map((one) => one.hand ? "@hand" : one.tab.id)].join("\n")} />
         </div>
       </SurfaceTabStripMenu>
       {exclusive ? null : (

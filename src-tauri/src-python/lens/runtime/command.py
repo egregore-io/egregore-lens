@@ -20,12 +20,15 @@ import re
 import sys
 import threading
 from abc import ABC
+from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Callable
 
 from pydantic import BaseModel
 
 from lens.json_safety import to_jsonable
+
+mobile_caller: ContextVar[bool] = ContextVar("lens_mobile_caller", default=False)
 
 #: wire-name (``<namespace>.<method>``) -> bound, ipc-wrapped command.
 _REGISTRY: dict[str, Callable[..., Any]] = {}

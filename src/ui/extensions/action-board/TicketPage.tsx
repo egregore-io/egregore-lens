@@ -294,7 +294,11 @@ export function TicketPage({item, hasChildren, ownerName, project, track, manage
         <span>{externalReporterLabel}</span>
       </span>
     ) : null],
-    ["Reviewed by", review?.reviewerId ? person(review.reviewerId) : "—"],
+    review?.reviewerId
+      ? ["Reviewed by", person(review.reviewerId)]
+      : item.plannedReviewerId
+        ? ["Reviewer", <>{person(item.plannedReviewerId)} will review it</>]
+        : ["Reviewed by", "—"],
     ["Kind", type === "general" ? "General" : kind.toLowerCase() === type ? kind : kind + " · " + type[0].toUpperCase() + type.slice(1)],
     ["Priority", PRIORITY_LABEL[item.priority]],
     ["UI part", humanUiPartLabel(item.metadata.ui_part)],

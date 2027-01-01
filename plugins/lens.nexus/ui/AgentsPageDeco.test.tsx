@@ -26,6 +26,7 @@ import {
   NEXUS_MACHINES_SETTINGS_PAGE_ID,
 } from "./nexusSettingsCommands";
 import { AgentsView } from "./components/AgentDirectory";
+import { useSurfaceRightState, useWholeScreenSlotsStore, WholeScreenOwnerContext, WholeScreenRightTarget, WholeScreenSlotsProvider } from "@/ui/workbench/wholeScreen/surfaceSlots";
 import { openAgentPage, openProfile } from "./components/NexusDirectory";
 import type { NexusMember, NexusRuntime } from "./model";
 import type { AccountView } from "./nexusManagerApi";
@@ -424,6 +425,31 @@ describe("AgentsPageDeco in Obsidian Deco", () => {
     });
   });
 
+  it("brings the card of an agent back when the large window's right rail was folded and the same agent is pressed again", () => {
+    const { ui } = makeUi([makeMember()], [makeRuntime()]);
+    cleanupUis.add(ui);
+    const owner = { surfaceId: "agents", wholeScreen: true, ownsLeftRail: true, ownsRightDrawer: true };
+    const Rail = () => {
+      const store = useWholeScreenSlotsStore();
+      const { open, activeTabId } = useSurfaceRightState("agents");
+      return <aside>
+        <button type="button" onClick={() => store?.toggleRightDrawer("agents")}>Fold</button>
+        {open && activeTabId ? <WholeScreenRightTarget owner="agents" tabId={activeTabId} shown /> : null}
+      </aside>;
+    };
+    render(<WholeScreenSlotsProvider>
+      <WholeScreenOwnerContext.Provider value={owner}><AgentsView ui={ui} /></WholeScreenOwnerContext.Provider>
+      <Rail />
+    </WholeScreenSlotsProvider>);
+    const press = () => fireEvent.click(screen.getByRole("button", { name: /Harbor,/i }));
+    press();
+    expect(screen.getByTestId("nexus-agents-agent-sheet").closest("aside")).toBeTruthy();
+    fireEvent.click(screen.getByText("Fold"));
+    expect(screen.queryByTestId("nexus-agents-agent-sheet")).toBeNull();
+    press();
+    expect(screen.getByTestId("nexus-agents-agent-sheet").closest("aside")).toBeTruthy();
+  });
+
   it("keeps the classic Agents view untouched on non-Deco themes", () => {
     delete document.documentElement.dataset.lensLayout;
     const { ui } = makeUi([makeMember()], [makeRuntime()]);
@@ -502,8 +528,10 @@ describe("in a theme that draws the page", () => {
     names.slice(0, count).map((_, at) => makeRuntime({ agentId: `agent-${at}`, runtimeId: `sess-${at}`, presence: at ? "online" : "busy" })),
   ).ui;
 
-  it("puts the agents around their computer, opens one, a program, the list, and finds somebody", async () => {
-    await wearShipped("obsidian-starlight");
+  /** The themes that arrange this page themselves. */
+  const DRAWN = ["obsidian-starlight", "paper"];
+  it.each(DRAWN)("puts the agents at their computer, opens one, a program, the list, and finds somebody (%s)", async (theme) => {
+    await wearShipped(theme);
     const ui = crew(2);
     cleanupUis.add(ui);
     render(<AgentsView ui={ui} />);
@@ -547,5 +575,57 @@ describe("in a theme that draws the page", () => {
     cleanupUis.add(ui);
     render(<AgentsView ui={ui} />);
     expect(document.querySelectorAll(".sl-agent[data-small]")).toHaveLength(10);
+  });
+
+  it("gives the agents houses that never grow: who waits has a window, and the last one counts the others", async () => {
+    await wearShipped("paper");
+    const at = (n: number) => (n < 40 ? {} : { node: `box-${n % 6}`, remote: true });
+    const { ui } = makeUi(
+      Array.from({ length: 60 }, (_, n) => makeMember({ agentId: `a${n}`, name: `Agent ${n}`, sessionId: `s${n}`, presence: n === 39 ? "waiting" : n % 2 ? "busy" : "online", currentWork: undefined, ...at(n) } as never)),
+      Array.from({ length: 60 }, (_, n) => makeRuntime({ agentId: `a${n}`, runtimeId: `s${n}`, presence: n === 39 ? "waiting" : n % 2 ? "busy" : "online", ...at(n) } as never)),
+    );
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+    const houses = [...document.querySelectorAll(".pp-house")];
+    expect(houses.length).toBeLessThanOrEqual(3);
+    const windows = [...houses[0].querySelectorAll(".pp-room")];
+    expect(windows).toHaveLength(6);
+    expect(windows[0].textContent).toContain("Agent 39");
+    fireEvent.click(screen.getByRole("button", { name: "35 more, show all 40" }));
+    expect(screen.getByTestId("nexus-agents-list")).toBeTruthy();
+  });
+
+  it("an agent that starts to wait glides up to the others who wait, and the rows follow one after the other", () => {
+    const moves: { line: string; from: Keyframe; timing: KeyframeAnimationOptions }[] = [];
+    Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+      moves.push({ line: (this as HTMLElement).dataset.agent ?? this.textContent!, from: frames[0], timing });
+      return { cancel: vi.fn(), pause: vi.fn(), play: vi.fn() } as unknown as Animation;
+    } as typeof Element.prototype.animate;
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const at = [...document.querySelectorAll(".nx-ag-tb h3, .nx-ag-rw")].indexOf(this);
+      return new DOMRect(0, Math.max(0, at) * 40, 400, at < 0 ? 400 : 40);
+    });
+    const page = (waiting: string[]) => {
+      const names = ["Alpha", "Beta", "Delta", "Echo"];
+      const presence = (name: string) => waiting.includes(name) ? "waiting" : "busy";
+      const { ui } = makeUi(names.map((name) => makeMember({ agentId: name, name, sessionId: `s-${name}`, presence: presence(name) } as never)),
+        names.map((name) => makeRuntime({ agentId: name, runtimeId: `s-${name}`, presence: presence(name) } as never)));
+      cleanupUis.add(ui);
+      return <AgentsView ui={ui} />;
+    };
+    try {
+      const { rerender } = render(page(["Echo"]));
+      fireEvent.click(screen.getByRole("button", { name: "List" }));
+      moves.length = 0;
+      rerender(page(["Echo", "Delta"]));
+      const rows = moves.filter(({ from }) => typeof from.translate === "string");
+      expect(rows[0].from.translate).toBe("0px 160px");
+      expect(rows.map(({ timing }) => timing.duration)).toEqual(rows.map(() => 240));
+      expect(new Set(rows.map(({ timing }) => timing.delay))).toEqual(new Set([0, 28, 56, 84, 112]));
+    } finally {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(Element.prototype, "animate");
+    }
   });
 });

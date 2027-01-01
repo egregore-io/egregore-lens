@@ -21,6 +21,16 @@ export function DockButton({ icon: Icon, label, title = label, spare, ...button 
   );
 }
 
+/** Tools that belong together, with their name where there is room. */
+export function DockGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="pane-dock-group" role="group" aria-label={label}>
+      <span aria-hidden="true">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 export const DockBreak = () => <span className="pane-dock-break" aria-hidden="true" />;
 
 /** Smaller, the size now (a press fits it again), larger. A side without a next size is off. */

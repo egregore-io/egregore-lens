@@ -103,7 +103,7 @@ const rows = [
   typed("Alerts, reminders and notices"),
   row("Nothing to do so far."),
   mine("[stuck-watch] the builder has said nothing for 20 minutes"),
-  mine('[build-queue] {"job":"q-12","state":"done","minutes":4}'),
+  mine('[check-routine] {"job":"q-12","state":"done","minutes":4}'),
   mine("Hourly reminder (tickets): two tickets wait for a review"),
   row("Lens was started anew. The agent went on where it was.", { systemLine: true }),
   row(SETUP_STEP, { systemLine: true }),

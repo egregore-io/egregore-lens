@@ -6,7 +6,8 @@ import type { PluginContext } from "./plugin-api";
 import { useLaneAttention } from "./laneAttention";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 import type { NexusSnapshot } from "./store";
-import type { NexusUi } from "./runtime";
+import * as mobile from "@/runtime/mobile";
+import { NexusUi } from "./runtime";
 import { createWaitingRequestSource } from "./waitingRequests";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import { presentWaitingRequests, requestWaitsInProject } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
@@ -390,6 +391,10 @@ describe("hook request ownership", () => {
       expect(byProject.get(linked.id)?.[0].project).toEqual(requests[0].project);
       requests[0].openLane!();
       expect(f.openSurface.mock.lastCall?.[1]).toMatchObject({ ...lane, projectId: linked.id });
+      // Opening the chat leaves it where it is; "Open in the side panel" moves it.
+      expect(f.openSurface.mock.lastCall?.[2]).not.toHaveProperty("moveToRegion");
+      requests[0].openLane!(undefined, true);
+      expect(f.openSurface.mock.lastCall?.[2]).toMatchObject({ regionAffinity: "right", moveToRegion: true });
 
       fleets.delete(linked.id);
       const unlinked = presentWaitingRequests([request], projects, fleets);
@@ -1731,4 +1736,37 @@ it("retires a retained Send action when the composer loses capability or changes
     await act(async () => { await expect(old.respond("accept", { target: "canary" })).rejects.toThrow(); });
     expect(send).not.toHaveBeenCalled();
   } finally { h.unmount(); f.store.dispose(); }
+});
+
+it("reads and answers an agent's question on the phone through the computer", async () => {
+  vi.spyOn(mobile, "hasMobileBridge").mockReturnValue(true);
+  const lane = { gatewayUrl: "bridge://local", agentId: "writer", sessionId: "chat" };
+  const question = { requestId: "ask", method: "session/request_permission", agentId: "writer", sessionId: "chat", runtimeId: "run",
+    harness: "claude", createdAtMs: 1, params: { sessionId: "chat", toolCall: { toolCallId: "call", title: "Run the tests" },
+      options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }] } };
+  const desktop = vi.fn(async (command: string, args?: unknown) => command === "phoneChat.questions" ? [question]
+    : { state: "done", value: { requestId: "ask", state: "settled", resolvedBy: "lens", selectedOptionId: "once", settledAtMs: 2 }, args });
+  vi.stubGlobal("lensElectron", { invoke: desktop });
+  const backend = vi.fn(async () => ({}));
+  const ui = new NexusUi({ backend: { invoke: backend }, storage: { get: (_: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(), events: { on: () => Object.assign(() => {}, { ready: Promise.resolve() }) } } as unknown as PluginContext);
+  // The list of agents is not asked for here: an empty one would take the lane away.
+  ui.store.refresh = async () => {};
+  try {
+    // The connection to the computer is proven elsewhere; here it stands.
+    Object.assign(ui, { isLocalBridgeSendReady: () => true, canUseBridgeSend: () => true,
+      captureLocalSourceFence: () => ({ valid: true, isStillCurrent: () => true }) });
+    ui.hookRequests.reconcile({ status: { connected: true, writeAuthenticated: true, gatewayUrl: lane.gatewayUrl },
+      sourceEpoch: 1, rosterEpoch: 1, members: [], runtimes: [] } as never);
+    await ui.hookRequests.refreshPermissions();
+    const [row] = ui.hookRequests.forLane(lane);
+    expect(await ui.hookRequests.reply(row!, { outcome: { outcome: "selected", optionId: "once" } })).toMatchObject({ state: "settled" });
+    expect(desktop).toHaveBeenLastCalledWith("phoneChat.answer", expect.objectContaining({ requestId: "ask", agentId: "writer", sessionId: "chat",
+      payload: { method: "session/request_permission", runtimeId: "run", outcome: { outcome: "selected", optionId: "once" } } }));
+    expect(backend).not.toHaveBeenCalledWith("hook_requests_watch", expect.anything(), expect.anything());
+  } finally {
+    ui.dispose();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
 });

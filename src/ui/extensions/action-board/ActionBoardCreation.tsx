@@ -1,9 +1,9 @@
 import { flushSync } from "react-dom";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ChevronRight, Columns3, Plus } from "lucide-react";
+import { ChevronRight, ClipboardList, Columns3, Flag, Layers, Monitor, Plus, Tag, User } from "lucide-react";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { Button, Input, Textarea } from "@/ui/design/primitives";
-import { checkActionItemDuplicates, useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
+import { captureIntoEmpty, checkActionItemDuplicates, useCommentVoice, useOpenTaskTabOptional, useProjectCommentDelivery } from "@/ui/extensions/host";
 import type { ActionItemCheckDuplicatesResult, ActionItemDedupeResolution, ActionItemDuplicateMatch, ActionItemLinkKind } from "@/runtime/types/projects";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { itemTypes, mentionsUI, similarTitles, suggestSplit, titleProblem, type NewItemType } from "./createItemRules";
@@ -15,11 +15,12 @@ import { PriorityGlyph } from "./ActionBoardShared";
 import { BoardLinkPicker } from "./BoardLinkPicker";
 import type { CreateLink } from "./actionBoardModel";
 import { openTicket } from "./actionBoardTicketOpen";
+import { PhoneTicketForm } from "./PhoneTicketForm";
 import "./action-board-creation.css";
 import { said, wordOf, type BoardWord } from "@/lib/boardWord";
 
 type TicketFields = Pick<DraftAction, "title" | "metadata"> & Partial<Pick<DraftAction,
-  "source" | "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea" | "acceptance_criteria">>;
+  "source" | "description" | "status" | "priority" | "labels" | "assignee" | "reviewerId" | "parent_id" | "trackId" | "kind" | "idea" | "acceptance_criteria">>;
 
 export function createBoardTicket(
   intent: BoardIntent,
@@ -59,20 +60,7 @@ function AskedFor({ initial }: { initial: string }) {
   return <div className="lens-board-request">
     <label>Asked for<Textarea bare name="asked_for" ref={field} rows={1} value={value}
       onChange={e => change(e.target.value)} placeholder={preview || "Who asked, and when?"} /></label>
-    {phone && Voice && !value && <Voice fallback={<></>} capture={() => {
-      const el = field.current;
-      if (!el) return null;
-      const current = () => field.current === el && el.isConnected && !el.value && !el.matches(":disabled");
-      return { before: "", after: "", collapsed: true, current,
-        preview: text => { if (current()) setPreview(text); },
-        replace: text => {
-          if (!current()) return false;
-          change(text);
-          setPreview("");
-          return true;
-        },
-      };
-    }} />}
+    {phone && Voice && !value && <Voice fallback={<></>} capture={captureIntoEmpty(() => field.current, setPreview, change)} />}
   </div>;
 }
 
@@ -278,11 +266,17 @@ function TicketForm({ initial, close }: {
       }
       if (idea) metadata.idea_stage = "Idea";
       else metadata.ui_part = ui;
+      const chosenAssignee = assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee;
+      const chosenReviewer = value("reviewer");
+      if (!idea && chosenReviewer && chosenAssignee.id && chosenReviewer === chosenAssignee.id) {
+        return setError("The agent that did the work cannot be asked to review it.");
+      }
       const ticket = await createBoardTicket(intent, project, {
         title: finalTitle, source: seed("source") === "linear" ? "linear" : "lens", status: plannedStatus, trackId: trackId || null, metadata,
         ...(idea ? { idea: true, description: value("words"), priority: "none" as const } : {
           description: story, priority, acceptance_criteria: acceptance,
-          labels: [`type:${type.toLowerCase()}`, ...chosenTags], assignee: assignees.get(value("assignee")) ?? EMPTY_DRAFT.assignee,
+          labels: [`type:${type.toLowerCase()}`, ...chosenTags], assignee: chosenAssignee,
+          ...(chosenReviewer ? { reviewerId: chosenReviewer } : {}),
         }),
       }, links, dedupeResolution);
       if (mounted.current && boardIntentCurrent(intent)) {
@@ -313,6 +307,176 @@ function TicketForm({ initial, close }: {
       if (mounted.current) setBusy(false);
     }
   }
+  // The parts of the form. The computer and the phone put them in a different order.
+  const projectPick = <select required={!decision} aria-label="Project" value={scope} onChange={event => {
+    setScope(event.target.value);
+    setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
+    setTrackId("");
+    setStatus("");
+    setChosenTags([]);
+  }}>
+    <option value="">{decision ? "No project" : "Choose a project"}</option>
+    {scope && !projects.some(p => p.id === scope) && <option value={scope}>{project}</option>}
+    {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+  </select>;
+  const trackPick = <select aria-label="Track" name="track" value={trackId} onChange={event => setTrackId(event.target.value)}>
+  <option value="">No track</option>
+  {projectTracks(tracks, scope).map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
+</select>;
+  const typePick = <select aria-label="Type" value={type} onChange={event => {
+    setType(event.target.value as NewItemType);
+    if (event.target.value === "Idea") setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
+  }}>
+    {itemTypes.map(name => <option key={name}>{name}</option>)}
+  </select>;
+  const duplicates = !idea && !decision && dedupeCheck && dedupeCheck.matches.length > 0 ? (
+    <details open={dedupeCheck.blocked} ref={near}>
+      <summary>
+        {dedupeCheck.blocked ? "Likely duplicate" : said(scope, "Similar tickets")} ({dedupeCheck.matches.length})
+        {dedupeCheck.mode === "hybrid" ? " · semantic + lexical" : " · lexical"}
+      </summary>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+        {dedupeCheck.matches.slice(0, 3).map((m) => (
+          <label key={m.item_id} style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 12 }}>
+            <input
+              type="radio"
+              name="dedupe_target"
+              checked={(dedupeTargetId || dedupeCheck.matches[0].item_id) === m.item_id}
+              onChange={() => setDedupeTargetId(m.item_id)}
+            />
+            <span>
+              {m.ref && <span className="lens-new-match">{m.ref}</span>}{" "}
+              <strong>{m.title}</strong>{" "}
+              <span style={{ opacity: 0.75 }}>
+                [{m.classification.replace("_", " ")} · {Math.round(m.score * 100)}% · {m.status}]
+                {m.via_archived_ref ? ` (via archived ${m.via_archived_ref})` : ""}
+                {m.shared_anchors.length > 0 ? ` · anchors: ${m.shared_anchors.join(", ")}` : ""}
+              </span>
+            </span>
+          </label>
+        ))}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+          <label style={{ fontSize: 12 }}>
+            <input type="radio" name="dedupe_action" checked={dedupeAction === "add_update"} onChange={() => setDedupeAction("add_update")} />{" "}
+            Add update to existing
+          </label>
+          <label style={{ fontSize: 12 }}>
+            <input type="radio" name="dedupe_action" checked={dedupeAction === "link_and_create"} onChange={() => setDedupeAction("link_and_create")} />{" "}
+            Link &amp; create
+          </label>
+          <label style={{ fontSize: 12 }}>
+            <input type="radio" name="dedupe_action" checked={dedupeAction === "create_distinct"} onChange={() => setDedupeAction("create_distinct")} />{" "}
+            Create distinct
+          </label>
+        </div>
+        {dedupeAction === "link_and_create" && (
+          <label style={{ fontSize: 12 }}>
+            Link kind{" "}
+            <select value={dedupeLinkKind} onChange={(e) => setDedupeLinkKind(e.target.value as ActionItemLinkKind)}>
+              <option value="relates_to">Relates to</option>
+              <option value="regression_of">Regression of</option>
+              <option value="supersedes">Supersedes</option>
+              <option value="duplicates">Duplicates</option>
+            </select>
+          </label>
+        )}
+        {dedupeAction === "create_distinct" && (
+          <label>
+            Why file separately?
+            <input ref={reason} name="duplicate_reason" placeholder="Describe what makes this distinct (min 8 chars)" />
+          </label>
+        )}
+      </div>
+    </details>
+  ) : similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
+    <summary>Similar {wordOf(scope)}{similar.length > 1 ? "s" : ""} {similar.map(item =>
+      <span key={item.id}>{item.ref && <span className="lens-new-match">{item.ref}</span>} {item.title} </span>)}</summary>
+    <label>Why file separately?<input ref={reason} name="duplicate_reason" placeholder="Describe what’s different" /></label>
+  </details>;
+  const special = idea ? <section>
+    <label>Operator’s words<textarea name="words" rows={2} placeholder="What’s the idea?" /></label>
+    {picker}
+  </section> : decision ? <section>
+    <label>Question<textarea name="question" rows={1} required placeholder="What needs deciding?" /></label>
+    {Array.from({ length: optionCount }, (_, i) =>
+      <label key={i}>{i === 0 ? "Recommended option" : i === 1 ? "Alternative" : "Option " + (i + 1)}
+        <input name={"option" + i} required placeholder={i ? "Another option" : "First choice"} />
+      </label>)}
+    {optionCount < 4 && <Button type="button" size="sm" variant="ghost" onClick={() => setOptionCount(n => n + 1)}>
+      <Plus aria-hidden /> Add option
+    </Button>}
+    <label>Decides<select key={scope} name="decides" required>
+      <option value="">{said(scope, "Choose a ticket")}</option>
+      {projectItems.filter(t => !t.idea).map(t => <option key={t.id} value={t.id}>{t.ref} {t.title}</option>)}
+    </select></label>
+  </section> : null;
+  const further = <>
+    {suggestSplit(story, acceptance) && <p>Consider splitting this work into subtasks and linking a plan.</p>}
+    {type === "Bug" && <>
+      <label>Steps to reproduce<textarea rows={1} name="steps_to_reproduce" placeholder="Where does it fail?" /></label>
+      <label>Expected<textarea rows={1} name="expected" placeholder="What should happen?" /></label>
+      <label>Actual<textarea rows={1} name="actual" placeholder="What happened instead?" /></label>
+      <details><summary>Build and regression</summary>
+        <label>Build<input name="build" /></label>
+        <label>Regression<input name="regression" /></label>
+        <label>Last good build<input name="last_good_build" /></label>
+        <label>Workaround<input name="workaround" /></label>
+      </details>
+    </>}
+    {picker}
+    <details><summary>Out of scope</summary>
+      <label>Out of scope<input name="out_of_scope" placeholder="What can wait?" /></label>
+    </details>
+  </>;
+  const statusPick = <select value={plannedStatus || ""} onChange={e => setStatus(e.target.value)}>
+    {planned.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+  </select>;
+  const ownerPick = <select name="assignee"><option value="">Unassigned</option>
+    {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+  </select>;
+  const reviewerPick = <select name="reviewer">
+    <option value="">Project default</option>
+    <option value="you">You</option>
+    {linkedOwners.map(owner => <option key={owner.id} value={owner.id}>{owner.label}</option>)}
+  </select>;
+  const tagPicks = tags.length > 0 && <Picks name="Tags" values={tags} selected={chosenTags}
+    onPick={tag => setChosenTags(current => current.includes(tag) ? current.filter(value => value !== tag) : [...current, tag])} />;
+  const confirmPart = questionScope && <label key={title + "\n" + story} className="lens-new-check">
+    <input name="confirm" type="checkbox" />Confirm no UI changes
+  </label>;
+  const partHint = <small data-needs-design={!!ui && ui !== "No UI" || undefined}>{!ui ? "Choose the UI part to save." : ui !== "No UI" ? "An approved mock-up is required before work starts."
+    : questionScope ? "The title or story mentions an on-screen control. Check the UI scope." : "No mock-up required."}</small>;
+  const says = busy ? "Creating…" : null;
+  if (phone) return <PhoneTicketForm word={idea ? "idea" : decision ? "decision" : wordOf(scope)} busy={busy} ready={Boolean(typedTitle) && !needsProject}
+    onSubmit={submit} onChange={() => setError("")}
+    title={{ value: title.replace(/^idea:\s*/i, ""), onChange: next => setTitle(next) }}
+    about={special ? null : { value: story, onChange: setStory }}
+    notes={<>{title && lint && <p role="alert">{lint}</p>}{duplicates}</>}
+    rows={[
+      { id: "project", label: "Project", icon: <Layers />, pick: projectPick },
+      ...(scope && projectTracks(tracks, scope).length ? [{ id: "track", label: "Track", icon: <Columns3 />, pick: trackPick }] : []),
+      ...(special ? [] : [{ id: "owner", label: "Who does it", icon: <User />, pick: ownerPick },
+        { id: "reviewer", label: "Reviewer", icon: <User />, pick: reviewerPick }]),
+      { id: "kind", label: "Kind", icon: <Tag />, pick: typePick },
+      ...(special ? [] : [
+        { id: "part", label: "On the screen", icon: <Monitor />, pick: <select aria-label="UI part" value={ui} onChange={event => { setUi(event.target.value); setError(""); }}>
+          <option value="">Choose</option><option value="UI">Yes</option><option value="No UI">No</option><option value="Both">In part</option>
+        </select> },
+        { id: "priority", label: "Priority", icon: <Flag />, pick: <select aria-label="Priority" value={priority} onChange={event => setPriority(event.target.value as DraftAction["priority"])}>
+          {(["urgent", "high", "medium", "low"] as const).map(id => <option key={id} value={id}>{PRIORITY_LABEL[id]}</option>)}
+        </select> },
+        { id: "status", label: "Starts in", icon: <ClipboardList />, pick: statusPick },
+      ]),
+    ]}
+    problem={error && <p role="alert">{error}</p>} says={says ?? (needsProject ? "Choose a project first." : ui ? partHint : null)}>
+    {special ?? <>
+      {confirmPart}
+      <label>Turn over when<Textarea bare rows={1} placeholder="What will prove this works?" value={acceptance} onChange={e => setAcceptance(e.target.value)} /></label>
+      <AskedFor initial={seed("asked_for")} />
+      {further}
+      {tagPicks}
+    </>}
+  </PhoneTicketForm>;
   return <form aria-label="New item" className="lens-board-new-form" onSubmit={submit}
     onChange={() => setError("")}
     onKeyDown={event => { if (event.key === "Escape" && !saving.current && !event.defaultPrevented) close(); }}>
@@ -322,148 +486,32 @@ function TicketForm({ initial, close }: {
     <fieldset className="lens-new-fields" disabled={busy}>
       <div className="lens-new-bar">
         {(!decision || scope || projects.length > 0) && <div className="lens-new-scope">
-          <select required={!decision} aria-label="Project" value={scope} onChange={event => {
-            setScope(event.target.value);
-            setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
-            setTrackId("");
-            setStatus("");
-            setChosenTags([]);
-          }}>
-            <option value="">{decision ? "No project" : "Choose a project"}</option>
-            {scope && !projects.some(p => p.id === scope) && <option value={scope}>{project}</option>}
-            {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          {scope && <> / <select aria-label="Track" name="track" value={trackId} onChange={event => setTrackId(event.target.value)}>
-            <option value="">No track</option>
-            {projectTracks(tracks, scope).map(track => <option key={track.id} value={track.id}>{track.name}</option>)}
-          </select></>}
+          {projectPick}
+          {scope && <> / {trackPick}</>}
         </div>}
-        <select aria-label="Type" value={type} onChange={event => {
-          setType(event.target.value as NewItemType);
-          if (event.target.value === "Idea") setLinks(list => list.filter(link => link.kind !== "sub_task_of"));
-        }}>
-          {itemTypes.map(name => <option key={name}>{name}</option>)}
-        </select>
+        {typePick}
       </div>
       <Textarea bare aria-label="Title" className="lens-new-title" name="title" value={idea ? "Idea: " + title.replace(/^idea:\s*/i, "") : title}
         onChange={e => setTitle(idea ? e.target.value.replace(/^idea:\s*/i, "") : e.target.value)}
         placeholder="What needs doing?" rows={1} autoFocus required />
       {title && lint && <p role="alert">{lint}</p>}
-      {!idea && !decision && dedupeCheck && dedupeCheck.matches.length > 0 ? (
-        <details open={dedupeCheck.blocked} ref={near}>
-          <summary>
-            {dedupeCheck.blocked ? "Likely duplicate" : said(scope, "Similar tickets")} ({dedupeCheck.matches.length})
-            {dedupeCheck.mode === "hybrid" ? " · semantic + lexical" : " · lexical"}
-          </summary>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
-            {dedupeCheck.matches.slice(0, 3).map((m) => (
-              <label key={m.item_id} style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 12 }}>
-                <input
-                  type="radio"
-                  name="dedupe_target"
-                  checked={(dedupeTargetId || dedupeCheck.matches[0].item_id) === m.item_id}
-                  onChange={() => setDedupeTargetId(m.item_id)}
-                />
-                <span>
-                  {m.ref && <span className="lens-new-match">{m.ref}</span>}{" "}
-                  <strong>{m.title}</strong>{" "}
-                  <span style={{ opacity: 0.75 }}>
-                    [{m.classification.replace("_", " ")} · {Math.round(m.score * 100)}% · {m.status}]
-                    {m.via_archived_ref ? ` (via archived ${m.via_archived_ref})` : ""}
-                    {m.shared_anchors.length > 0 ? ` · anchors: ${m.shared_anchors.join(", ")}` : ""}
-                  </span>
-                </span>
-              </label>
-            ))}
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-              <label style={{ fontSize: 12 }}>
-                <input type="radio" name="dedupe_action" checked={dedupeAction === "add_update"} onChange={() => setDedupeAction("add_update")} />{" "}
-                Add update to existing
-              </label>
-              <label style={{ fontSize: 12 }}>
-                <input type="radio" name="dedupe_action" checked={dedupeAction === "link_and_create"} onChange={() => setDedupeAction("link_and_create")} />{" "}
-                Link &amp; create
-              </label>
-              <label style={{ fontSize: 12 }}>
-                <input type="radio" name="dedupe_action" checked={dedupeAction === "create_distinct"} onChange={() => setDedupeAction("create_distinct")} />{" "}
-                Create distinct
-              </label>
-            </div>
-            {dedupeAction === "link_and_create" && (
-              <label style={{ fontSize: 12 }}>
-                Link kind{" "}
-                <select value={dedupeLinkKind} onChange={(e) => setDedupeLinkKind(e.target.value as ActionItemLinkKind)}>
-                  <option value="relates_to">Relates to</option>
-                  <option value="regression_of">Regression of</option>
-                  <option value="supersedes">Supersedes</option>
-                  <option value="duplicates">Duplicates</option>
-                </select>
-              </label>
-            )}
-            {dedupeAction === "create_distinct" && (
-              <label>
-                Why file separately?
-                <input ref={reason} name="duplicate_reason" placeholder="Describe what makes this distinct (min 8 chars)" />
-              </label>
-            )}
-          </div>
-        </details>
-      ) : similar.length > 0 && <details key={similar.map(item => item.id).join(",")} ref={near}>
-        <summary>Similar {wordOf(scope)}{similar.length > 1 ? "s" : ""} {similar.map(item =>
-          <span key={item.id}>{item.ref && <span className="lens-new-match">{item.ref}</span>} {item.title} </span>)}</summary>
-        <label>Why file separately?<input ref={reason} name="duplicate_reason" placeholder="Describe what’s different" /></label>
-      </details>}
+      {duplicates}
       <div className="lens-new-body">
-        {idea ? <section>
-          <label>Operator’s words<textarea name="words" rows={2} placeholder="What’s the idea?" /></label>
-          {picker}
-        </section> : decision ? <section>
-          <label>Question<textarea name="question" rows={1} required placeholder="What needs deciding?" /></label>
-          {Array.from({ length: optionCount }, (_, i) =>
-            <label key={i}>{i === 0 ? "Recommended option" : i === 1 ? "Alternative" : "Option " + (i + 1)}
-              <input name={"option" + i} required placeholder={i ? "Another option" : "First choice"} />
-            </label>)}
-          {optionCount < 4 && <Button type="button" size="sm" variant="ghost" onClick={() => setOptionCount(n => n + 1)}>
-            <Plus aria-hidden /> Add option
-          </Button>}
-          <label>Decides<select key={scope} name="decides" required>
-            <option value="">{said(scope, "Choose a ticket")}</option>
-            {projectItems.filter(t => !t.idea).map(t => <option key={t.id} value={t.id}>{t.ref} {t.title}</option>)}
-          </select></label>
-        </section> : <>
+        {special ?? <>
           <section>
             <label>Story<Textarea bare rows={2} placeholder="Describe what needs to change" value={story}
               onChange={e => setStory(e.target.value)} /></label>
             <label>Turn over when<Textarea bare rows={2} placeholder="What will prove this works?" value={acceptance}
               onChange={e => setAcceptance(e.target.value)} /></label>
-            {suggestSplit(story, acceptance) && <p>Consider splitting this work into subtasks and linking a plan.</p>}
-            {type === "Bug" && <>
-              <label>Steps to reproduce<textarea rows={1} name="steps_to_reproduce" placeholder="Where does it fail?" /></label>
-              <label>Expected<textarea rows={1} name="expected" placeholder="What should happen?" /></label>
-              <label>Actual<textarea rows={1} name="actual" placeholder="What happened instead?" /></label>
-              <details><summary>Build and regression</summary>
-                <label>Build<input name="build" /></label>
-                <label>Regression<input name="regression" /></label>
-                <label>Last good build<input name="last_good_build" /></label>
-                <label>Workaround<input name="workaround" /></label>
-              </details>
-            </>}
-            {picker}
-            <details><summary>Out of scope</summary>
-              <label>Out of scope<input name="out_of_scope" placeholder="What can wait?" /></label>
-            </details>
+            {further}
             <details key={scope}><summary>Assignment and planning</summary>
               <Picks name="Priority" mark={value => <PriorityGlyph priority={value.toLowerCase() as DraftAction["priority"]} />}
                 values={["Urgent", "High", "Medium", "Low"]} selected={[PRIORITY_LABEL[priority]]}
                 onPick={value => setPriority(value.toLowerCase() as DraftAction["priority"])} />
-              <label>Status<select value={plannedStatus || ""} onChange={e => setStatus(e.target.value)}>
-                {planned.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select></label>
-              <label>Assignee<select name="assignee"><option value="">Unassigned</option>
-                {choices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
-              </select></label>
-              {tags.length > 0 && <Picks name="Tags" values={tags} selected={chosenTags}
-                onPick={tag => setChosenTags(current => current.includes(tag) ? current.filter(value => value !== tag) : [...current, tag])} />}
+              <label>Status{statusPick}</label>
+              <label>Assignee{ownerPick}</label>
+              <label>Reviewer{reviewerPick}</label>
+              {tagPicks}
             </details>
           </section>
           <aside>
@@ -472,17 +520,14 @@ function TicketForm({ initial, close }: {
               setUi(value);
               setError("");
             }} />
-            {questionScope && <label key={title + "\n" + story} className="lens-new-check">
-              <input name="confirm" type="checkbox" />Confirm no UI changes
-            </label>}
-            <small data-needs-design={!!ui && ui !== "No UI" || undefined}>{!ui ? "Choose the UI part to save." : ui !== "No UI" ? "An approved mock-up is required before work starts."
-              : questionScope ? "The title or story mentions an on-screen control. Check the UI scope." : "No mock-up required."}</small>
+            {confirmPart}
+            {partHint}
           </aside>
         </>}
       </div>
       {error && <p role="alert">{error}</p>}
       <div className="lens-board-new-actions">
-        <span role="status">{busy ? "Creating…" : "Draft"}</span>
+        <span role="status">{says ?? "Draft"}</span>
         <Button type="button" variant="ghost" onClick={close}>Cancel</Button>
         {needsProject && <span role="status">Select a named project to create a ticket.</span>}
         <Button type="submit" variant="primary" disabled={!typedTitle || needsProject}>Create item</Button>

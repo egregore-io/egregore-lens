@@ -1,0 +1,74 @@
+@layer lens-features {
+  .overview-dial:has(> .ds-overview) { overflow: hidden; min-block-size: 0; }
+  .ds-view.ds-overview {
+    --od-card: transparent; --od-open: var(--ds-near); --od-light: linear-gradient(transparent 0 0); --od-hairline: none; --od-corner: 24px; --od-gap: 0px; --od-pad: 0px; --od-row: 2.5rem;
+    position: relative; block-size: 100%; box-sizing: border-box; padding: 1.25rem clamp(1rem, 4cqw, 4rem) 1.5rem; overflow: hidden auto;
+
+    & .od-room {
+      grid-template: repeat(6, minmax(6.25rem, 1fr)) / minmax(0, 1fr) minmax(21rem, 29rem) minmax(0, 1fr); gap: 1rem 0; block-size: auto; min-block-size: 100%; margin: 0;
+      /* The body in the middle, the seal in front of it. */
+      & > .ds-heart {
+        grid-area: 1 / 2 / -1 / 3; position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-block-size: 0; padding: 0 1.5rem .5rem;
+        & > canvas { position: absolute; inset: -1rem -9% auto; inline-size: 118%; block-size: calc(100% - 9rem); }
+        & > .ds-seal { position: relative; display: grid; justify-items: center; gap: .625rem; padding: 1.25rem 1.375rem 1.375rem; text-align: center; & > * { min-inline-size: 0; max-inline-size: 100%; } }
+      }
+      &[data-open] > .ds-heart { opacity: 0; visibility: hidden; }
+      & h1 { max-inline-size: none; font-size: clamp(1.5rem, 2.5cqw, 2rem); letter-spacing: -.04em; line-height: 1.08; overflow-wrap: anywhere; }
+      & .ds-seal p { color: var(--lens-text-secondary); font-size: var(--lens-text-sm); }
+      & .ds-measure { display: flex; justify-content: center; gap: 5px; inline-size: 100%; & > i { flex: 0 1 15px; block-size: 5px; border-radius: 9px; background: var(--ds-line); &[data-on] { background: var(--lens-good); } } }
+      & .ds-stages { display: flex; flex-wrap: wrap; justify-content: center; gap: .125rem .875rem; & > button { color: var(--lens-text-muted); font-size: var(--lens-text-note); & > b { color: var(--lens-text-primary); font-weight: 540; } &:hover:not(:disabled) { color: var(--lens-text-primary); } } }
+      & .od-keys { flex-wrap: wrap; justify-content: center; margin: .25rem 0 0; & button { min-block-size: 2.25rem; padding-inline: 1rem; border-radius: 99px; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-line); &:hover { background: var(--ds-lit); } &[data-main] { background: var(--lens-key-face); box-shadow: none; color: var(--lens-key-ink); } } }
+
+      /* What belongs to it hangs on lines that run to the body. */
+      & > .od-card:not([data-open]) {
+        &::before { content: ""; position: absolute; inset: 0 0 auto; block-size: 1px; background: var(--ds-line); }
+        &::after { content: ""; position: absolute; inset: 0 auto auto 100%; inline-size: 2.75rem; block-size: 1px; background: var(--ds-line); transform-origin: 0 0; rotate: 18deg; }
+        & > .od-plate { background: none; box-shadow: none; }
+        & > .od-body { padding: .75rem 0 .25rem; border-radius: 0; }
+        & h2 { gap: .4375rem; color: var(--lens-text-secondary); font-size: var(--lens-text-base); & > b { font-size: 2.125rem; font-weight: 540; letter-spacing: -.04em; line-height: 1; } }
+        & header { padding-block-end: .25rem; }
+        & .od-content, & .od-day > p { border: 0; }
+        & .od-line { block-size: auto; min-block-size: 0; padding-block: .3125rem; border: 0; }
+        & .od-line-text b { font-weight: 400; }
+        /* Three entries, and below them the way to all of them. */
+        & .od-lines { flex: 1; & > .od-line:nth-child(n + 4) { display: none; } }
+        & .od-turn { position: absolute; inset: auto auto .125rem 0; inline-size: auto; block-size: 1.5rem; margin: 0; border-radius: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--ds-line); text-underline-offset: 4px; & > svg { display: none; } &::after { content: "Show all"; } &:hover { background: none; } }
+        & .od-body { padding-block-end: 1.75rem; }
+        & .od-jobs { position: absolute; inset: auto 0 .125rem auto; block-size: 1.5rem; & > span { display: none; } & .od-link { margin: 0; } }
+        & .od-hills, & .od-counts { display: none; }
+        & .od-day { flex: 1; }
+      }
+      & > .od-card[data-card="tickets"]:not([data-open]) { grid-area: 1 / 1 / 4 / 2; } & > .od-card[data-card="agents"]:not([data-open]) { grid-area: 4 / 1 / 7 / 2; }
+      & > .od-card[data-card="changes"]:not([data-open]) { grid-area: 1 / 3 / 3 / 4; } & > .od-card[data-card="pages"]:not([data-open]) { grid-area: 3 / 3 / 5 / 4; } & > .od-card[data-card="threads"]:not([data-open]) { grid-area: 5 / 3 / 7 / 4; }
+      & > .od-card:is([data-card="changes"], [data-card="pages"], [data-card="threads"]):not([data-open])::after { inset: 0 100% auto auto; transform-origin: 100% 0; rotate: -18deg; }
+      & > .od-card[data-card="threads"]:not([data-open])::after { rotate: 18deg; }
+      /* At the left everything ends at the body. */
+      & > .od-card:is([data-card="tickets"], [data-card="agents"]):not([data-open]) { & header, & .od-line { flex-direction: row-reverse; } & h2 { flex-direction: row; justify-content: flex-end; } & .od-line-text, & .od-quiet { text-align: end; } & .od-line-text { flex: 0 1 auto; } & .od-turn { inset-inline: auto 0; } }
+
+      /* What needs the person lies in front of all of it. */
+      &[data-waits] {
+        grid-template-rows: 12.5rem repeat(6, minmax(6.25rem, 1fr));
+        & > .ds-heart { grid-row: 2 / -1; }
+        & > .od-card[data-card="needs"]:not([data-open]) { grid-area: 1 / 1 / 2 / -1; margin-block-end: .5rem; &::before, &::after { content: none; } & > .od-plate { border-radius: 22px; background: var(--ds-near); box-shadow: inset 0 0 0 1.5px var(--ds-wait), 0 34px 60px -28px var(--ds-drop); } & > .od-body { padding: 1rem 1.25rem; } & h2 > b { color: var(--ds-wait); } & .od-turn { position: static; & > svg { display: block; } &::after { content: none; } } }
+        & > .od-card[data-card="tickets"]:not([data-open]) { grid-row: 2 / 5; } & > .od-card[data-card="agents"]:not([data-open]) { grid-row: 5 / 8; }
+        & > .od-card[data-card="changes"]:not([data-open]) { grid-row: 2 / 4; } & > .od-card[data-card="pages"]:not([data-open]) { grid-row: 4 / 6; } & > .od-card[data-card="threads"]:not([data-open]) { grid-row: 6 / 8; }
+      }
+    }
+    & .od-card[data-open] > .od-plate { box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 34px 60px -28px var(--ds-drop); }
+    & .od-hill-ground { fill: var(--ds-near); }
+    &[data-opened] { overflow: hidden; & .od-room, & .od-room > .od-card[data-open] { block-size: 100%; min-block-size: 0; } }
+  }
+  /* With less room the body stands above, and its ties lie in two columns. */
+  @container overview-dial (max-width: 1080px) {
+    .ds-view.ds-overview:not([data-opened]) .od-room {
+      &, &[data-waits] { grid-template: auto / repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(12.5rem, auto); gap: 1.25rem 2rem; }
+      & > .ds-heart { grid-area: auto / 1 / auto / -1; order: -1; min-block-size: 33rem; padding: 0; & > canvas { inset: 0; inline-size: 100%; block-size: 21rem; } & > .ds-seal { justify-self: center; align-self: center; inline-size: min(30rem, 100%); box-sizing: border-box; } }
+      &[data-waits] > .od-card[data-card="needs"]:not([data-open]) { grid-area: auto / 1 / auto / -1; order: -2; block-size: 12.5rem; }
+      &[data-waits] > .od-card:not([data-open], [data-card="needs"]), & > .od-card:not([data-open], [data-card="needs"]) { grid-area: auto; block-size: 13.5rem; &::after { content: none; } }
+      & > .od-card:is([data-card="tickets"], [data-card="agents"]):not([data-open]) { & header, & .od-line { flex-direction: row; } & h2 { justify-content: flex-start; } & .od-line-text, & .od-quiet { text-align: start; } & .od-line-text { flex: 1; } & .od-turn { inset-inline: 0 auto; } }
+    }
+  }
+  @container overview-dial (max-width: 560px) {
+    .ds-view.ds-overview:not([data-opened]) { padding-inline: .875rem; & .od-room, & .od-room[data-waits] { display: flex; flex-direction: column; & > .ds-heart { min-block-size: 32rem; & > canvas { block-size: 17rem; } } } }
+  }
+}

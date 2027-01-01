@@ -2,6 +2,12 @@ import { withLookedAt } from "@/lib/lookedAt";
 import { clearLanding, landsAt } from "@/ui/design/motion/landing";
 import { Swaps } from "@/ui/design/motion/Swaps";
 import type { ComposerDraft, QueuedSend } from "./ComposerDraft";
+import { useOwnWords } from "@/ui/features/chat/interactive/ownWords";
+import { MAX_OTHER_CHARS } from "@/ui/features/chat/askUser/askUserModel";
+import { PhoneBoxContext, PhoneBoxKey, usePhoneBoxLines, type PhoneBox } from "./phoneBox";
+import { PhonePill, PhoneSign } from "@/ui/design/patterns/phone";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
+import { usePhonePreview } from "@/lib/phoneHistory";
 import { EffortSlider } from "@/ui/design/primitives/controls/EffortSlider";
 import { traceComposerSend } from "@/lib/lensSendTrace";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
@@ -27,6 +33,7 @@ import {
   type ComponentProps,
   type HTMLAttributes,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
   type ReactElement,
   type ReactNode,
@@ -40,7 +47,6 @@ import {
   Box,
   Brain,
   ChevronDown,
-  ChevronsUpDown,
   ChevronsDownUp,
   Cpu,
   Eraser,
@@ -101,6 +107,7 @@ import { useUsage, type UsageAccount, type UsageWindow } from "@/ports/usage/Usa
 import type { ProviderGroup } from "@/lib/types";
 import {
   buildModelSearchIndex,
+  modelRowText,
   prioritizeProviderGroups,
   selectModels,
 } from "./modelPickerFilter";
@@ -279,8 +286,6 @@ export function joinDraftTexts(first: string, rest: string): string {
 
 /** On an empty phone composer the draft action can replace disabled Send. */
 export const PhoneDraftActionFallback = createContext<ReactElement | null>(null);
-/** Notifies the phone send slot while a draft action (e.g. live dictation) actively owns it. */
-export const PhoneDraftActionActive = createContext<((active: boolean) => void) | null>(null);
 
 // In an idle desktop chat the first letter only enables Send. Subscribe
 // here so both mounted views can skip rebuilding their menus and toolbars.
@@ -420,6 +425,7 @@ export function ComposerInput({
   const framed = frame !== null;
   const titleSlot = usePhoneTitleSlot();
   const phoneTitle = phone && (contract.addOns.profile.available || titleSlot?.agent) ? titleSlot : undefined;
+  const ownWords = useOwnWords();
   const { inFlight, ready } = contract.core.lifecycle;
   const chatScopedModelCatalog =
     contract.addOns.profile.available &&
@@ -934,6 +940,19 @@ export function ComposerInput({
    *  head of the queue, so a flush stops there and keeps the order. */
   const submit = async (modeOverride?: "queue" | "steer", queued?: QueuedSend): Promise<boolean> => {
     const liveDraftText = readDraftText();
+    if (ownWords && !queued && !modeOverride && !attachments.length) {
+      const said = liveDraftText.trim();
+      if (!said ? ownWords.ready : said.length <= MAX_OTHER_CHARS && !said.startsWith("/")) {
+        if (ownWords.sending) return false;
+        if (!said) {
+          ownWords.send();
+          return true;
+        }
+        const went = await ownWords.answer(said);
+        if (went && readDraftText().trim() === said) setDraft("");
+        return went;
+      }
+    }
     const sourceText = queued ? queued.text : liveDraftText;
     const text = sourceText.trim();
     const sourceAttachments = queued ? queued.attachments : attachments;
@@ -1350,7 +1369,7 @@ export function ComposerInput({
       onDrop={handleDrop}
       onKeyDown={(event) => { if (!mentions.handleKeyDown(event)) onKey(event); }}
       onPaste={handlePaste}
-      placeholder={preview || (phoneTitle ? `Message ${phoneTitle.title}` : phone ? "Message…" : commandCatalog?.items.length && !framed ? `${ph} · / for commands` : ph)}
+      placeholder={preview || (ownWords ? "Or in your own words" : phoneTitle ? `Message ${phoneTitle.title}` : phone ? "Message…" : commandCatalog?.items.length && !framed ? `${ph} · / for commands` : ph)}
       aria-label={phone ? ph : undefined}
       disabled={disabled}
       aria-autocomplete={commandCatalog ? "list" : undefined}
@@ -1515,61 +1534,85 @@ export function ComposerInput({
   const showStop = !onSubmit && inFlight && !submitting && !hasDraftContent &&
     !(submitByDefault && hasPendingContent);
   const replies = !onSubmit && hasPendingContent ? rowActions.pendingItemCount ?? 0 : 0;
-  const sendButton = showStop ? (
-    <IconButton
-      type="button"
-      title="Stop the running turn"
-      aria-label="Stop"
-      variant="secondary"
-      size="icon-sm"
-      onClick={() => void stop()}
-      disabled={disabled || contract.core.composer.readonly || stopping}
-      className="lens-composer-action lens-composer-send"
-    >
-      <Swaps name="stop" way="flies"><Square className="lens-composer-icon-sm" /></Swaps>
-    </IconButton>
-  ) : (
+  const sendTitle = inFlight && !submitByDefault
+    ? steer
+      ? interruptAndSend
+        ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+        : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+      : busySendBlocked
+        ? "Wait for current turn to finish"
+        : "Queue after the current turn"
+    : submitLabel;
+  const sendLabel = inFlight && !submitByDefault
+    ? steer
+      ? interruptAndSend
+        ? "Interrupt & send message"
+        : "Steer message"
+      : busySendBlocked
+        ? "Wait for current turn to finish"
+        : "Queue message"
+    : submitLabel;
+  /** Which sign the button had when a press on it began, and whether the last press sent something. */
+  const pressBegan = useRef<boolean | null>(null);
+  const lastPressSent = useRef(false);
+  const pressSend = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const began = pressBegan.current;
+    pressBegan.current = null;
+    // One button has both signs: a press counts only for the sign it began on, and the second half of a
+    // double press on Send never stops what was sent.
+    if ((began !== null && began !== showStop) || (showStop && event.detail > 1 && lastPressSent.current)) return;
+    lastPressSent.current = !showStop;
+    void (showStop ? stop() : submit());
+  };
+  const sendButton = (
     <DraftSendButton
-      textRequiredFrom={buttonOnly && !hasAttachments && !hasPendingContent ? draftStore : undefined}
+      textRequiredFrom={!showStop && buttonOnly && !hasAttachments && !hasPendingContent ? draftStore : undefined}
       type="button"
-      title={
-        inFlight && !submitByDefault
-          ? steer
-            ? interruptAndSend
-              ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-              : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-            : busySendBlocked
-              ? "Wait for current turn to finish"
-              : "Queue after the current turn"
-          : submitLabel
-      }
-      aria-label={
-        inFlight && !submitByDefault
-          ? steer
-            ? interruptAndSend
-              ? "Interrupt & send message"
-              : "Steer message"
-            : busySendBlocked
-              ? "Wait for current turn to finish"
-              : "Queue message"
-          : submitLabel
-      }
-      variant="primary"
+      title={showStop ? "Stop the running turn" : sendTitle}
+      aria-label={showStop ? "Stop" : sendLabel}
+      variant={showStop ? "secondary" : "primary"}
       size="icon-sm"
-      onClick={() => void submit()}
-      disabled={submitDisabled}
-      aria-description={replies ? `${replies} pending ${replies === 1 ? "reply" : "replies"}` : undefined}
+      onPointerDown={() => { pressBegan.current = showStop; }}
+      onKeyDown={(event) => {
+        // Held down, the key would press the other sign as soon as that is there.
+        if (event.repeat) { if (event.key === "Enter") event.preventDefault(); }
+        else if (event.key === "Enter" || event.key === " ") pressBegan.current = showStop;
+      }}
+      onClick={pressSend}
+      disabled={showStop ? disabled || contract.core.composer.readonly || stopping : submitDisabled}
+      aria-description={!showStop && replies ? `${replies} pending ${replies === 1 ? "reply" : "replies"}` : undefined}
       className="lens-composer-action lens-composer-send"
     >
-      <Swaps name="send" way="flies"><ArrowUp className="lens-composer-icon" /></Swaps>
-      {replies > 0 && <span className="lens-composer-reply-count" aria-hidden="true">{replies}</span>}
+      <Swaps name={showStop ? "stop" : "send"} way="flies">
+        {showStop ? <Square className="lens-composer-icon-sm" /> : <ArrowUp className="lens-composer-icon" />}
+      </Swaps>
+      {!showStop && replies > 0 && <span className="lens-composer-reply-count" aria-hidden="true">{replies}</span>}
     </DraftSendButton>
   );
 
+  const [cueSeat, setCueSeat] = useState<HTMLElement | null>(null);
+  const contextLeft = contract.addOns.telemetry?.context.remainingPercent;
+  const phoneBox: PhoneBox = {
+    main: ownWords && (hasDraftContent || ownWords.ready) ? {
+      does: "send", label: hasDraftContent ? sendLabel : ownWords.label, disabled: disabled || ownWords.sending, press: () => void submit(),
+    } : showStop ? {
+      does: "stop", label: "Stop", title: "Stop the running turn",
+      disabled: disabled || contract.core.composer.readonly || stopping, press: () => void stop(),
+    } : {
+      does: "send", label: sendLabel, title: sendTitle, disabled: submitDisabled, replies,
+      empty: !hasDraftContent && !hasPendingContent, press: () => void submit(),
+    },
+    full: contextLeft === undefined ? undefined : 100 - contextLeft,
+    submit: () => void submitRef.current(),
+    speaks: setPhoneDraftActionActive,
+    cue: cueSeat,
+  };
+  usePhoneBoxLines(phone ? chromeRow : null, textareaRef, draftStore);
+
   const afterMenuRef = useRef<(() => void) | null>(null);
-  const voiceRef = useRef<HTMLSpanElement>(null);
   const [limitsOpen, setLimitsOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [focusPermissionsOnOpen, setFocusPermissionsOnOpen] = useState(false);
   const handleModelMenuOpenChange = useCallback((next: boolean) => {
     if (!next) setFocusPermissionsOnOpen(false);
@@ -1841,13 +1884,17 @@ export function ComposerInput({
       mention: allowMentions ? insertMention ?? null : undefined,
       channel: disabled ? null : () => insertTokenAtCaret("#"),
       commands: !submissionUnavailable && !disabled ? openCommandMenu : null,
-      voice: actionOwner ? () => voiceRef.current?.querySelector<HTMLElement>("button:last-of-type")?.click() : null,
       later: !onSubmit && inFlight && steer && !submitByDefault && (hasDraftContent || hasPendingContent) && !submitDisabled ? letWait : null,
       terminal: terminalDoor ?? null,
       runtimeMode: validRuntimeMode,
       brief,
       limits: { shown: usageRingShown, open: limitsOpen, setOpen: setLimitsOpen },
       model: modelChip,
+      project: { open: projectMenuOpen, setOpen: setProjectMenuOpen },
+      openModel: () => {
+        setFocusPermissionsOnOpen(false);
+        setModelMenuOpen(true);
+      },
       openPermissions: () => {
         setFocusPermissionsOnOpen(true);
         setModelMenuOpen(true);
@@ -1862,11 +1909,14 @@ export function ComposerInput({
           {attachmentPreview}
           <div className="lens-composer-line">
             <PlusMenu after={afterMenuRef} />
-            <div className="lens-composer-write">{composerInput}</div>
+            <div className="lens-composer-write">
+              {frame?.small ? <div ref={frame.lineRef} className="lens-composer-line-says" hidden={hasDraftContent} /> : null}
+              {composerInput}
+            </div>
             {actionOwner ? (
-              <span ref={voiceRef} key={actionOwner} className="lens-composer-voice">{draftAction?.(captureSelection)}</span>
+              <span key={actionOwner} className="lens-composer-voice">{draftAction?.(captureSelection)}</span>
             ) : null}
-            <span className="lens-composer-send-slot">{sendButton}</span>
+            <span className="lens-composer-send-slot">{frame?.small ? <RoomAroundSend /> : null}{sendButton}</span>
           </div>
           {voicePreview}
           {mentions.status}
@@ -1886,6 +1936,7 @@ export function ComposerInput({
         {modelChip}
         {terminalDoor && <TerminalDoorButton door={terminalDoor} phone />}
       </>, phoneTitle.target)}
+      {phone && <div ref={setCueSeat} className="lens-phone-cue-seat" />}
       {planBar}
       {imageFileInput}
       {!phone && composerInput}
@@ -1899,6 +1950,7 @@ export function ComposerInput({
         ref={setChromeRow}
         className="lens-composer-chrome u-row"
         data-phone-composer={phone || undefined}
+        data-speaking={phone && phoneDraftActionActive ? "" : undefined}
         data-fold-level={foldLevel}
       >
         <AttachmentMenu
@@ -1912,12 +1964,11 @@ export function ComposerInput({
           onInsertChannel={!disabled ? () => insertTokenAtCaret("#") : undefined}
           onOpenCommands={(commandCatalog || (phone && !disabled)) && !submissionUnavailable ? openCommandMenu : undefined}
           title={attachTitle}
-          phoneControls={phone ? (
-            <div className="lens-composer-phone-controls">
-              {customAddOnChips}
-              {overflow}
-            </div>
-          ) : null}
+          phoneControls={phone ? <>
+            {usageRingShown && <div className="lens-phone-tool"><span>Context and limits</span><UsageRing /></div>}
+            {customAddOnChips.length > 0 && <div className="lens-composer-phone-controls">{customAddOnChips}</div>}
+            {overflow}
+          </> : null}
         />
         {phone ? composerInput : (
           <>
@@ -1938,18 +1989,13 @@ export function ComposerInput({
         )}
         {!phone && actionOwner && <Fragment key={actionOwner}>{draftAction?.(captureSelection)}</Fragment>}
         <span className="lens-composer-send-slot">
-          {phone && actionOwner && (phoneDraftActionActive || hasDraftContent || (!showStop && !hasPendingContent)) ? (
-            <PhoneDraftActionActive.Provider key={actionOwner} value={setPhoneDraftActionActive}>
-              <PhoneDraftActionFallback.Provider
-                value={hasDraftContent || (!phoneDraftActionActive && (showStop || hasPendingContent)) ? null : sendButton}
-              >
-                {draftAction?.(captureSelection) ?? (!hasDraftContent ? sendButton : null)}
-              </PhoneDraftActionFallback.Provider>
-            </PhoneDraftActionActive.Provider>
-          ) : null}
-          {(!phone || !actionOwner || hasDraftContent || (!phoneDraftActionActive && (showStop || hasPendingContent)))
-            ? sendButton
-            : null}
+          {phone ? (
+            <PhoneBoxContext.Provider value={phoneBox}>
+              <Fragment key={actionOwner}>
+                {(actionOwner ? draftAction?.(captureSelection) : null) ?? <PhoneBoxKey main={phoneBox.main} full={phoneBox.full} />}
+              </Fragment>
+            </PhoneBoxContext.Provider>
+          ) : sendButton}
         </span>
       </div>
     </PickerFeedback.Provider>
@@ -1968,22 +2014,15 @@ function PhoneAgentControls({ title, picker }: { title: PhoneTitle; picker: Reac
   const options = profile.available ? profile.modelOptions : undefined;
   const effort = options?.controls.find(control => control.role === "reasoning");
   const door = contract.core.composer.terminalDoor;
+  const level = effort?.choices.find(choice => choice.id === effort.current)?.label;
+  const line = [label, level].filter(Boolean).join(" · ");
+  const name = { className: "lens-phone-identity", mark: title.mark, title: title.title, line } as const;
   return <>
     {createPortal(agent.switcher ?
       // the header switches agents; settings sit on the current agent's row.
-      <button type="button" className="lens-phone-identity" data-agent-switch="" aria-haspopup="dialog"
-        aria-label={`Switch agent: ${title.title}`} onClick={agent.switcher.open} {...agent.switcher.swipe}>
-        {title.mark && <span aria-hidden="true">{title.mark}</span>}
-        <strong>{title.title}</strong>
-        {label && <span className="lens-phone-model"> · {label}</span>}
-        <ChevronsUpDown className="lens-phone-switch-cue" aria-hidden="true" />
-      </button> :
-      <button type="button" className="lens-phone-identity" aria-haspopup="dialog"
-        aria-expanded={!!agent.target} onClick={agent.open}>
-        {title.mark && <span aria-hidden="true">{title.mark}</span>}
-        <strong>{title.title}</strong>
-        {label && <span className="lens-phone-model"> · {label}</span>}
-      </button>, title.target)}
+      <PhonePill {...name} data-agent-switch="" aria-haspopup="dialog"
+        aria-label={`Switch agent: ${title.title}`} onClick={agent.switcher.open} {...agent.switcher.swipe} /> :
+      <PhonePill {...name} aria-haspopup="dialog" aria-expanded={!!agent.target} onClick={agent.open} />, title.target)}
     {agent.target && createPortal(<>
       {picker}
       {!feedback.menuOpen && feedback.message && <PickerError message={feedback.message} />}
@@ -2359,6 +2398,37 @@ function AttachmentMenu({
     ? SUPPORTED_ATTACHMENT_TOOLTIP
     : (unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP);
 
+  const [sheetFrom, setSheetFrom] = useState<Element | null>(null);
+  const closeSheet = () => setSheetFrom(null);
+  usePhonePreview(sheetFrom !== null, closeSheet);
+  if (phoneControls) {
+    // What goes to the text field waits until the sheet has given the focus back.
+    const rows = [
+      { label: attachmentCount > 0 ? `Add attachment (${attachmentCount})` : "Add attachment", note: attachmentNote,
+        icon: acceptsFiles ? <Paperclip /> : <ImageIcon />, run: () => void onPickImage(), now: true },
+      ...(showMentionItem ? [{ label: "Insert @ mention", note: "", icon: <AtSign />, run: onInsertMention, now: false }] : []),
+      { label: "Insert # channel", note: "", icon: <Hash />, run: onInsertChannel, now: false },
+      { label: "Insert / command", note: "", icon: <Slash />, run: onOpenCommands, now: false },
+    ];
+    return <>
+      <PhoneSign bare label="Add content" title={attachmentTitle || title} aria-haspopup="dialog" aria-expanded={sheetFrom !== null}
+        onClick={(event) => setSheetFrom(event.currentTarget)}><Plus /></PhoneSign>
+      {sheetFrom && (
+        <PhoneSheet label="Add" from={sheetFrom} onClose={closeSheet}>
+          <div className="lens-phone-more">
+            {rows.map(({ label, note, icon, run, now }) => (
+              <button type="button" key={label} className="lens-phone-tool" disabled={!run} onClick={() => {
+                closeSheet();
+                if (now) run?.();
+                else if (run) requestAnimationFrame(run);
+              }}>{icon}<span>{label}{note && <small>{note}</small>}</span></button>
+            ))}
+            {phoneControls}
+          </div>
+        </PhoneSheet>
+      )}
+    </>;
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -2385,7 +2455,6 @@ function AttachmentMenu({
           action();
         }}
       >
-        {phoneControls}
         <DropdownMenuLabel>Insert into message</DropdownMenuLabel>
         <DropdownMenuItem
           aria-label="Add attachment"
@@ -2496,10 +2565,7 @@ function ModelChip({
   const reasoningControl = modelOptions?.controls.find((control) => control.role === "reasoning");
   // The model chip may show the picked effort before a native result; the
   // option control still describes the actual model's effective selection.
-  const effortWord = presentation?.effortLabel !== undefined ? presentation.effortLabel
-    : reasoningControl?.current
-      ? reasoningControl.choices.find((choice) => choice.id === reasoningControl.current)?.label
-      : undefined;
+  const effortWord = effortInWords(presentation, reasoningControl);
   const listModelGroups =
     profile.available && typeof profile.listModelGroups === "function"
       ? profile.listModelGroups
@@ -2580,6 +2646,12 @@ function ModelChip({
   // never leave enabled model rows holding old catalogOffer values.
   useEffect(() => {
     if (!open || !chatScopedCatalog) return;
+    // A cold session can publish its first choices while the failed picker
+    // is still open. Use the new offers without issuing another request.
+    if (catalogError && profile.available && profile.modelGroups?.length && !profile.presentation?.readOnly) {
+      hasLoadedOnOpenRef.current = true;
+      setCatalogError(false);
+    }
     if (modelOptions === openedModelOptionsRef.current) return;
     openedModelOptionsRef.current = modelOptions;
     if (profile.available && profile.modelGroups !== undefined) {
@@ -2590,7 +2662,7 @@ function ModelChip({
       setGroupsStale(true);
       void refreshModels();
     }
-  }, [open, chatScopedCatalog, modelOptions, profile, refreshModels]);
+  }, [open, chatScopedCatalog, modelOptions, profile, refreshModels, catalogError]);
 
   const effectiveGroups =
     chatScopedCatalog &&
@@ -2712,11 +2784,9 @@ function ModelChip({
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusPermissionsOnOpen]);
 
-  const phoneLabel = phoneTitle && <>
-    {phoneTitle.mark && <span aria-hidden="true">{phoneTitle.mark}</span>}
-    <strong>{phoneTitle.title}</strong>
-    <span className="lens-phone-model"> · {label}</span>
-  </>;
+  const phoneName = phoneTitle && {
+    className: "lens-phone-identity", mark: phoneTitle.mark, title: phoneTitle.title, line: label,
+  };
   const agentModel = <><span>Model</span><span className="u-truncate">{label}</span></>;
   if (presentation?.readOnly && !opens) {
     if (phoneTitle?.agent) return (
@@ -2725,8 +2795,7 @@ function ModelChip({
       </div>
     );
     if (phoneTitle) return <>
-      <button type="button" className="lens-phone-identity" title={presentation.title}
-        disabled={!phoneTitle.onBrief} onClick={phoneTitle.onBrief}>{phoneLabel}</button>
+      <PhonePill {...phoneName!} onClick={phoneTitle.onBrief} />
       {warning}
     </>;
     return (
@@ -2771,9 +2840,7 @@ function ModelChip({
             {agentModel}<ChevronDown aria-hidden="true" />
           </button>
         ) : phoneTitle ? (
-          <button type="button" className="lens-phone-identity" title={presentation?.title}>
-            {phoneLabel}<ChevronDown aria-hidden="true" />
-          </button>
+          <PhonePill {...phoneName!} opens />
         ) : (
         <Button
           type="button"
@@ -2906,9 +2973,7 @@ function ModelChip({
                       const mark = modelMarkKey(group.provider, model.id, modelBrand);
                       const gap = !headed && !normalizedQuery && previousMark !== null && previousMark !== mark;
                       previousMark = mark;
-                      const versionText =
-                        model.version ??
-                        (model.id.trim().toLowerCase() !== model.label.trim().toLowerCase() ? model.id : undefined);
+                      const { name, beside } = modelRowText(model);
                       return (
                         <div key={model.id}>
                           {gap ? <div className="lens-composer-model-gap" aria-hidden /> : null}
@@ -2942,12 +3007,12 @@ function ModelChip({
                             ) : (
                               <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
                             )}
-                            <span className="lens-composer-model-name u-truncate">
-                              <Highlight text={model.label} query={normalizedQuery} />
+                            <span className="lens-composer-model-name">
+                              <Highlight text={name} query={normalizedQuery} />
                             </span>
-                            {versionText ? (
-                              <span className="lens-composer-model-id u-truncate" title={versionText}>
-                                <Highlight text={versionText} query={normalizedQuery} />
+                            {beside ? (
+                              <span className="lens-composer-model-id" title={beside}>
+                                <Highlight text={beside} query={normalizedQuery} />
                               </span>
                             ) : null}
                             {headed && (model.attachment || model.reasoning || model.tool_call) ? (
@@ -3010,14 +3075,38 @@ export function ModelMenuOptions() {
   return ownCatalog ? null : <ReasoningEffortSelect submenu />;
 }
 
-/** The permission mode in words when it is not the usual one, and not plan mode, which has its own line. */
-export function useUnusualPermission(): string | null {
+function effortInWords(
+  presentation: { effortLabel?: string | null } | undefined,
+  control: ChatModelOptionControl | undefined,
+) {
+  return presentation?.effortLabel !== undefined ? presentation.effortLabel
+    : control?.current ? control.choices.find((choice) => choice.id === control.current)?.label : undefined;
+}
+
+/** The model and how hard it thinks, in one line. */
+export function useModelInWords(): string | undefined {
+  const contract = useChatContract();
+  const profile = contract.addOns.profile;
+  if (!profile.available) return undefined;
+  const provider = profile.desiredModel?.provider ?? activeProviderFromContract(contract);
+  const effort = effortInWords(profile.presentation, profile.modelOptions?.controls.find((control) => control.role === "reasoning"));
+  return [profile.presentation?.label ?? (provider ? formatModelLabel(provider) : null), effort].filter(Boolean).join(", ");
+}
+
+/** What the agent may do by itself. Null where the chat cannot say it, and while it only plans. */
+function usePermission() {
   const profile = useChatContract().addOns.profile;
   const control = profile.available ? profile.modelOptions?.controls.find(isModeControl) : undefined;
   const current = control?.choices.find((choice) => choice.id === control.current);
-  if (!control || !current || current === planChoiceOf(control)) return null;
-  const { label, tag } = permissionCopy(current);
-  return tag ? null : label;
+  return control && current && current !== planChoiceOf(control) ? permissionCopy(current) : null;
+}
+
+export const usePermissionInWords = () => usePermission()?.label ?? null;
+
+/** The permission mode in words when it is not the usual one, and not plan mode, which has its own line. */
+export function useUnusualPermission(): string | null {
+  const permission = usePermission();
+  return permission && !permission.tag ? permission.label : null;
 }
 
 /** The search match in bold; the rest stays as it was. */
@@ -3574,6 +3663,18 @@ function formatModelLabel(provider: string): string {
 export function UsageRing() {
   const { addOns } = useChatContract();
   return addOns.telemetry ? <TelemetryUsageRing /> : <SubscriptionUsageRing />;
+}
+
+/** How full the context is, around the send key of a small chat. The plus menu says it in words. */
+function RoomAroundSend() {
+  const left = useChatContract().addOns.telemetry?.context?.remainingPercent;
+  if (left === undefined) return null;
+  return (
+    <svg className="lens-composer-room" viewBox="0 0 44 44" data-level={left <= 10 ? "danger" : left < 25 ? "warn" : undefined} aria-hidden="true">
+      <circle cx="22" cy="22" r="20.5" />
+      <circle cx="22" cy="22" r="20.5" pathLength={100} strokeDasharray={`${Math.max(0, Math.min(100, 100 - left))} 100`} transform="rotate(-90 22 22)" />
+    </svg>
+  );
 }
 
 /** In the framed composer the limits open from the plus menu, or from the words shown when little room is left. */

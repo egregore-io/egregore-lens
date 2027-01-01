@@ -6,6 +6,7 @@ import { openOverlay, requestProjectsHomeRefresh, SubagentListPopover, useAgentH
 import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime } from "@/runtime";
+import { useFrameHolds } from "@/ui/workbench/frame/surfaceHeader";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { ProjectWelcome } from "./ProjectWelcome";
 import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
@@ -27,6 +28,8 @@ import {
   type InventoryWitness,
   type WaitingRequestCatalogSnapshot,
 } from "./projectWaitingRequests";
+import { usePhonePage } from "@/lib/phoneHistory";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { useLensDesign } from "./projectDesign";
 import { ProjectsRoom } from "./ProjectsRoom";
 import "./ProjectsHome.css";
@@ -81,6 +84,9 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
 }) {
   const design = useLensDesign();
   const [expandedId, setExpandedId] = useState<string | null>(returnTo?.current?.page ?? null);
+  const phone = usePhoneLayout();
+  // Today and one project's page are two steps for Back.
+  usePhonePage("projects-room", phone && homeActive !== false ? expandedId ?? "" : null, key => setExpandedId(key || null));
   const home = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(returnTo?.current?.query ?? "");
   const [filter, setFilter] = useState<Filter>(returnTo?.current?.filter ?? "all");
@@ -302,6 +308,7 @@ export function ProjectsHome({ returnTo, projects, actions, actionsUnavailable, 
     if (design !== "deco") comeBack(home.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cards, design, homeActive, pending, returnTo]);
+  useFrameHolds("projects");
   const activeCard = shownCards.some(card => card.project.id === expandedId) ? expandedId : null;
   // C-125/C-131 / Refresh re-reads what the home shows (projects,
   // sessions, and tickets) via the owning host invalidation seam and source.

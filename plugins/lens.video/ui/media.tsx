@@ -18,8 +18,8 @@ export function useMedia(store?: VideoStorage, id?: string) {
         url = URL.createObjectURL(blob);
         set({ id, url });
       })
-      .catch(() => {
-        if (!ctl.signal.aborted) set({ id, error: "Cannot load saved media." });
+      .catch((reason) => {
+        if (!ctl.signal.aborted) set({ id, error: `Cannot open this clip. ${reason instanceof Error ? reason.message : ""}`.trim() });
       });
     return () => {
       ctl.abort();
@@ -30,8 +30,8 @@ export function useMedia(store?: VideoStorage, id?: string) {
 }
 
 async function probe(file: File, signal: AbortSignal) {
-  if (!file.size || file.size > 128 * 1024 * 1024 || !/^video\/(webm|mp4|ogg|quicktime)$/.test(file.type)) {
-    throw Error("Choose a supported video up to 128 MiB.");
+  if (!file.size || !/^video\/(webm|mp4|ogg|quicktime)$/.test(file.type)) {
+    throw Error("Choose a WebM, MP4, MOV or OGV video.");
   }
   const el = document.createElement("video");
   const url = URL.createObjectURL(file);
@@ -49,16 +49,8 @@ async function probe(file: File, signal: AbortSignal) {
     const width = el.videoWidth;
     const height = el.videoHeight;
     const frames = Math.ceil(el.duration * FPS);
-    if (
-      !width ||
-      !height ||
-      Math.max(width, height) > 4096 ||
-      !Number.isSafeInteger(frames) ||
-      frames < 1 ||
-      frames > FPS * 1800
-    ) {
-      throw Error("Choose a finite video up to 30 minutes and 4096 pixels per side.");
-    }
+    if (!width || !height || frames < 1) throw Error("There is no picture in this file.");
+    if (!Number.isSafeInteger(frames)) throw Error("This recording does not say how long it is, so it cannot be cut.");
     return { name: file.name.slice(0, 180), width, height, frames };
   } finally {
     clearTimeout(timeout);
@@ -72,9 +64,10 @@ export async function importVideoFile(
   file: File,
   store: VideoStorage,
   signal: AbortSignal,
+  progress?: (status: string) => void,
 ): Promise<Media> {
   const info = await probe(file, signal);
-  const id = await store.putMedia(file, signal);
+  const id = await store.putMedia(file, signal, (part) => progress?.(`Importing… ${Math.floor(part * 100)}%`));
   signal.throwIfAborted();
   return { ...info, id };
 }
@@ -102,7 +95,7 @@ export function ImportMedia({
     const ctl = (task.current = new AbortController());
     set("Importing…");
     try {
-      const media = await importVideoFile(file, store, ctl.signal);
+      const media = await importVideoFile(file, store, ctl.signal, set);
       if (!ctl.signal.aborted) {
         set("");
         add(media);

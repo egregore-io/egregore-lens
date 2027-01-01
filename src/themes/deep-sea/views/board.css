@@ -1,0 +1,68 @@
+/* Without a layer, as the pictures of the stages (picturePlaces.css): what lies in a layer could not reach over it. */
+.ds-board-head {
+  position: relative; z-index: 1; flex: none; display: flex; align-items: center; padding-block-start: .25rem;
+  & > h1 { flex: none; margin: 0; padding-inline-start: 1.5rem; color: var(--lens-text-primary); font-size: 2.75rem; font-weight: 540; letter-spacing: -.045em; line-height: 1.1; }
+  & > div { flex: 1; min-inline-size: 0; }
+}
+.ds-board-over { position: relative; z-index: 0; flex: none; block-size: 0; pointer-events: none; &:not(:has(~ .board-deco-page[data-flows])) { display: none; } & > canvas { position: absolute; inset: -4rem 0 auto auto; inline-size: 60%; block-size: 20rem; } }
+.lens-board-scroll.lens-board-scroll[data-look="deep-sea"] {
+  & .board-flow {
+    --board-card-face: transparent;
+    position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: stretch; gap: 0 .25rem; min-inline-size: 0; padding: .75rem 1.5rem 1.5rem;
+    & > :is(.board-stage, .board-stage-add) { min-inline-size: 0; }
+
+    /* An open stage is a bed across the whole width. Further from the end it is narrower and darker. */
+    & > .board-stage[data-open] {
+      --ds-in-by: 13%; --ds-bed: var(--ds-4);
+      order: 1; flex: 0 0 calc(100% - 2 * var(--ds-in-by)); position: relative; display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); grid-template-rows: auto auto 1fr; align-content: start; gap: 0 1.125rem; box-sizing: border-box; min-block-size: 0; margin: -1.125rem var(--ds-in-by) 0; padding: 1rem 1.25rem 2.125rem; border-radius: 22px 22px 0 0; background: var(--ds-bed); box-shadow: inset 0 1px 0 var(--ds-line), 0 -16px 30px -22px var(--ds-drop);
+      &:nth-last-child(3 of [data-open]) { --ds-in-by: 8.5%; --ds-bed: var(--ds-3); }
+      &:nth-last-child(2 of [data-open]) { --ds-in-by: 4%; --ds-bed: var(--ds-2); }
+      &:nth-last-child(1 of [data-open]) { --ds-in-by: 0%; --ds-bed: var(--ds-near); padding: 1.375rem 1.5rem 1.625rem; border-radius: 26px; box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 -20px 44px -24px var(--ds-drop), 0 30px 50px -30px var(--ds-drop); }
+      &:nth-child(1 of [data-open]) { margin-block-start: 0; }
+      &[data-drag-over="true"] { background: var(--ds-lit); }
+      & > :is(div, form, p, button) { grid-column: 2; }
+      & > .board-stage-head { grid-area: 1 / 1 / -1 / 2; position: static; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: .125rem; block-size: auto; min-block-size: 0; min-inline-size: 0; margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; box-shadow: none; & > .lens-picture { display: none; } }
+      & .board-stage-name { flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%; block-size: auto; min-block-size: 2rem; flex-wrap: wrap; padding: 0; gap: 0 .4375rem; font-size: var(--lens-text-base); text-align: start; & > b { font-size: 1.375rem; font-weight: 540; letter-spacing: -.03em; } & > .board-stage-words { flex: 0 1 auto; overflow: visible; line-height: 1.25; white-space: normal; overflow-wrap: break-word; } & > .board-stage-words { order: 2; } & > svg:last-child { order: 1; margin-inline-start: 0; rotate: 180deg; } }
+      & :is(.board-stage-name, .board-stage-name > :is(.board-stage-words, svg), .lens-board-quick-add-btn, .lens-board-column-menu) { color: var(--lens-text-secondary); }
+      & .board-stage-name > b { color: var(--lens-text-primary); }
+      & .board-stage-name:hover:enabled { background: none; & > .board-stage-words { text-decoration: underline; text-underline-offset: 4px; } }
+      &:nth-last-child(2 of [data-open]) .board-stage-name > b { font-size: 1.75rem; }
+      &:nth-last-child(1 of [data-open]) .board-stage-name { font-size: var(--lens-text-lead); & > b { font-size: 2.25rem; letter-spacing: -.04em; } }
+    }
+
+    /* Three beside each other; all of them below each other. */
+    & .board-stage-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem 1rem; padding: 0; &[data-all] { display: block; } &:empty::before { content: "Nothing here"; color: var(--lens-text-muted); font-size: var(--lens-text-sm); } }
+    & .board-stage-slot { padding: 0; contain: none; }
+    & .board-stage-cards[data-all] .board-stage-slot { padding-block-end: .5rem; }
+    & .board-stage-all { justify-self: start; margin-block-start: .375rem; padding: .4375rem 0; border-radius: 0; background: none; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--ds-line); text-underline-offset: 4px; &:hover { color: var(--lens-text-primary); } }
+    & .board-card { border-radius: 12px; background: none; box-shadow: none; &:hover { background: color-mix(in srgb, var(--ds-lit) 55%, transparent); box-shadow: none; } &[data-selected] { box-shadow: inset 0 0 0 2px var(--lens-accent); } & .board-card-words > b { font-weight: 400; line-height: 1.35; } }
+    & > .board-stage:nth-last-child(2 of [data-open]) .board-card { border-radius: 15px; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-edge); &:hover { background: var(--ds-lit); } &[data-selected] { box-shadow: inset 0 0 0 2px var(--lens-accent); } }
+    & > .board-stage:nth-last-child(1 of [data-open]) .board-card { border-radius: 18px; background: var(--ds-lit); box-shadow: inset 0 1px 0 var(--ds-shine); &:hover { background: color-mix(in srgb, var(--ds-lit) 86%, var(--lens-accent)); } &[data-selected] { box-shadow: inset 0 0 0 2px var(--lens-accent); } & .board-card-words > b { font-size: 1.0625rem; font-weight: 540; letter-spacing: -.015em; } }
+
+    /* The closed ones are a line on the ground, and still take a ticket. */
+    &[data-folds][data-folds]::before { content: "Further down"; order: 2; flex: 0 0 auto; align-self: center; margin: 1rem .5rem 0 .5rem; color: var(--lens-text-muted); font-size: var(--lens-text-sm); }
+    & > .board-stage:not([data-open]) {
+      order: 3; flex: 0 1 auto; align-self: center; min-block-size: 0; margin-block-start: 1rem; border-radius: 99px; background: none; box-shadow: none;
+      &:is(:hover, [data-drag-over="true"]) { background: var(--ds-lit); }
+      & .board-stage-head { position: static; min-block-size: 0; margin: 0; background: none; & > .lens-picture { display: none; } }
+      & .board-stage-name { flex-direction: row; align-items: center; block-size: 2.125rem; padding: 0 .75rem; gap: .4375rem; font-size: var(--lens-text-sm); & > b { font-size: inherit; font-weight: 540; letter-spacing: 0; } & > .board-stage-words { max-inline-size: 14rem; overflow: hidden; color: var(--lens-text-secondary); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; writing-mode: horizontal-tb; } }
+      &[data-needs] .board-stage-name::after { content: ""; flex: none; inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--ds-wait); }
+    }
+    & .board-stage-add { order: 4; align-self: center; margin-block-start: 1rem; padding: 0; }
+  }
+  /* The list is drawn out in the same water. */
+  & .lens-abl-group { border-color: var(--ds-line); }
+}
+@container (max-width: 60rem) { .lens-board-scroll.lens-board-scroll[data-look="deep-sea"] .board-flow > .board-stage[data-open] { grid-template-columns: 7.5rem minmax(0, 1fr); padding-inline: .875rem; &:nth-last-child(n of [data-open]) { --ds-in-by: 5%; } &:nth-last-child(2 of [data-open]) { --ds-in-by: 2%; } &:nth-last-child(1 of [data-open]) { --ds-in-by: 0%; } } }
+/* In a narrow pane the nearest one stands on top, and its tickets below each other. */
+@container (max-width: 44rem) {
+  .ds-board-head > h1 { display: none; }
+  .lens-board-scroll.lens-board-scroll[data-look="deep-sea"] .board-flow {
+    padding-inline: .75rem;
+    & > .board-stage.board-stage[data-open] { --ds-in-by: 0%; order: 1; grid-template-columns: minmax(0, 1fr); gap: .5rem; margin-block-start: 0; margin-block-end: .625rem; padding: .875rem .875rem 1rem; border-radius: 22px; & > :is(div, form, p, button) { grid-column: 1; } & > .board-stage-head { grid-area: auto; } }
+    & > .board-stage:nth-last-child(1 of [data-open]) { order: 0; }
+    & .board-stage-cards { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    & > .board-stage:nth-last-child(-n + 2 of [data-open]) .board-stage-cards { gap: .5rem; }
+  }
+}
+@media (prefers-reduced-motion: reduce) { .lens-board-scroll[data-look="deep-sea"] .board-flow :is(.board-card, .board-stage-head) { transition: none; } }

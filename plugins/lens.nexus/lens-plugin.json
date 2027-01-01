@@ -60,6 +60,14 @@
         "listed": false
       },
       {
+        "id": "nexus-channels",
+        "label": "Channels",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      },
+      {
         "id": "nexus-jobs",
         "label": "Jobs",
         "slot": "main",
@@ -180,10 +188,38 @@
     ],
     "panePicker": [
       {
-        "id": "nexus-context",
-        "surfaceId": "nexus-context",
-        "title": "Nexus",
-        "description": "Choose a thread or agent",
+        "id": "agents",
+        "surfaceId": "nexus-agents",
+        "title": "Agents",
+        "description": "Who works, and who waits for you",
+        "icon": "Users",
+        "order": 10,
+        "hue": "violet",
+        "drawing": "hexagons",
+        "live": true,
+        "defaultRegion": "right"
+      },
+      {
+        "id": "channels",
+        "surfaceId": "nexus-channels",
+        "title": "Channels",
+        "description": "Where agents and people talk together",
+        "icon": "Hash",
+        "order": 20,
+        "hue": "blue",
+        "drawing": "waves",
+        "live": true,
+        "defaultRegion": "right"
+      },
+      {
+        "id": "jobs",
+        "surfaceId": "nexus-jobs",
+        "title": "Jobs",
+        "description": "What runs by itself, and when",
+        "icon": "RefreshCw",
+        "order": 110,
+        "atFirst": false,
+        "drawing": "dial",
         "defaultRegion": "right"
       }
     ],

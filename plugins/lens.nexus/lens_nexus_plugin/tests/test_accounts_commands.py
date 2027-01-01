@@ -703,3 +703,25 @@ async def test_resolve_member_account_metadata_bridge_only_never_calls_gateway()
     assert called_source_client is False
     assert meta is not None
     assert meta["label"] == "Work Claude"
+
+
+@pytest.mark.asyncio
+async def test_accounts_list_local_bridge_only_never_calls_gateway_when_bridge_read_is_unavailable():
+    gateway_called = False
+
+    async def fail_nexus():
+        nonlocal gateway_called
+        gateway_called = True
+        raise AssertionError("an off Gateway must not be asked for this computer's accounts")
+
+    async def bridge_unavailable(_method: str, _params: dict):
+        return None
+
+    cmds = AccountsManagerCommands(
+        fail_nexus,
+        local_bridge_only=lambda: True,
+        local_bridge_read=bridge_unavailable,
+    )
+    listed = await cmds.accounts_list()
+    assert listed == {"accounts": [], "providerAvailable": False, "canRemove": False}
+    assert gateway_called is False

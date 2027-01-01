@@ -28,13 +28,14 @@ function fakeWindow(id) {
   return win;
 }
 
-function harness({ records = null, handOff } = {}) {
+function harness({ records = null, handOff, deferQuit } = {}) {
   let nextId = 1;
   const created = [];
   const stored = { value: records };
   const timers = [];
   const logged = [];
   const manager = createWorkbenchWindows({
+    deferQuit,
     async createWindow({ windowId, bounds, onCreated }) {
       const win = fakeWindow(++nextId);
       win.windowId = windowId;
@@ -808,4 +809,34 @@ test("closeSelf waiting on an unacknowledged dispatched inbound delivery finishe
   await assert.rejects(inbound, /in time/);
   assert.equal(await closeSelfPromise, true);
   assert.equal(closingWin.win.destroyed, true);
+});
+
+test("Keep open preserves the main window, pop-outs and live bridge until Close is chosen", async () => {
+  const { createQuitGuard } = require("./closingLens.cjs");
+  const { installGracefulBridgeQuit } = require("./bridgeShutdown.cjs");
+  const app = new EventEmitter();
+  app.quit = () => app.emit("before-quit", { preventDefault() { this.defaultPrevented = true; } });
+  let stops = 0;
+  const prompts = [];
+  const deferQuit = createQuitGuard({
+    platform: "linux", getStatus: () => ({ ownership: "supervised", pid: 47 }),
+    query: async () => ({ ok: true, workingAgents: [{}, {}] }),
+    dialog: { showMessageBox: async (options) => ({ response: prompts.push(options) - 1 }) },
+    quit: app.quit, bypass: () => false,
+  });
+  const { main, manager } = harness({ deferQuit });
+  const other = await manager.openPopout();
+  app.on("before-quit", deferQuit);
+  installGracefulBridgeQuit({
+    app, bridge: { isRunning: () => true, stopGracefully: async () => { stops++; } },
+    onQuitting: () => main.close(),
+  });
+  main.close();
+  app.quit();
+  await settle();
+  assert.deepEqual([prompts.length, prompts[0].defaultId, prompts[0].cancelId], [1, 0, 0]);
+  assert.deepEqual([stops, main.destroyed, other.win.destroyed], [0, false, false]);
+  app.quit();
+  await settle();
+  assert.deepEqual([prompts.length, stops, main.destroyed, other.win.destroyed], [2, 1, true, true]);
 });

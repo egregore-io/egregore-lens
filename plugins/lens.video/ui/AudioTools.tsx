@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { decodeSound, SoundTooLong } from "./audio";
 import { type Span, FPS, timecode } from "./cut";
 import { type Sequence, sourceFrame, trim } from "./sequence";
 import type { SpeechModelOption } from "./storage";
@@ -76,7 +77,7 @@ export function AudioTools({
     async function run() {
       if (!url) throw Error("Open the clip first.");
       const source = await fetch(url, { signal });
-      const audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await source.arrayBuffer());
+      const audio = await decodeSound(await source.blob(), 16000);
       signal.throwIfAborted();
       const count = range.end - range.start;
       const samples = new Float32Array(Math.ceil(count * 16000 / FPS));
@@ -116,9 +117,9 @@ export function AudioTools({
       set(lines);
       message(lines.length ? `Generated ${lines.length} caption line${lines.length === 1 ? "" : "s"}. Edit before applying.` : "No speech detected.");
     }
-    void run().catch(() => {
+    void run().catch((reason) => {
       if (!signal.aborted) {
-        message(cutting ? "Could not decode audio (clip may have no audio track)." : `Could not transcribe with ${model}. Check clip audio and cached offline Whisper models.`);
+        message(reason instanceof SoundTooLong ? reason.message : cutting ? "Could not decode audio (clip may have no audio track)." : `Could not transcribe with ${model}. Check clip audio and cached offline Whisper models.`);
       }
     });
     return () => ctl.abort();

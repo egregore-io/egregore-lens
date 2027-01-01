@@ -117,22 +117,18 @@ export type NexusChannelPeekRuntime = {
     body: string,
     options?: { gatewayUrl?: string },
   ): Promise<void>;
-  ctx?: {
-    nav: {
-      openSurface(
-        surfaceId: string,
-        params?: Record<string, unknown>,
-        options?: { title?: string; placement?: "tab" | "split"; regionAffinity?: "main" | "right" | "bottom" },
-      ): unknown;
-    };
-  };
+  /** The channel's chat, in the center or moved into the right rail. */
+  openChannel?(name: string, place: "main" | "right"): void;
 };
 
 export function channelPeekRuntime(ui: NexusUi): NexusChannelPeekRuntime {
   return {
     store: ui.store,
     channelLanes: ui.channelLanes,
-    ctx: ui.ctx,
+    openChannel(name, place) {
+      if (place === "main") ui.openConversation("thread", name);
+      else ui.openSideChat("thread", name, undefined, undefined, { moveToRegion: true });
+    },
     mentions: chatMentionControl,
     async send(mode, target, body, options) {
       const notify = afterChatAccepted(ui, mode, target, body);
@@ -145,7 +141,7 @@ export function channelPeekRuntime(ui: NexusUi): NexusChannelPeekRuntime {
 function parsePeekMessages(
   rows: readonly { from?: unknown; when?: unknown; summary?: unknown; body?: unknown }[],
   limit: number,
-  options?: { preferBody?: boolean; maxChars?: number },
+  options?: { operator?: string | null; preferBody?: boolean; maxChars?: number },
 ): readonly ReferencePeekMessage[] | null {
   if (!Array.isArray(rows)) return null;
   const preferBody = options?.preferBody === true;
@@ -157,7 +153,7 @@ function parsePeekMessages(
     const summaryStr = typeof row?.summary === "string" && row.summary.trim() ? row.summary : null;
     const rawText = preferBody ? (bodyStr ?? summaryStr) : (summaryStr ?? bodyStr);
     if (typeof from !== "string" || !from.trim() || typeof rawText !== "string" || !rawText.trim()) return null;
-    const unwrapped = readableMessage(rawText);
+    const unwrapped = readableMessage(rawText, from === options?.operator);
     const decoded = decodePeekMessageText(unwrapped);
     if (!decoded || !decoded.trim()) continue;
     messages.push(
@@ -262,23 +258,9 @@ export function createNexusChannelPeekSession(
             .slice(0, 3)
         : undefined;
 
-    const openPlacement = (regionAffinity: "main" | "right") => {
-      if (!runtime.ctx?.nav) return;
-      const latest = runtime.store.getSnapshot();
-      if (!liveThread(latest)) return;
-      runtime.ctx.nav.openSurface(
-        "nexus-conversation",
-        {
-          mode: "thread",
-          target: channelName,
-          ...(source.gatewayUrl ? { gatewayUrl: source.gatewayUrl } : {}),
-        },
-        {
-          title: `# ${channelName}`,
-          placement: "tab",
-          regionAffinity,
-        },
-      );
+    const openChannel = runtime.openChannel;
+    const openIn = (place: "main" | "right") => {
+      if (liveThread(runtime.store.getSnapshot())) openChannel?.(channelName, place);
     };
 
     return Object.freeze({
@@ -290,10 +272,10 @@ export function createNexusChannelPeekSession(
       canSend,
       cannotSendReason,
       send,
-      ...(runtime.ctx?.nav
+      ...(openChannel
         ? {
-            openMain: () => openPlacement("main"),
-            openRail: () => openPlacement("right"),
+            openMain: () => openIn("main"),
+            openRail: () => openIn("right"),
           }
         : {}),
     });
@@ -321,6 +303,7 @@ export function createNexusChannelPeekSession(
     const thread = liveThread(after);
     if (!thread || !Array.isArray(thread.members)) return;
     const parsed = parsePeekMessages(rows, limit, {
+      operator: after.status?.localOperatorName,
       preferBody: expanded,
       maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
     });
@@ -358,6 +341,7 @@ export function createNexusChannelPeekSession(
     if (!lane || lane.entries.length === 0) return;
     const limit = expanded ? EXPANDED_LIMIT : COMPACT_LIMIT;
     const parsed = parsePeekMessages(lane.entries, limit, {
+      operator: snapshot.status?.localOperatorName,
       preferBody: expanded,
       maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
     });
@@ -377,6 +361,7 @@ export function createNexusChannelPeekSession(
     const lane = runtime.channelLanes?.peek(source.gatewayUrl, channelName);
     if (lane && lane.entries.length > 0) {
       const parsed = parsePeekMessages(lane.entries, limit, {
+      operator: snapshot.status?.localOperatorName,
         preferBody: expanded,
         maxChars: expanded ? PEEK_TEXT_EXPANDED : PEEK_TEXT,
       });

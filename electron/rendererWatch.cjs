@@ -22,8 +22,9 @@ function watchRenderer(win, bridge, {
   now = () => performance.now(), schedule = setInterval,
 }) {
   const panes = new Set(["chat", "mockups", "projects", "project", "board", "action-board",
-    "terminal", "browser", "explorer", "settings", "agents", "extension", "page", "native", "file", "logs"]);
+    "terminal", "browser", "explorer", "settings", "agents", "extension", "page", "native", "file", "files", "pdf", "logs"]);
   const kib = n => Number.isSafeInteger(n) && n >= 0 && n <= 2 ** 32 ? n : null;
+  let open = [];
   let sample = null, sampledAt = 0, navigatedAt = 0, warned = false;
   const diagnostics = () => sample && ({ ...sample, sampleAgeMs: Math.round(now() - sampledAt),
     navigationAgeMs: Math.round(now() - navigatedAt) });
@@ -32,6 +33,7 @@ function watchRenderer(win, bridge, {
   function observe(value) {
     const activePane = panes.has(value.pane) ? value.pane : "other";
     sampledAt = now();
+    open = Array.isArray(value.open) ? [...new Set(value.open.slice(0, 12).map(one => panes.has(one) ? one : "other"))] : [];
     const changed = activePane !== sample?.activePane;
     if (changed) navigatedAt = sampledAt;
     sample = {
@@ -65,7 +67,8 @@ function watchRenderer(win, bridge, {
       summary: "Desktop responsiveness " + phase, level: phase === "recovered" ? "info" : "warn",
       duration_ms: Math.round(elapsed), outcome: phase === "recovered" ? "recovered" : "slow",
       data: { phase, contents_id: wc.id, generation, pending: bridge.pending.size,
-        bridge_buffer_bytes: bridge.child?.stdin?.writableLength ?? 0, stack },
+        bridge_buffer_bytes: bridge.child?.stdin?.writableLength ?? 0, stack,
+        active_pane: sample?.activePane ?? null, open },
     };
     process.stderr.write("[lens:watchdog] " + JSON.stringify(entry) + "\n");
     if (bridge.child) {
@@ -79,6 +82,7 @@ function watchRenderer(win, bridge, {
   wc.on("did-start-navigation", (_, url, inPlace, main) => {
     if (!main || inPlace) return;
     sample = null;
+    open = [];
     warned = false;
     if (stalled) report("navigation_during_stall", now() - beat);
     admitted = false;

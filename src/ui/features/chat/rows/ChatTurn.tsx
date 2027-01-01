@@ -1,6 +1,6 @@
 import { CopySign } from "@/ui/design/motion/CopyWords";
 import { Swaps } from "@/ui/design/motion/Swaps";
-import { readyWords, WordFade } from "@/ui/design/motion/wordFade";
+import { beginsNow, readyWords, WordFade } from "@/ui/design/motion/wordFade";
 import { withoutLookedAt } from "@/lib/lookedAt";
 import {
   useMessageAccessory,
@@ -8,7 +8,7 @@ import {
   chatItemAuthorFromMetadata,
 } from "./ChatMessageItem";
 import { memo, useContext, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Pencil, Quote, Undo2 } from "lucide-react";
+import { Ellipsis, Pencil, Quote, Undo2 } from "lucide-react";
 import { RetryConfirmation } from "../RetryConfirmation";
 import { DeliveryDoubleCheck } from "./DeliveryDoubleCheck";
 import { humanErrorMessage } from "@/lib/humanErrors";
@@ -62,6 +62,10 @@ import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
 import "./rows.css";
+import "./phoneChat.css";
+import { usePhonePreview } from "@/lib/phoneHistory";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
 
 // User turns render as right-aligned filled bubbles; assistant turns
 // render as plain markdown-shaped text on the left. Memoized so streamed
@@ -79,6 +83,8 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  /** Stays the same for as long as this is the same piece of the chat. */
+  rowId?: string;
   preview?: boolean;
   /** Draws a part of the agent's text; `draw` is how this row draws plain text. */
   drawText?: (text: string, draw: (text: string) => ReactNode) => ReactNode;
@@ -115,6 +121,7 @@ function ChatTurnImpl({
   xmlKind,
   layoutWidth,
   streaming,
+  rowId,
   preview,
   drawText,
   below,
@@ -289,10 +296,12 @@ function ChatTurnImpl({
     );
   }
   const tagsAsWritten = drawText ? true : undefined;
+  // A row can hold several pieces of plain text, with cards between them.
+  let piece = 0;
   const drawPlain = (text: string) => {
     const transformed = assistantMarkdownTransform ? assistantMarkdownTransform(text) : text;
     return (
-      <SegmentText streaming={streaming === true || metadata?.markdownSettled === false}>
+      <SegmentText streaming={streaming === true || metadata?.markdownSettled === false} id={rowId && `${rowId}/${piece++}`} began={timestamp}>
         {streaming ? (
           <StreamingAssistantText
             components={assistantMarkdownComponents}
@@ -420,6 +429,7 @@ function areChatTurnPropsEqual(prev: Props, next: Props): boolean {
     prev.xmlKind === next.xmlKind &&
     prev.layoutWidth === next.layoutWidth &&
     prev.streaming === next.streaming &&
+    prev.rowId === next.rowId &&
     prev.preview === next.preview &&
     prev.drawText === next.drawText &&
     prev.below === next.below &&
@@ -472,11 +482,13 @@ function ForkSigil({ className = "" }: { className?: string }) {
 }
 
 /** The words of an answer. While it is written the new ones fade in, and the last of them still do when it is done. */
-function SegmentText({ streaming, children }: { streaming: boolean; children: ReactNode }) {
+function SegmentText({ streaming, id, began, children }: { streaming: boolean; id?: string; began?: number | null; children: ReactNode }) {
   const place = useRef<HTMLDivElement>(null);
   const fade = useRef<WordFade | null>(null);
+  const fresh = useRef<boolean>();
   useLayoutEffect(() => {
-    if (streaming && place.current) fade.current ??= new WordFade(place.current);
+    fresh.current ??= beginsNow(id, began);
+    if (streaming && place.current) fade.current ??= new WordFade(place.current, fresh.current);
     fade.current?.set(streaming);
     if (!streaming && place.current) readyWords(place.current);
   }, [streaming]);
@@ -595,6 +607,9 @@ function UserBubble({
     : status === "delivered" ? "Delivered"
     : status === "in_context" ? <DeliveryDoubleCheck />
     : "✓";
+  const isUndeliveredStatus =
+    status === "not_delivered" || status === "failed" || status === "unconfirmed";
+  const undeliveredDate = isUndeliveredStatus ? formatPriorDayDateTime(timestamp) : null;
   const statusTooltip = deliveryReason
     ? humanErrorMessage(deliveryReason, "")
     : status === "in_context"
@@ -660,6 +675,7 @@ function UserBubble({
           >
             <span className={statusIsCheckmark ? "lens-chat-user-delivery-check" : "lens-chat-user-delivery-label"}>
               <Swaps name={`${status}/${waitingLabel ?? ""}`} way="fades" at="end">{statusLabel}</Swaps>
+              {undeliveredDate ? ` · ${undeliveredDate}` : ""}
               {!statusIsCheckmark && !peerWaiting && !stoppedAfterSend && deliveryReason ? ` · ${humanErrorMessage(deliveryReason, "")}` : ""}
             </span>
             {handleResend && resendKey ? (
@@ -784,6 +800,10 @@ function TurnActionRow({
     null,
   );
   const [copied, setCopied] = useState(false);
+  const phone = usePhoneLayout();
+  const [moreFrom, setMoreFrom] = useState<Element | null>(null);
+  const closeMore = () => setMoreFrom(null);
+  usePhonePreview(moreFrom !== null, closeMore);
   const timestampLabel = formatMessageTimestamp(timestamp);
   const branchActionDisabled = branchDisabled ?? disabled;
   if (!accessory && !onQuote && !onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
@@ -812,6 +832,41 @@ function TurnActionRow({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
+
+  if (phone) {
+    // Three signs one uses, and the rest by name.
+    const rest = [
+      { label: "Edit message", icon: <Pencil />, action: "edit" as const, fn: onEdit, off: editDisabled, why: editDisabledReason },
+      { label: "Undo this turn", icon: <Undo2 />, action: "undo" as const, fn: onUndo, off: disabled, why: disabledReason },
+      { label: "Branch conversation from here", icon: <ForkSigil />, action: "branch" as const, fn: onBranch, off: branchActionDisabled, why: branchDisabledReason },
+    ].filter(({ fn }) => fn);
+    return (
+      <div className="lens-chat-action-row u-row" data-align={align} data-has-voice={accessory ? "true" : undefined}>
+        {onCopy && <TurnActionButton disabled={false} title={copied ? "Copied message" : "Copy message"} onClick={() => void copy()}>
+          <CopySign copied={copied} className="lens-chat-action-icon" />
+        </TurnActionButton>}
+        {onQuote && <TurnActionButton ariaLabel="Quote message" disabled={false} title="Quote" onClick={onQuote}>
+          <Quote className="lens-chat-action-icon" />
+        </TurnActionButton>}
+        {accessory}
+        {(rest.length > 0 || timestampLabel) && <TurnActionButton ariaLabel="More for this message" disabled={busyAction !== null} title="More"
+          onClick={(event) => setMoreFrom(event.currentTarget)}>
+          {busyAction ? <Spinner className="lens-chat-action-icon lens-chat-spin" /> : <Ellipsis className="lens-chat-action-icon" />}
+        </TurnActionButton>}
+        {moreFrom && (
+          <PhoneSheet label={timestampLabel ?? "Message"} quiet from={moreFrom} onClose={closeMore}>
+            <div className="lens-phone-more">
+              {rest.map(({ label, icon, action, fn, off, why }) => (
+                <button type="button" key={label} className="lens-phone-tool" disabled={off} onClick={() => { closeMore(); void run(action, fn); }}>
+                  {icon}<span>{label}{off && why && <small>{why}</small>}</span>
+                </button>
+              ))}
+            </div>
+          </PhoneSheet>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="lens-chat-action-row u-row" data-align={align} data-has-voice={accessory ? "true" : undefined}>
@@ -908,6 +963,43 @@ const messageTimestampFormatter = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+const priorDayTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const priorYearTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function formatPriorDayDateTime(timestamp?: number | null): string | null {
+  if (
+    typeof timestamp !== "number" ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= 1e12
+  ) {
+    return null;
+  }
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return null;
+  }
+  return date.getFullYear() !== now.getFullYear()
+    ? priorYearTimestampFormatter.format(date)
+    : priorDayTimestampFormatter.format(date);
+}
+
 function formatMessageTimestamp(timestamp?: number | null): string | null {
   if (
     typeof timestamp !== "number" ||
@@ -916,7 +1008,7 @@ function formatMessageTimestamp(timestamp?: number | null): string | null {
   ) {
     return null;
   }
-  return messageTimestampFormatter.format(new Date(timestamp));
+  return formatPriorDayDateTime(timestamp) ?? messageTimestampFormatter.format(new Date(timestamp));
 }
 
 function TurnActionButton({

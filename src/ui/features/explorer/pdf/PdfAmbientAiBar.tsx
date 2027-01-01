@@ -141,7 +141,7 @@ export function PdfAmbientAiBar({
           disabled={busy || !hasAgent}
           placeholder={
             activeTarget
-              ? `Ask @${activeTarget.label} about this PDF… · ⌘K`
+              ? `Ask @${activeTarget.label} about this PDF… · Ctrl K`
               : deliveryUnavailableReason || "Link an agent to ask about this PDF…"
           }
           aria-label="Ask AI about this PDF"

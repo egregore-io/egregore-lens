@@ -88,6 +88,7 @@ it("drops late answers after a change or after closing", async () => {
   const pending: ((value: unknown) => void)[] = [];
   const publish = watch(vi.fn(() => new Promise((resolve) => pending.push(resolve))));
   changed();
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
   pending[0]!(inventory(account));
   await Promise.resolve();
   close();

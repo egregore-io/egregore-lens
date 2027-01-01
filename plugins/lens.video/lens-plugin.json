@@ -40,11 +40,23 @@
         "listed": false
       }
     ],
+    "fileEditors": [
+      {
+        "id": "video",
+        "title": "Video",
+        "extensions": [".mp4", ".webm", ".mov", ".ogv"],
+        "binaryCapable": false,
+        "surface": "video"
+      }
+    ],
     "panePicker": [
       {
         "id": "video",
         "title": "Video",
         "surfaceId": "video",
+        "order": 90,
+        "hue": "orange",
+        "drawing": "rays",
         "defaultRegion": "main",
         "defaultPlacement": "tab"
       }

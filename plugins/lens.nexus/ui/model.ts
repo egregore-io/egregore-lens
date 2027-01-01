@@ -76,6 +76,8 @@ export type NexusMember = {
   subagents?: readonly NexusSubagent[];
   /** Shared foreground-turn activity flag from Nexus. */
   turnActive?: boolean;
+  compacting?: boolean;
+  compactingSince?: number | null;
   /** Count of live non-subagent background processes/tasks from Nexus. */
   backgroundTasks?: number;
 };
@@ -130,6 +132,8 @@ export type NexusRuntime = {
   subagents?: readonly NexusSubagent[];
   /** Shared foreground-turn activity flag from Nexus. */
   turnActive?: boolean;
+  compacting?: boolean;
+  compactingSince?: number | null;
   /** Count of live non-subagent background processes/tasks from Nexus. */
   backgroundTasks?: number;
 };

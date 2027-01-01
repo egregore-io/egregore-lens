@@ -3,7 +3,8 @@
  *
  * Captures:
  * - Click/keypress to next visible paint frame (`interaction_paint`) on interactive controls
- * - UI main-thread long tasks > 50 ms (`ui_stall`) via PerformanceObserver
+ * - UI main-thread long tasks > 50 ms (`ui_stall`) via PerformanceObserver, with the open page and the last press
+ * - Slow page switches (`pane_first_paint`): from, to, and the time until the new page is finished
  * - Explicit helpers for per-pane first paint (`pane_first_paint`), history page loads
  *   (`history_load`), and agent launch/resume readiness (`lifecycle_ready`)
  *
@@ -12,6 +13,7 @@
 
 import { flushLensPerfMarks, recordLensPerfMark } from "./perfMarks";
 import { logRendererEvent } from "./rendererLog";
+import { layerName } from "./windowLayers";
 
 const INTERACTIVE_SELECTOR =
   "button, a, input, textarea, select, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [data-lens-pane]";
@@ -146,6 +148,64 @@ function controlName(el: Element): string | undefined {
   const action = el.getAttribute("data-frame-action");
   if (action && PANE_ACTIONS.has(action)) return `pane-${action}`;
   return CONTROLS.find(([selector]) => el.matches(selector))?.[1];
+}
+
+type Press = Readonly<{ name: string; at: number }>;
+let lastPress: Press | null = null;
+let clickListener: ((event: Event) => void) | null = null;
+let switchWatch = 0;
+let skippedFrames = 0;
+let skippedFramesMs = 0;
+
+const PAGE_NAME_RE = /^[a-z][a-z-]{0,31}$/;
+const PAGE_CHANGE_WAIT_MS = 500;
+const PAGE_FINISH_WAIT_MS = 3000;
+const PAGE_SWITCH_SLOW_MS = 50;
+/** Shorter than two frames at 60 Hz. */
+const QUIET_FRAME_MS = 25;
+const QUIET_FRAMES = 3;
+
+/** The page in the centre by the program's own name for it: a kind of tab, or a tab of a project. Never a title. */
+function openPage(): string {
+  const shown = (el: Element) => !el.closest("[hidden],[inert]");
+  for (const frame of document.querySelectorAll("[data-region='main'] [data-surface-kind]")) {
+    if (!shown(frame)) continue;
+    const kind = frame.getAttribute("data-surface-kind") ?? "";
+    if (!PAGE_NAME_RE.test(kind)) return "other";
+    const tab = frame.querySelector("#project-dashboard-panel")?.getAttribute("aria-labelledby")?.replace(/^project-dashboard-tab-/, "");
+    return tab ? `${kind}/${PAGE_NAME_RE.test(tab) ? tab : "other"}` : kind;
+  }
+  return "none";
+}
+
+/** Follows the frames after a press until the page in the centre has changed and the window is quiet again. */
+function watchPageSwitch(press: Press, from: string): void {
+  if (typeof requestAnimationFrame !== "function") return;
+  const watch = ++switchWatch;
+  const epoch = paintEpoch;
+  let previous = performance.now();
+  let changedAt: number | null = null;
+  let longestFrame = 0;
+  let quiet = 0;
+  const step = () => {
+    if (watch !== switchWatch || epoch !== paintEpoch) return;
+    const now = performance.now();
+    const frame = now - previous;
+    previous = now;
+    longestFrame = Math.max(longestFrame, frame);
+    if (changedAt === null) {
+      if (openPage() !== from) changedAt = now;
+      else if (now - press.at < PAGE_CHANGE_WAIT_MS) return void requestAnimationFrame(step);
+      else return;
+    }
+    quiet = frame <= QUIET_FRAME_MS ? quiet + 1 : 0;
+    if (quiet < QUIET_FRAMES && now - press.at < PAGE_FINISH_WAIT_MS) return void requestAnimationFrame(step);
+    if (longestFrame < PAGE_SWITCH_SLOW_MS && changedAt - press.at < PAGE_SWITCH_SLOW_MS) return;
+    recordPaneFirstPaint(openPage(), now - press.at, {
+      details: { from, press: press.name, changed_ms: Math.round(changedAt - press.at), longest_frame_ms: Math.round(longestFrame) },
+    });
+  };
+  requestAnimationFrame(step);
 }
 
 let installed = false;
@@ -437,6 +497,7 @@ function scheduleAfterPaint(callback: () => void): void {
 
 function scheduleTypingKeyPaint(event: Event): void {
   const { startedAt, handlerStart, queueWaitMs } = measureEventStart(event);
+  lastPress = { name: "typing", at: startedAt };
   const ctx = captureTypingContext(event.target);
   scheduleAfterPaint(() => {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -453,8 +514,13 @@ function scheduleTypingKeyPaint(event: Event): void {
 
 function scheduleInteractionPaint(trigger: "click" | "keydown", event: Event): void {
   const info = describeInteractiveTarget(event.target);
-  if (!info) return;
   const { startedAt, handlerStart, queueWaitMs } = measureEventStart(event);
+  if (!info) {
+    // Beside every control, for example next to a pop-up to close it: the layer that took the press.
+    if (trigger === "click" && event.target instanceof Element) lastPress = { name: `beside:${layerName(event.target)}`, at: startedAt };
+    return;
+  }
+  lastPress = { name: info.control ?? info.role, at: startedAt };
   const traceId = mintClientTraceId();
   const surface = viewportSurface();
   scheduleAfterPaint(() => {
@@ -486,6 +552,11 @@ export function installResponsivenessObserver(): void {
   pointerListener = (event: Event) => {
     scheduleInteractionPaint("click", event);
   };
+  // A page changes on the click, after the button is let go.
+  clickListener = (event: Event) => {
+    const info = describeInteractiveTarget(event.target);
+    if (info) watchPageSwitch({ name: info.control ?? info.role, at: measureEventStart(event).startedAt }, openPage());
+  };
   keyListener = (event: Event) => {
     if (isTextInputTarget(event.target)) {
       scheduleTypingKeyPaint(event);
@@ -501,6 +572,7 @@ export function installResponsivenessObserver(): void {
     if (document.visibilityState === "hidden") flushOnHide();
   };
   document.addEventListener("pointerdown", pointerListener, { capture: true, passive: true });
+  document.addEventListener("click", clickListener, { capture: true, passive: true });
   document.addEventListener("keydown", keyListener, { capture: true, passive: true });
   window.addEventListener("pagehide", pageHideListener);
   document.addEventListener("visibilitychange", visibilityListener);
@@ -530,9 +602,17 @@ export function installResponsivenessObserver(): void {
         if (diagSwitchOn("lens.diagnostics.loaf")) {
           loafObserver = new PerformanceObserver((list) => {
             const nowMs = Date.now();
-            if (nowMs - lastLoafLogAt < 1000) return;
-            for (const raw of list.getEntries()) {
-              if (raw.duration < 50) continue;
+            const slow = list.getEntries().filter((entry) => entry.duration >= 50);
+            if (!slow.length) return;
+            // One a second is written down, the slowest; the others are counted.
+            const logged = nowMs - lastLoafLogAt < 1000 ? null : slow.reduce((a, b) => (b.duration > a.duration ? b : a));
+            for (const raw of slow) {
+              if (raw === logged) continue;
+              skippedFrames += 1;
+              skippedFramesMs += raw.duration;
+            }
+            if (logged) {
+              const raw = logged;
               const entry = raw as PerformanceEntry & {
                 blockingDuration?: number;
                 renderStart?: number;
@@ -554,6 +634,10 @@ export function installResponsivenessObserver(): void {
                 typeof entry.styleAndLayoutStart === "number" && entry.styleAndLayoutStart > 0
                   ? Math.max(0, Math.round(entry.startTime + entry.duration - entry.styleAndLayoutStart))
                   : undefined;
+              // Before the drawing began: scripts, and what the browser did besides them.
+              const beforeRenderMs = entry.renderStart ? Math.max(0, Math.round(entry.renderStart - entry.startTime)) : undefined;
+              const renderMs = entry.renderStart && entry.styleAndLayoutStart
+                ? Math.max(0, Math.round(entry.styleAndLayoutStart - entry.renderStart)) : undefined;
               lastLoafLogAt = nowMs;
               const details = {
                 surface: viewportSurface(),
@@ -561,6 +645,11 @@ export function installResponsivenessObserver(): void {
                 blocking_ms: Math.round(entry.blockingDuration ?? 0),
                 script_ms: scriptMs,
                 ...(styleAndLayoutMs !== undefined ? { layout_ms: styleAndLayoutMs } : {}),
+                ...(beforeRenderMs !== undefined ? { before_render_ms: beforeRenderMs } : {}),
+                ...(renderMs !== undefined ? { render_ms: renderMs } : {}),
+                page: openPage(),
+                ...(lastPress ? { press: lastPress.name, since_press_ms: Math.max(0, Math.round(entry.startTime - lastPress.at)) } : {}),
+                ...(skippedFrames ? { skipped: skippedFrames, skipped_ms: Math.round(skippedFramesMs) } : {}),
                 ...(topScript?.sourceURL ? { source: shortSourceName(topScript.sourceURL) } : {}),
                 ...(topScript?.sourceFunctionName ? { fn: topScript.sourceFunctionName.slice(0, 64) } : {}),
                 ...(topScript?.invoker ? { invoker: topScript.invoker.slice(0, 64) } : {}),
@@ -576,7 +665,8 @@ export function installResponsivenessObserver(): void {
                 trace_id: mintClientTraceId(),
                 details: { entry_name: "long-animation-frame", ...details },
               });
-              break;
+              skippedFrames = 0;
+              skippedFramesMs = 0;
             }
           });
           loafObserver.observe({ type: "long-animation-frame", buffered: false });
@@ -644,6 +734,9 @@ export function resetResponsivenessObserverForTest(): void {
   if (keyListener && typeof document !== "undefined") {
     document.removeEventListener("keydown", keyListener, { capture: true });
   }
+  if (clickListener && typeof document !== "undefined") {
+    document.removeEventListener("click", clickListener, { capture: true });
+  }
   if (pageHideListener && typeof window !== "undefined") {
     window.removeEventListener("pagehide", pageHideListener);
   }
@@ -666,6 +759,10 @@ export function resetResponsivenessObserverForTest(): void {
   }
   pointerListener = null;
   keyListener = null;
+  clickListener = null;
+  lastPress = null;
+  skippedFrames = 0;
+  skippedFramesMs = 0;
   pageHideListener = null;
   visibilityListener = null;
   longTaskObserver = null;

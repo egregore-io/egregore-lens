@@ -1,6 +1,7 @@
 // Pieces shared by the Jobs pages: status pills, the job table, the
 // kind/search/agent filters, the back link and schedule wording. Built on the
 // Nexus page kit; nothing here talks to the backend.
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import type { ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronRight, Globe, HardDrive, History, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Button, Select } from "@lens/plugin";
@@ -65,7 +66,7 @@ export function dayStamp(stamp: string | null, joiner = " · "): string {
   if (!stamp) return "—";
   const date = new Date(stamp);
   if (Number.isNaN(date.getTime())) return stamp;
-  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const time = timeOfDay(date);
   const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((start(date) - start(new Date())) / DAY);
   const day = days === 0 ? "Today" : days === 1 ? "Tomorrow" : days === -1 ? "Yesterday"

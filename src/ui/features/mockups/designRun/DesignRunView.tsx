@@ -65,6 +65,7 @@ import {
   useWholeScreenRightHosted,
   WholeScreenLeftTab,
   WholeScreenRightTab,
+  WindowSide,
 } from "@/ui/workbench/wholeScreen";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { MockupReviewHost } from "../MockupReviewHost";
@@ -1772,17 +1773,19 @@ export function DesignRunView(props: DesignRunViewProps) {
     </div>
   ) : null;
   const inspector = editing && !compact ? (
-    <EditPanel info={editInfo} draft={draft} ctx={changeCtx} lens={lensColours}
-      fromNote={fromNote ? { number: fromNote.number, text: fromNote.body } : null} count={draft.ops.length}
-      onChange={change} onRevertSection={(section) => editInfo && setDraft(revertSection(draft, editInfo.selector, section))}
-      onSelect={(selector) => selectElement({ selector })}
-      onClose={() => setTool("look")}
-      onBackToNotes={() => {
-        setTool("look");
-        setRailed(false);
-        setNotesOpen(true);
-      }}
-      onSave={() => setSheet({ kind: "save" })} />
+    <WindowSide id="edit" label="Edit">
+      <EditPanel info={editInfo} draft={draft} ctx={changeCtx} lens={lensColours}
+        fromNote={fromNote ? { number: fromNote.number, text: fromNote.body } : null} count={draft.ops.length}
+        onChange={change} onRevertSection={(section) => editInfo && setDraft(revertSection(draft, editInfo.selector, section))}
+        onSelect={(selector) => selectElement({ selector })}
+        onClose={() => setTool("look")}
+        onBackToNotes={() => {
+          setTool("look");
+          setRailed(false);
+          setNotesOpen(true);
+        }}
+        onSave={() => setSheet({ kind: "save" })} />
+    </WindowSide>
   ) : null;
   const phoneEdit = editing && compact && phoneSheet === "edit" && editInfo ? (
     <PhoneEditSheet info={editInfo} draft={draft} ctx={changeCtx} lens={lensColours} count={draft.ops.length}

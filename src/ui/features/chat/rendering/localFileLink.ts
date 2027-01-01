@@ -3,7 +3,7 @@
 // rewrite that links bare paths. The references registry and the link
 // renderer both read these.
 import { addressPathOf, isAbsolutePath, pathOfAddress } from "@/files/paths";
-import { markdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
+import { readMarkdownCodeRanges } from "@/ui/features/references/markdownCodeRanges";
 import {
   parseProjectPageLink,
   projectPageRefHref,
@@ -344,11 +344,12 @@ function transformMarkdownContent(
   content: string,
   linkifyBare: boolean,
   provenance: boolean,
+  ranges = readMarkdownCodeRanges(content).ranges,
+  opaqueStack: string[] = [],
 ): string {
-  const opaqueStack: string[] = [];
   let result = "";
   let at = 0;
-  for (const { start, end } of markdownCodeRanges(content)) {
+  for (const { start, end } of ranges) {
     result += processMarkdownSegment(
       content.slice(at, start),
       linkifyBare,
@@ -403,6 +404,51 @@ export function linkifyBareLocalFilePaths(
 ): string {
   if (!mayHoldLocalPath(content)) return content;
   return transformMarkdownContent(content, true, Boolean(options?.provenance));
+}
+
+/**
+ * `linkifyBareLocalFilePaths` for a text that is still being written: what lies before the last
+ * finished block is kept, and only the rest is read again. Every answer is exactly what the
+ * whole text gives. Where later text could still change the part before, the whole text is read.
+ */
+export function growingLocalFilePaths(options?: { provenance?: boolean }): (content: string) => string {
+  const provenance = Boolean(options?.provenance);
+  let done = "";
+  let doneLinked = "";
+  return (content) => {
+    if (!mayHoldLocalPath(content)) return content;
+    // A link's address may be given further down, for a link anywhere above it.
+    if (content.includes("]:") || /[\r\ufeff]/.test(content)) {
+      done = doneLinked = "";
+      return transformMarkdownContent(content, true, provenance);
+    }
+    if (!content.startsWith(done)) done = doneLinked = "";
+    const rest = content.slice(done.length);
+    const { ranges, blockStarts } = readMarkdownCodeRanges(rest);
+    const linked = doneLinked + transformMarkdownContent(rest, true, provenance, ranges);
+    const end = finishedBlocksEnd(rest, blockStarts);
+    if (end > 0) {
+      const before = ranges.filter((range) => range.end <= end);
+      const open: string[] = [];
+      const head = transformMarkdownContent(rest.slice(0, end), true, provenance, before, open);
+      // A tag, a comment or a code mark that is still open can close in what follows.
+      if (!open.length && !/[`<]/.test(rest.slice(before.at(-1)?.end ?? 0, end))) {
+        done += rest.slice(0, end);
+        doneLinked += head;
+      }
+    }
+    return linked;
+  };
+}
+
+/** Where the last block starts that no later text can join to the ones before: after an empty line, its first line whole. */
+function finishedBlocksEnd(text: string, blockStarts: readonly number[]): number {
+  for (let index = blockStarts.length - 1; index > 0; index -= 1) {
+    const start = blockStarts[index]!;
+    const line = text.lastIndexOf("\n", start - 1) + 1;
+    if (text.indexOf("\n", start) >= 0 && !text.slice(line, start).trim() && /\n[ \t]*\n$/.test(text.slice(Math.max(0, line - 200), line))) return line;
+  }
+  return 0;
 }
 
 const MARKDOWN_LINK_RE = new RegExp(

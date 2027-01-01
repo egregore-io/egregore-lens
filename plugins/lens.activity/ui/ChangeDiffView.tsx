@@ -23,6 +23,7 @@ import {
   osWindowsAvailable,
 } from "@/stores/workbench/windows/osWindows";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { useSideInRail, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { popOutTab } from "@/ui/workbench/windows/tabTransfer";
 import {
@@ -118,6 +119,7 @@ export function ChangeDiffView({
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentFocus, setCommentFocus] = useState<ChangeCommentFocus | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const sideInRail = useSideInRail();
   const [notesAt, setNotesAt] = useState(readNotesAt);
 
   useSurfaceHeader(standalone ? null : DIFF_RAIL_HEADER);
@@ -601,7 +603,7 @@ export function ChangeDiffView({
       ) : null}
 
       <div className="chg-dfh">
-        {!standalone && orderedFiles.length > 0 ? (
+        {!standalone && !sideInRail && orderedFiles.length > 0 ? (
           <button
             type="button"
             className={`chg-ic chg-df-files${isPopout ? " is-always" : ""}`}
@@ -747,22 +749,24 @@ export function ChangeDiffView({
           </div>
 
           {commentsOpen && commentsPort ? (
-            <div className="chg-df-panel">
-              <ChangeCommentsPanel
-                projectId={projectId}
-                commentsPort={commentsPort}
-                delivery={commentDelivery}
-                changeThreads={codeComments.changeThreads}
-                otherThreads={codeComments.otherThreads}
-                focus={commentFocus}
-                error={codeComments.error}
-                onSelectThread={handleSelectThread}
-                onClearFocus={() => setCommentFocus(null)}
-                onClose={closeComments}
-                onThreadStarted={handleThreadStarted}
-                dock={{ at: notesAt, onMove: moveNotes }}
-              />
-            </div>
+            <WindowSide id="comments" label="Comments" badge={codeComments.openChangeCount || null} className="chg-dfm-in" asked={commentFocus}>
+              <div className="chg-df-panel">
+                <ChangeCommentsPanel
+                  projectId={projectId}
+                  commentsPort={commentsPort}
+                  delivery={commentDelivery}
+                  changeThreads={codeComments.changeThreads}
+                  otherThreads={codeComments.otherThreads}
+                  focus={commentFocus}
+                  error={codeComments.error}
+                  onSelectThread={handleSelectThread}
+                  onClearFocus={() => setCommentFocus(null)}
+                  onClose={closeComments}
+                  onThreadStarted={handleThreadStarted}
+                  dock={sideInRail ? undefined : { at: notesAt, onMove: moveNotes }}
+                />
+              </div>
+            </WindowSide>
           ) : null}
         </div>
       </div>
@@ -808,7 +812,12 @@ export function ChangeDiffView({
         </button>
       </footer>
 
-      {drawerOpen && orderedFiles.length > 0 ? (
+      {sideInRail && orderedFiles.length > 0 ? (
+        <WindowList kind="files" label="Files">
+          <ChangeFilesTree files={orderedFiles} activePath={activePath} viewedPaths={viewedPaths} onSelectFile={selectFile} />
+        </WindowList>
+      ) : null}
+      {drawerOpen && !sideInRail && orderedFiles.length > 0 ? (
         <div
           className="chg-drawer-wrap"
           onMouseDown={(event) => {

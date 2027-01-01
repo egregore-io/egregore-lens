@@ -109,7 +109,7 @@ describe("the Files list", () => {
     show(openFiles(), rowActions({ inAgentFiles: new Set(["/repo/crew.csv"]), leaveAgentFiles: vi.fn(), hasVersions: () => false, showVersions: vi.fn() }));
     fireEvent.contextMenu(screen.getByRole("button", { name: /^crew\.csv/ }));
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
-      "Open", "Rename", "Copy path", "Remove from the agent's files", "Close",
+      "Open", "Open in rail", "Open tab", "Rename", "Copy path", "Remove from the agent's files", "Close",
     ]);
   });
 

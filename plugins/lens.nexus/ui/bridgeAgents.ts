@@ -69,6 +69,8 @@ export type BridgeRosterAgent = Readonly<{
   presence: BridgeAgentPresence;
   currentWork: string | null;
   turnActive: boolean;
+  compacting?: boolean;
+  compactingSince?: number | null;
   backgroundTasks: number;
   subagents: readonly NexusSubagent[];
   openQuestions: readonly BridgeOpenQuestion[];
@@ -224,6 +226,8 @@ function parseRosterAgent(raw: unknown): BridgeRosterAgent | null {
     presence: normalizePresence(obj.presence),
     currentWork: asNullableString(obj.currentWork),
     turnActive: Boolean(obj.turnActive),
+    compacting: typeof obj.compacting === "boolean" ? obj.compacting : undefined,
+    compactingSince: obj.compacting === true ? asNullableNumber(obj.compactingSince) : null,
     backgroundTasks: Math.max(0, Math.floor(asNumber(obj.backgroundTasks, 0))),
     subagents,
     openQuestions: parseOpenQuestions(obj.openQuestions),
@@ -455,6 +459,8 @@ export function bridgeAgentToMember(agent: BridgeRosterAgent): NexusMember {
     ...(locality.remoteName ? { remoteName: locality.remoteName } : {}),
     ...(agent.subagents.length > 0 ? { subagents: agent.subagents } : {}),
     turnActive: agent.turnActive,
+    ...(agent.compacting !== undefined ? { compacting: agent.compacting,
+      compactingSince: agent.compactingSince } : {}),
     backgroundTasks: agent.backgroundTasks,
   };
 }
@@ -493,6 +499,8 @@ export function bridgeAgentToRuntime(agent: BridgeRosterAgent): NexusRuntime | n
     ...(locality.node ? { node: locality.node } : {}),
     ...(agent.subagents.length > 0 ? { subagents: agent.subagents } : {}),
     turnActive: agent.turnActive,
+    ...(agent.compacting !== undefined ? { compacting: agent.compacting,
+      compactingSince: agent.compactingSince } : {}),
     backgroundTasks: agent.backgroundTasks,
   };
 }
@@ -583,6 +591,8 @@ export function applyBridgeAgentStatusFrame(
     "presence" in data && data.presence !== undefined
       ? normalizePresence(data.presence)
       : current.presence;
+  const compacting = nextPresence !== "offline" && nextPresence !== "errored" &&
+    (typeof data.compacting === "boolean" ? data.compacting : current.compacting);
   const nextTurnActive =
     typeof data.turnActive === "boolean"
       ? data.turnActive
@@ -654,6 +664,8 @@ export function applyBridgeAgentStatusFrame(
     presence: nextPresence,
     currentWork: nextCurrentWork,
     turnActive: nextTurnActive,
+    compacting,
+    compactingSince: compacting ? asNullableNumber(data.compactingSince) ?? current.compactingSince : null,
     backgroundTasks: nextBackgroundTasks,
     subagents: nextSubagents,
     openQuestions: nextOpenQuestions,
@@ -724,6 +736,9 @@ type BufferedAgentEvent = {
 
 export const MAX_BUFFERED_AGENT_EVENTS = 500;
 
+/** Pauses before a failed agent list is read again. */
+const READ_AGAIN_MS = [250, 1_000, 3_000, 8_000];
+
 /**
  * Single event-driven controller bridging `BridgeLiveHub` (`live.subscribe` +
  * `core.query "whoami"` + `Agent.list()`) into `NexusStore`.
@@ -733,6 +748,8 @@ export const MAX_BUFFERED_AGENT_EVENTS = 500;
  * incrementally on `live.agent_status` / `live.question` / `live.settled`.
  */
 export class BridgeAgentsController {
+  private failures = 0;
+  private again: ReturnType<typeof setTimeout> | undefined;
   private unsubscribe: (() => void) | null = null;
   private active = false;
   private rosterLoaded = false;
@@ -775,6 +792,8 @@ export class BridgeAgentsController {
 
   private invalidate(): void {
     this.generation++;
+    this.failures = 0;
+    clearTimeout(this.again);
     this.inFlight = null;
     this.active = false;
     this.rosterLoaded = false;
@@ -929,6 +948,14 @@ export class BridgeAgentsController {
     console.info("[lens.nexus] roster " + stage);
   }
 
+  /** Reads again soon. A list that was good stays in use until the last try has failed too. */
+  private failed(message: string): void {
+    const pause = READ_AGAIN_MS[this.failures++];
+    if (pause === undefined || !this.rosterLoaded) this.onFleetError(message);
+    clearTimeout(this.again);
+    if (pause !== undefined) this.again = setTimeout(() => void this.refresh(), pause);
+  }
+
   private async fetchRosterOnce(): Promise<void> {
     const generation = this.generation;
     const connectionBoot = this.hub.daemonBootId();
@@ -941,7 +968,7 @@ export class BridgeAgentsController {
       const needsWhoami = !this.viewer || (currentBootId && this.viewerBootId !== currentBootId);
       const [rawRoster, rawWhoami] = await Promise.all([
         this.listAgents().catch(error => {
-          if (current()) this.reportRoster("sdk_failed");
+          if (current()) this.reportRoster(`sdk_failed ${error?.state ?? error?.message ?? ""}`.trim());
           throw error;
         }),
         needsWhoami
@@ -959,14 +986,14 @@ export class BridgeAgentsController {
       const parsedRoster = parseBridgeAgentsRoster(rawRoster);
       if (!parsedRoster) {
         this.reportRoster("invalid_roster");
-        this.onFleetError("Could not read the agent list from Nexus.");
+        this.failed("Could not read the agent list from Nexus.");
         return;
       }
 
       const resolvedBootId = parsedRoster.livePosition.bootId || this.hub.daemonBootId() || "";
       if (this.bootId && resolvedBootId !== this.bootId) {
         this.reportRoster("live_position_mismatch");
-        this.onFleetError("The agent list belongs to a different live session. Try again.");
+        this.failed("The agent list belongs to a different live session. Try again.");
         return;
       }
       if (needsWhoami) {
@@ -975,7 +1002,7 @@ export class BridgeAgentsController {
           this.reportRoster("invalid_whoami");
           this.viewer = null;
           this.viewerBootId = "";
-          this.onFleetError("Could not confirm your identity on Nexus.");
+          this.failed("Could not confirm your identity on Nexus.");
           return;
         }
         this.viewer = parsedViewer;
@@ -986,6 +1013,8 @@ export class BridgeAgentsController {
       this.liveSeq = parsedRoster.livePosition.liveSeq;
       this.agents = [...parsedRoster.agents];
       this.rosterLoaded = true;
+      this.failures = 0;
+      clearTimeout(this.again);
 
       // Refresh remembered unknown targets: any target we just refreshed for
       // that is still absent from this fresh list stays suppressed until the next list.
@@ -1018,7 +1047,7 @@ export class BridgeAgentsController {
     } catch (error) {
       if (!current()) return;
       const detail = error instanceof Error && error.message ? error.message : String(error);
-      this.onFleetError(`Could not read the agent list (${detail}).`);
+      this.failed(`Could not read the agent list (${detail}).`);
     }
   }
 

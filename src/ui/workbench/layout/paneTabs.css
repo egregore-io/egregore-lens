@@ -41,6 +41,23 @@
   max-width: min(100%, 17.5rem);
 }
 
+/* A tab keeps its width when it comes to the front, so its neighbours stay
+   where they are: the close always has its place, and the name gets heavier
+   without getting wider. */
+.lens-pane-tabs .lens-pane-tab .lens-tab-close {
+  display: inline-flex;
+  visibility: hidden;
+}
+
+.lens-pane-tabs .lens-pane-tab:is(:hover, :focus-visible, [data-active="true"]) .lens-tab-close {
+  visibility: visible;
+}
+
+.lens-app-shell .lens-pane-tabs .lens-pane-tab.lens-pane-tab[data-active="true"] {
+  font-weight: 500;
+  -webkit-text-stroke: 0.3px currentColor;
+}
+
 /* Both locations use Button xs. Let the shared minimum grow with text. */
 .lens-pane-tabs .lens-pane-tab,
 .lens-header-side-tabs .lens-button {
@@ -84,6 +101,10 @@
   display: block;
   flex: none;
 }
+
+/* The mark of one open thing, such as the stage of a ticket: a theme shows it in place of the icon. */
+.lens-tab-sign { display: none; flex: none; }
+.lens-tab-sign-of { display: inline-flex; flex: none; align-items: center; }
 
 .lens-pane-tabs .lens-pane-tab:focus:not(:focus-visible) {
   outline: none;

@@ -172,8 +172,11 @@ it("without the rail's list its title opens the same list, and the folded rail h
   expect(screen.getByRole("button", { name: "Today", expanded: false })).toBeTruthy();
 });
 
-it("leaves both pages to a theme that draws them, and everything still works there", async () => {
-  await wearShipped("obsidian-starlight");
+/** The themes that arrange this page themselves. */
+const DRAWN = ["obsidian-starlight", "paper"];
+
+it.each(DRAWN)("leaves both pages to a theme that draws them, and everything still works there (%s)", async (theme) => {
+  await wearShipped(theme);
   render(page({ projects: [...projects, project("p4", "Mill"), project("p5", "Bridge"), project("p6", "Tower")] }));
   expect(document.querySelector(".projects-today, .projects-room-picture")).toBeNull();
   expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
@@ -195,11 +198,11 @@ it("leaves both pages to a theme that draws them, and everything still works the
   expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeTruthy();
 });
 
-it("counts what needs the person the same in a theme's own page, and draws it itself when the theme goes", async () => {
+it.each(DRAWN)("counts what needs the person the same in a theme's own page, and draws it itself when the theme goes (%s)", async (theme) => {
   const alert = { key: "a", kind: "unreachable", title: "", agent: { name: "Miller", harnessLabel: "" }, sinceMs: 1 } as const, alerts = [alert];
   const stop = registerAgentHealthSource({ getSnapshot: () => alerts, subscribe: () => () => {} });
   try {
-    await wearShipped("obsidian-starlight");
+    await wearShipped(theme);
     render(page());
     expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("Miller does not take messages")).toBeTruthy();

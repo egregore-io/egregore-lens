@@ -3,7 +3,7 @@ import { RailLine, RailLines } from "@/plugin/railLines";
 import { listRegisteredProjectIntegrations } from "@/stores/extensions";
 import { projectPluginPages } from "@/ui/extensions/projects-dashboard/projectDashboardTabs";
 import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
-import { guidesOf, isKnowledgePlace, knowledgePlace, knowledgeSection } from "@/ui/extensions/project-wiki/knowledge/guides";
+import { guidesOf, hasDocumentation, isKnowledgePlace, knowledgePlace, knowledgeSection } from "@/ui/extensions/project-wiki/knowledge/guides";
 import type { ProjectWikiKind } from "@/ui/extensions/project-wiki/projectWikiModel";
 import type { ProjectNerveIndex } from "./projectNerveIndex";
 
@@ -53,7 +53,7 @@ export function ProjectPages({ projectId, projectName, place, windowOwner, nerve
         {documents("docs", "Docs")}
         <RailLine label="Mock-ups" onOpen={onMockups} />
         {documents("reports", "Reports")}
-        {guides.length ? <RailLine label="Knowledge Base" current={Boolean(reading && !opened)} onOpen={() => read()} /> : null}
+        {guides.length || hasDocumentation(projectName) ? <RailLine label="Knowledge Base" current={Boolean(reading && !opened)} onOpen={() => read()} /> : null}
         {reading ? guides.map((guide) => (
           <div key={guide.id}>
             <RailLine indented label={guide.name} onOpen={() => read(guide.id)} />

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StrictMode } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
-import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { filesSurfaceState, readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { useToasts } from "@/stores/toasts";
 import { useFileEditing } from "./useFileEditing";
 import {
@@ -487,6 +487,32 @@ describe("useExplorerSurfaceState", () => {
     if (stale && result.current.canEditFile) chosen = (await result.current.openFileEdit(stale)).path;
     await act(async () => { done(fileResult("/repo/B.md")); });
     expect(chosen).not.toBe("/repo/A.md");
+  });
+
+  it("keeps the files it has shown in order, through going back, closing, another name and a new start", async () => {
+    const { contract } = createFilesStateHarness("files-steps");
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const steps = () => {
+      const { visited, visitedAt } = readFilesSurfaceState(contract);
+      return [visited.join(" "), visitedAt];
+    };
+    const first = renderHook(() => useExplorerSurfaceState({ instanceState: contract }));
+    for (const path of ["/a", "/b", "/b", "/c"]) await show(() => first.result.current, path);
+    expect(steps()).toEqual(["/a /b /c", 2]);
+    // One step back is no new step; another file from there drops what lay ahead.
+    act(() => contract.patch({ visitedAt: 1 }));
+    await show(() => first.result.current, "/b");
+    expect(steps()).toEqual(["/a /b /c", 1]);
+    await show(() => first.result.current, "/d");
+    expect(steps()).toEqual(["/a /b /d", 2]);
+    await act(() => first.result.current.renameOpenFile("/d", "/e"));
+    expect(steps()).toEqual(["/a /b /e", 2]);
+    // Closing leads to the neighbour, and the closed one stays behind it.
+    await act(() => first.result.current.closeOpenFile("/e"));
+    expect(steps()).toEqual([`/a /b /e ${first.result.current.activePath}`, 3]);
+    first.unmount();
+    renderHook(() => useExplorerSurfaceState({ instanceState: contract }));
+    expect(steps()[1]).toBe(3);
   });
 
   it("keeps Files state isolated by surface id", async () => {

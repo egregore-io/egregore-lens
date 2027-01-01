@@ -7,18 +7,22 @@ import { fileOf, Outdated } from "./themeFiles";
 import { SHIPPED_VIEWS } from "@/themes/views";
 
 /** Every place that a theme can draw itself. A new one is added here together with the place that asks for it. */
-export const PLACES = ["peek.ticket", "peek.agent", "peek.channel", "peek.decision", "peek.file", "board", "picture", "projects", "project.overview", "ticket", "threads", "pages", "agents", "chat.beside", "start", "window"] as const;
+export const PLACES = ["peek.ticket", "peek.agent", "peek.channel", "peek.decision", "peek.file", "board", "picture", "projects", "project.overview", "ticket", "threads", "changes", "pages", "agents", "chat.beside", "chat.end", "start", "new-pane", "access", "window"] as const;
 export type Place = (typeof PLACES)[number];
 
 export type ThemeViews = Readonly<{
   views: Partial<Record<Place, View>>;
+  /** The theme each of them comes from: the one that is on, or one that it builds on. */
+  from: Partial<Record<Place, string>>;
   /** What could not be drawn, in words for the person. Lens draws these places itself. */
   faults: readonly string[];
   /** A theme that brings views and has not been allowed to use them. */
   asks: Readonly<{ id: string; name: string; installation: string }> | null;
 }>;
 
-const NONE: ThemeViews = { views: {}, faults: [], asks: null };
+const NONE: ThemeViews = { views: {}, from: {}, faults: [], asks: null };
+/** Names the theme that draws the window, for styles: asked with `:has`, the whole window would be gone through again for every letter one writes. */
+export const WINDOW_MARK = "data-window-by-theme";
 const listeners = new Set<() => void>();
 let now = NONE;
 let worn: string | null = null;
@@ -28,7 +32,13 @@ let unwatch: (() => void)[] = [];
 function set(next: ThemeViews) {
   if (next === now) return;
   now = next;
-  if (typeof document !== "undefined") document.documentElement.toggleAttribute("data-lens-pictures", Boolean(next.views.picture));
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    root.toggleAttribute("data-lens-pictures", Boolean(next.views.picture));
+    // Lists and buttons that stand outside of the shell belong to the window too. The shell carries the same mark.
+    if (next.views.window) root.setAttribute(WINDOW_MARK, next.from.window ?? "");
+    else root.removeAttribute(WINDOW_MARK);
+  }
   listeners.forEach((tell) => tell());
 }
 const subscribe = (tell: () => void) => { listeners.add(tell); return () => void listeners.delete(tell); };
@@ -67,7 +77,7 @@ export async function loadThemeViews(runtime: Pick<LensThemesRuntime, "list" | "
   const mine = turn;
   const stillWanted = () => { if (mine !== turn) throw new Outdated(); };
   if (!id) return;
-  const views: ThemeViews["views"] = {};
+  const views: ThemeViews["views"] = {}, from: ThemeViews["from"] = {};
   const faults: string[] = [];
   let asks: ThemeViews["asks"] = null;
   const watches = new Map<string, () => void>();
@@ -82,10 +92,12 @@ export async function loadThemeViews(runtime: Pick<LensThemesRuntime, "list" | "
       for (const file of ["theme.json", "manifest.json", "theme.css"]) watch(theme, file);
       // A theme that comes with Lens brings its views ready made. They are used in the same way as everybody else's.
       if (theme.installation === "shipped") {
-        for (const [place, bring] of Object.entries(SHIPPED_VIEWS[theme.id] ?? {}) as [Place, () => Promise<View>][]) {
-          if (!views[place]) views[place] = await bring();
-          stillWanted();
-        }
+        await Promise.all((Object.entries(SHIPPED_VIEWS[theme.id] ?? {}) as [Place, () => Promise<View>][]).map(async ([place, bring]) => {
+          if (views[place]) return;
+          // One that cannot be brought takes only itself away.
+          try { views[place] = await bring(); from[place] = theme.id; } catch (error) { faults.push(`${theme.name}, ${place}: ${words(error)}`); }
+        }));
+        stillWanted();
       }
       const brings = Object.entries(theme.views ?? {});
       if (!brings.length) continue;
@@ -103,7 +115,7 @@ export async function loadThemeViews(runtime: Pick<LensThemesRuntime, "list" | "
       await Promise.all(brings.map(async ([place, name]) => {
         if (!(PLACES as readonly string[]).includes(place)) { faults.push(`${theme.name}: Lens has no place called ${place}.`); return; }
         if (views[place as Place]) return;
-        try { views[place as Place] = await compileView(fileOf("", name), read, stillWanted); }
+        try { views[place as Place] = await compileView(fileOf("", name), read, stillWanted); from[place as Place] = theme.id; }
         catch (error) { if (error instanceof Outdated) throw error; faults.push(`${theme.name}, ${name}: ${words(error)}`); }
       }));
     }
@@ -114,7 +126,7 @@ export async function loadThemeViews(runtime: Pick<LensThemesRuntime, "list" | "
   }
   stopWatching();
   unwatch = [...watches.values()];
-  set(!Object.keys(views).length && !faults.length && !asks ? NONE : { views, faults, asks });
+  set(!Object.keys(views).length && !faults.length && !asks ? NONE : { views, from, faults, asks });
 }
 
 /** A view that broke while it was drawn. Lens draws the place itself: a picture only there, everything else until the theme is loaded again. */

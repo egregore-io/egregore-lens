@@ -9,6 +9,29 @@ const reads = new Set([...require("./mobileReplica.json"), ...admission.extraRea
 const startupCommands = new Set(["plugins.interop_bootstrap", "plugins.interop_bind_frontend",
   "plugins.interop_activate", "nexus.status", "nexus.members", "nexus.runtimes", "lanes.subscribe",
   "bus.subscribe", "projects.list_projects", "profile.list", "profile.get_active_profile"]);
+// The owner chat listener admits only named bootstrap and projection reads.
+// In particular an unrecognized request cannot fall through to Python.
+const phoneReads = new Set([...startupCommands, ...reads, "nexus.set_local_bridge_mode",
+  "bus.unsubscribe", "lanes.unsubscribe", "phoneChat.status", "phoneChat.request", "phoneChat.roster",
+  "phoneChat.questions", "phoneChat.answer",
+  "comments.capabilities", "comments.discussion", "comments.board_changed"]);
+// What its pages show about agents, and what goes with a message it sends or speaks. Changing rights is not among them,
+// nor is agent_config_read: it carries the keys of an agent's own tool servers.
+const phoneAgentPages = new Set(["nexus.session_skills", "nexus.inbox_times", "nexus.inbox_marks", "nexus.mcp_grants_effective",
+  "nexus.agent_tool_requirements", "nexus.agent_config_library", "nexus.operator_profile_get",
+  "nexus.agent_auto_approve_get", "nexus.model_ready", "nexus.message_arrived", "nexus.voice_cleanup"]);
+// What the phone measured and noticed about itself.
+const phoneReports = new Set(["logs.append_perf_marks", "logs.append_nexus_events", "logs.append_renderer_events", "logs.append_interactions"]);
+// The live chat subscription brings what these watches bring elsewhere: there is nothing to start or to end.
+const phoneNeedsNoWatch = new Set(["nexus.runtime_watch", "nexus.runtime_unwatch", "nexus.hook_requests_watch", "nexus.hook_requests_unwatch",
+  "nexus.observe_park", "nexus.observe_stop"]);
+// Projects, the board and comments are the owner's own Lens data: the phone reads and changes them as a window does.
+const phoneAllows = command => phoneReads.has(command) || /^(?:projects|board|comments|activity)\.[a-z_]+$/.test(command) ||
+  phoneReports.has(command) || phoneAgentPages.has(command);
+// Pictures, mock-ups and attachments of those pages. Terminals stay on the computer.
+const phoneDesktop = new Set(["getUserHomePath", "mockupOpen", "mockupChoices", "mockupClose", "readImageDataUrl",
+  "readWorkspaceImageDataUrl", "readToolImageThumbnail", "writeImageAttachment", "writeFileAttachment",
+  "uploadAttachmentStart", "uploadAttachmentChunk", "uploadAttachmentFinish", "uploadAttachmentAbort"]);
 const sendCommands = new Set([...admission.sendCommands, ...admission.sendControls]);
 const tracedCommands = new Set(admission.sendCommands);
 
@@ -258,7 +281,27 @@ function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
     }
   }
 
+  let unsubscribeChat;
   async function invoke(command, args, signal) {
+    if (options.phoneChat && phoneNeedsNoWatch.has(command)) return { ok: true };
+    if (options.phoneChat && !phoneAllows(command)) {
+      // The name of a command only, never what came with it.
+      if (/^[a-z_]{1,24}\.[a-z_]{1,48}$/.test(command)) connectionLog("rpc_refused", { operation: command });
+      throw new Error("Unavailable on this phone.");
+    }
+    if (command.startsWith("phoneChat.")) {
+      if (closed || !options.phoneChat) throw new Error("Phone chat unavailable.");
+      if (command === "phoneChat.status") return options.phoneChat.status();
+      if (command === "phoneChat.request") return options.phoneChat.request(args, {
+        current: () => !closed && ws.readyState === ws.OPEN && Boolean(unsubscribeChat),
+        roster: () => options.phoneChat.roster(true),
+      });
+      if (command === "phoneChat.roster") return options.phoneChat.roster();
+      const peer = { current: () => !closed && ws.readyState === ws.OPEN };
+      if (command === "phoneChat.questions") return options.phoneChat.questions.pending(peer);
+      if (command === "phoneChat.answer") return options.phoneChat.questions.answer(args, peer);
+      throw new Error("Unavailable on this phone.");
+    }
     if (command === "comments.capabilities") {
       if (!bindOwnerDiscussions) throw new Error("Owner connection required.");
       discussions = await bindOwnerDiscussions(() => closed);
@@ -406,6 +449,9 @@ function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
       }
       if (read) inFlightReads.add(read);
       if (trace) peerLog(trace, "peer.invoke");
+      if (options.phoneChat && type === "desktop" && !phoneDesktop.has(command)) {
+        throw new Error("Unavailable on this phone.");
+      }
       const run = type === "desktop" ? desktop.invoke : (name, input) => invoke(name, input, read?.signal);
       result(sanitizeEnvelope(await answerInvoke(run, command, args, options.timeoutMs)));
     } catch (error) {
@@ -455,12 +501,16 @@ function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
       if (!validName(event)) return refuse();
       if (type === "unsubscribe") {
         subscriptions.delete(event);
+        if (event === "phoneChat") { unsubscribeChat?.(); unsubscribeChat = undefined; }
         if (event === changed) { unwatch?.(); unwatch = undefined; }
         if (channels.has(event)) void release(event).catch(() => {});
       } else {
         if (!subscribed) connectionLog("first_subscription", {});
         subscribed = true;
         subscriptions.add(event);
+        if (event === "phoneChat" && options.phoneChat && !unsubscribeChat) {
+          unsubscribeChat = options.phoneChat.subscribe(frame => publish(event, frame));
+        }
         if (event === changed) watchDiscussions();
       }
       if (subscriptions.size > 128) refuse();
@@ -483,6 +533,7 @@ function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
     for (const read of inFlightReads) read.abort();
     inFlightReads.clear();
     unwatch?.();
+    unsubscribeChat?.();
     subscriptions.clear();
     for (const event of channels.keys()) void release(event).catch(() => {});
     if (observedSessions) {

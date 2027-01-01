@@ -259,7 +259,7 @@
   }
 
   /* space-y-3 equivalent used in token + component tab containers */
-  .lens-explorer-stack-3 > * + * {
+  .lens-explorer-stack-3 > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
   }
 
@@ -749,7 +749,7 @@
     background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
   }
 
-  .lens-explorer-req-log-body > * + * {
+  .lens-explorer-req-log-body > :where(:not(:first-child)) {
     margin-top: var(--lens-space-2);
   }
 
@@ -826,7 +826,7 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-explorer-req-body > * + * {
+  .lens-explorer-req-body > :where(:not(:first-child)) {
     margin-top: var(--lens-space-2);
   }
 
@@ -914,7 +914,7 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-explorer-req-msg-body > * + * {
+  .lens-explorer-req-msg-body > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -1013,7 +1013,7 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-explorer-xml-tag-body > * + * {
+  .lens-explorer-xml-tag-body > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -1373,7 +1373,7 @@
     min-width: 0;
   }
 
-  .lens-explorer-dashboard > * + * {
+  .lens-explorer-dashboard > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
   }
 
@@ -1511,7 +1511,7 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-explorer-trace-mini-stack > * + * {
+  .lens-explorer-trace-mini-stack > :where(:not(:first-child)) {
     margin-top: var(--lens-space-3);
   }
 
@@ -1699,7 +1699,7 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-explorer-minichart-stack > * + * {
+  .lens-explorer-minichart-stack > :where(:not(:first-child)) {
     margin-top: var(--lens-space-2);
   }
 
@@ -1781,7 +1781,7 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-explorer-scaffold-stack > * + * {
+  .lens-explorer-scaffold-stack > :where(:not(:first-child)) {
     margin-top: var(--lens-space-2);
   }
 
@@ -1801,7 +1801,7 @@
     padding: var(--lens-space-2);
   }
 
-  .lens-explorer-scaffold-list > * + * {
+  .lens-explorer-scaffold-list > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -1934,7 +1934,7 @@
     line-height: 1.35;
   }
 
-  .lens-explorer-bp-list > * + * {
+  .lens-explorer-bp-list > :where(:not(:first-child)) {
     margin-top: calc(var(--lens-space-1) * 1.5);
   }
 
@@ -2195,7 +2195,7 @@
     color: color-mix(in srgb, oklch(98.1% 0.026 102.2) 75%, transparent);
   }
 
-  .lens-explorer-lifecycle-events > * + * {
+  .lens-explorer-lifecycle-events > :where(:not(:first-child)) {
     margin-top: var(--lens-space-2);
   }
 

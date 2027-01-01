@@ -713,7 +713,7 @@ impl BridgeService {
             return (json!({"id": id, "result": {"ok": true}}), false);
         }
 
-        if let Err(err) = self.authority.check_boot_id(identity) {
+        if let Err(err) = self.authority.verify_request(identity, req) {
             return (error_frame(id, err), false);
         }
 

@@ -1,3 +1,4 @@
+import { timeParts } from "@/ui/design/utils/dayClock";
 import "./ProjectActivityPanel.css";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { useMemo, useState } from "react";
@@ -102,9 +103,7 @@ export function formatExactActivityTime(ms: number): string {
       day: "2-digit",
       month: "short",
       year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
+      ...timeParts({ hour: "2-digit", minute: "2-digit", hour12: false }),
     }).format(new Date(ms));
   } catch {
     return new Date(ms).toISOString();

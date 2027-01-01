@@ -47,6 +47,9 @@ export function openWorkspaceFilesPane(
   layout: LayoutPort,
   options: {
     target?: FilesSeat;
+    /** Where a new pane goes when no seat is asked for. One that is open stays where it is. */
+    prefers?: FilesSeat;
+    replaceMain?: boolean;
     pickerId?: string;
     input?: SurfaceOpenInput;
     mode?: WorkspaceFilesMode;
@@ -61,6 +64,8 @@ export function openWorkspaceFilesPane(
   const phoneOpen = !options.target && !pickerId && !input && isPhoneWorkbench();
   const drawer = phoneOpen && mode === "edit";
   let target: FilesSeat | undefined = drawer ? "right" : options.target;
+  const { prefers } = options;
+  if (!target && prefers && !isPhoneWorkbench() && !findWorkspaceFilesPane(state) && !workspaceFilesSeatUnavailable(state, prefers)) target = prefers;
   const modeInput = mode ? {
     title: workspaceFilesTitle(mode),
     params: { ...input?.params, filesMode: mode },
@@ -104,8 +109,8 @@ export function openWorkspaceFilesPane(
   };
   if (!pane) {
     if (state.maximized && state.maximized.surfaceId !== pickerId && !beside) layout.restoreMaximizedSurface();
-    // A view can lock the rail closed. Keep the chat as a live tab for Back.
-    if (phoneOpen && target === "main") return layout.openTab?.(openInput, { target: "main", asTab: true }) || undefined;
+    // Preserve the chat unless the menu explicitly asked to replace it.
+    if (target === "main" && !options.target) return layout.openTab?.(openInput, { target: "main", asTab: !options.replaceMain }) || undefined;
     const id = pickerId ? layout.convertSurface(pickerId, openInput) : layout.openSurface(openInput);
     if (id && options.target) setPreviewPlacement(options.target === "main" ? "center" : options.target);
     if (id && drawer) setPhoneFilesDrawer(id);
@@ -143,6 +148,6 @@ export function openWorkspaceFilesPane(
   notifySurfaceOpenRequested({ surfaceId: id });
   setPhoneFilesDrawer(drawer ? id : null);
   // Already open: its tab takes focus and flashes (one instance per thing).
-  if (!target && !pickerId) notifySurfaceRevealed(id);
+  if ((!target || target === prefers) && !pickerId) notifySurfaceRevealed(id);
   return id;
 }

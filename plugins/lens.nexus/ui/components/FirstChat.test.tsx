@@ -958,7 +958,7 @@ it("immediately shows crash-loop reason with Copy details, read-only older-Nexus
     // 2. Older Nexus running shows plain message with PID/version + Try again (calls supervisor restart), Copy details, and Quit.
     const olderFix = fixture();
     olderFix.snapshot.status.connected = false;
-    Object.assign(olderFix.snapshot, {
+    const older = Object.assign(olderFix.snapshot, {
       localOlderDaemon: {
         pid: 4242,
         detectedVersion: "0.1.8",
@@ -985,6 +985,14 @@ it("immediately shows crash-loop reason with Copy details, read-only older-Nexus
     fireEvent.click(screen.getByRole("button", { name: "Quit" }));
     expect(quitApp).toHaveBeenCalledTimes(3);
     olderView.unmount();
+
+    Object.assign(older.localOlderDaemon, { managed: true, npmManaged: true });
+    const managedView = render(<FirstChat ui={olderFix.ui} landing />);
+    expect(screen.queryByRole("button", { name: "Use Lens' Nexus" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenLastCalledWith("npm install -g @egregore/nexus@latest");
+    managedView.unmount();
 
     // 3. Incompatible store shows plain message naming the store folder + Try again (calls supervisor restart), Copy details, and Quit.
     const storeFix = fixture();
@@ -1319,6 +1327,121 @@ it("switches programs in new chat and installs a missing choice without sending 
   expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe("Keep this");
   expect(invoke.mock.calls.filter(([verb]) => verb === "harness_install_action")).toHaveLength(1);
   expect(invoke.mock.calls.some(([verb]) => verb === "agent_launch")).toBe(false);
+});
+
+it("offers program choices and composer on new session over bridge://local with no programs installed", async () => {
+  vi.stubGlobal("lensElectron", { firstPrograms: async () => ({ claude: false, agy: false, opencode: false, codex: false }) });
+  const { ui, snapshot, invoke } = fixture({ harnesses: [] });
+  Object.assign(snapshot.status, {
+    gatewayUrl: "bridge://local",
+    writeAuthenticated: true,
+    sourceGeneration: "bridge-gen",
+  });
+  const harnesses = ["agy", "claude", "codex", "opencode"].map(kind => ({ kind, supported: true }));
+  invoke
+    .mockResolvedValueOnce({ harnesses, jobs: [] })
+    .mockResolvedValueOnce({ kind: "claude", jobId: "bridge-1", revision: 1, state: "downloading", doneBytes: 0 });
+  render(<FirstChat ui={ui} />);
+  const trigger = await screen.findByRole("button", { name: "Choose one" });
+  expect(screen.getByLabelText("Message")).toBeTruthy();
+  expect(screen.queryByText(/Getting ready/)).toBeNull();
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  const claude = await screen.findByRole("menuitem", { name: /Claude Code/ });
+  fireEvent.click(claude);
+  await screen.findByText("Downloading");
+  expect(invoke).toHaveBeenCalledWith("harness_installations", {
+    expectedGatewayUrl: "bridge://local",
+    expectedSourceGeneration: "bridge-gen",
+  });
+  expect(invoke).toHaveBeenCalledWith("harness_install_action", {
+    expectedGatewayUrl: "bridge://local",
+    expectedSourceGeneration: "bridge-gen",
+    action: "start",
+    kind: "claude",
+  });
+});
+
+it("names supported programs when no program can be offered on this computer and Try again discovers a manual install", async () => {
+  const { ui, snapshot, invoke } = fixture({ harnesses: [] });
+  Object.assign(snapshot.status, {
+    gatewayUrl: "bridge://local",
+    writeAuthenticated: true,
+    sourceGeneration: "bridge-gen",
+  });
+  invoke.mockResolvedValueOnce({ harnesses: [], jobs: [] });
+  render(<FirstChat ui={ui} />);
+  const msg = await screen.findByText(/Lens works with Antigravity, Claude Code, Codex, and OpenCode/);
+  expect(msg).toBeTruthy();
+  expect(screen.queryByText(/Getting ready/)).toBeNull();
+  invoke
+    .mockResolvedValueOnce({ harnesses: [], jobs: [] })
+    .mockResolvedValueOnce({ harnesses: [row("claude", "signed_in")] });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+  expect(invoke.mock.calls.map(([verb]) => verb)).toEqual([
+    "harness_availability",
+    "harness_installations",
+    "harness_installations",
+    "harness_availability",
+  ]);
+  await screen.findByLabelText("Harness");
+});
+
+it("recovers from a missing sourceGeneration when clicking Try again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { ui, snapshot, invoke } = fixture({ harnesses: [] });
+  Object.assign(snapshot.status, {
+    gatewayUrl: "bridge://local",
+    writeAuthenticated: true,
+  });
+  Reflect.deleteProperty(snapshot.status, "sourceGeneration");
+  const refreshStore = vi.fn(async () => {
+    Object.assign(snapshot.status, { sourceGeneration: "bridge-gen-2" });
+  });
+  Object.assign(ui.store, { refresh: refreshStore });
+  const view = render(<FirstChat ui={ui} />);
+  await screen.findByText(/What do you like to use/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+  expect(await screen.findByText("Could not check this computer right now.")).toBeTruthy();
+  const harnesses = ["agy", "claude", "codex", "opencode"].map(kind => ({ kind, supported: true }));
+  invoke
+    .mockResolvedValueOnce({ harnesses: [] })
+    .mockResolvedValueOnce({ harnesses, jobs: [] });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(refreshStore).toHaveBeenCalledTimes(1);
+  view.rerender(<FirstChat ui={ui} />);
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("harness_installations", {
+      expectedGatewayUrl: "bridge://local",
+      expectedSourceGeneration: "bridge-gen-2",
+    }),
+  );
+  expect(await screen.findByRole("button", { name: "Choose one" })).toBeTruthy();
+  expect(screen.queryByText("Could not check this computer right now.")).toBeNull();
+  vi.useRealTimers();
+});
+
+it("retries a cold-start project list timeout quietly without showing a red error on the first page", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { ui, snapshot, invoke } = fixture({ harnesses: [] });
+  Object.assign(snapshot.status, {
+    gatewayUrl: "bridge://local",
+    writeAuthenticated: true,
+    sourceGeneration: "bridge-gen",
+  });
+  const harnesses = ["agy", "claude", "codex", "opencode"].map(kind => ({ kind, supported: true }));
+  invoke.mockResolvedValueOnce({ harnesses, jobs: [] });
+  runtime.projects.list
+    .mockReset()
+    .mockRejectedValueOnce(new Error("projects.list timed out after 10000ms"))
+    .mockResolvedValueOnce({ projects: [{ id: "p1", name: "Shop" }] });
+  render(<FirstChat ui={ui} landing />);
+  expect(await screen.findByRole("button", { name: "Choose one" })).toBeTruthy();
+  expect(screen.queryByText(/The request timed out/)).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  expect(runtime.projects.list).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(/The request timed out/)).toBeNull();
+  vi.useRealTimers();
 });
 
 it("starts the requested missing program once even when another is installed", async () => {

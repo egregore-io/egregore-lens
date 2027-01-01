@@ -31,7 +31,7 @@ lens-cmd attention list
 
 ## Mobile workbench (`/lens/`)
 
-Enable the mobile workbench bridge on desktop with a built UI bundle and `LENS_MOBILE_ENABLED=1`.
+The Linux desktop package starts the private mobile listener automatically. Enable Remote Access in Nexus and pair an owner passkey to use it. Set `LENS_MOBILE_ENABLED=0` to disable the listener.
 It serves only an owner-private Unix socket (`~/.local/state/egregore-lens/mobile/lens.sock` by default; override with `LENS_MOBILE_SOCKET` in both Lens and Nexus Gateway inside a `0700` directory).
 
 Open `/lens/` on your Nexus Remote Access HTTPS URL from a paired phone or browser and sign in with your owner passkey. See [mobile workbench](docs/contracts/mobile-workbench.md).

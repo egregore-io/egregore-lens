@@ -363,6 +363,10 @@ describe("which rows may offer list item replies", () => {
 
   it("accepts the lane's agent's settled message in its own session lane, once the lane marks it bound", () => {
     expect(listItemAnswerProof(sessionMessage)).toEqual({ messageId: "msg_41" });
+    // The same words read back from the recording.
+    const { projection: _projection, ...recorded } = sessionMessage.metadata;
+    expect(listItemAnswerProof({ role: "assistant", metadata: { ...recorded, nexusSession: { messageId: "step-1:0", boundAgent: true, recorded: true } } }))
+      .toEqual({ messageId: "step-1:0" });
   });
 
   it("refuses a session row that is not proved: unsettled, unbound, streaming, the operator's, no id, or carrying bus metadata", () => {

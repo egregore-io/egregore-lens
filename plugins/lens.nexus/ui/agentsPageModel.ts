@@ -55,6 +55,7 @@ export type AgentRosterRowFact = Readonly<{
   statusLabel: string;
   currentWork: string | null;
   compacting: boolean;
+  compactingSince?: number | null;
   waitingCount: number;
   signInRequired: boolean;
   unreachable: boolean;

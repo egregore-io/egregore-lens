@@ -3,17 +3,19 @@ import { openChangeAnywhere } from "@/plugin/changeOpenDoor";
 import { requestPluginSurfaceOpen } from "@/plugin/registerManifestPlugins";
 import type { NeedsYouItem } from "@/runtime/types/projects";
 import { Button } from "@/ui/design/primitives";
+import { registeredExtensionIsDisabled } from "@/ui/extensions/host";
 import {
   findChangeUriInText,
   parseChangeUri,
   type ChangeLinkTarget,
 } from "@/ui/features/projects/changeUri";
 
-/** Find the change a Needs-you request or decision points to. */
+/** Find the change a Needs-you request or decision points to. None while Change Management is off: nothing could open it. */
 export function linkedChangeOf(input: {
   item?: NeedsYouItem | null;
   text?: string | null;
 }): ChangeLinkTarget | null {
+  if (registeredExtensionIsDisabled("lens.activity")) return null;
   const { item, text } = input;
   for (const link of [item?.link, item?.action?.link, item?.conversation?.link]) {
     const parsed = parseChangeUri(link);

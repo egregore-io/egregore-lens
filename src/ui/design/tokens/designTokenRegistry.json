@@ -2,7 +2,6 @@
   "auditRoots": [
     "src",
     "plugins/lens.activity/ui",
-    "plugins/lens.ext.build-queue/ui",
     "plugins/lens.nexus/ui",
     "plugins/lens.slides/ui",
     "plugins/lens.video/ui"
@@ -13,7 +12,6 @@
   "legacySemanticAliasRoots": [
     "src",
     "plugins/lens.activity/ui",
-    "plugins/lens.ext.build-queue/ui",
     "plugins/lens.nexus/ui",
     "plugins/lens.slides/ui",
     "plugins/lens.video/ui"
@@ -546,6 +544,20 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-sheet-ground",
+      "kind": "surface",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-surface-raised"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-row-selected",
       "kind": "surface",
       "source": "alias",
@@ -639,6 +651,18 @@
       "aliases": [
         "--lens-text-primary"
       ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-rail-chosen",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
       "consumerScope": "app-wide"
     },
     {
@@ -2464,6 +2488,34 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-page-key-ground",
+      "kind": "surface",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-accent"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-page-key-text",
+      "kind": "text",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-text-on-accent"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-key-light",
       "kind": "surface",
       "source": "foundation",
@@ -3038,6 +3090,48 @@
       "runtimeWriter": false,
       "aliases": [
         "--lens-bg-primary"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-dialog-shows-ground",
+      "kind": "surface",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-dialog-ground"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-dialog-shows-box",
+      "kind": "surface",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-bg-tertiary"
+      ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-dialog-tile",
+      "kind": "surface",
+      "source": "alias",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [
+        "--lens-bg-tertiary"
       ],
       "consumerScope": "app-wide"
     },
@@ -4012,7 +4106,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -4026,7 +4120,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -4450,7 +4544,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -4464,7 +4558,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -4774,7 +4868,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -4788,7 +4882,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -5057,7 +5151,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -5071,7 +5165,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -5426,7 +5520,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -5440,7 +5534,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -5824,7 +5918,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -5838,7 +5932,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -6164,7 +6258,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -6178,7 +6272,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -6563,7 +6657,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-accent"
+        "--lens-page-key-ground"
       ],
       "consumerScope": "app-wide"
     },
@@ -6577,7 +6671,7 @@
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [
-        "--lens-text-on-accent"
+        "--lens-page-key-text"
       ],
       "consumerScope": "app-wide"
     },
@@ -7527,6 +7621,18 @@
       "aliases": [
         "--lens-radius-full"
       ],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-box-corner",
+      "kind": "radius",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/radius.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
       "consumerScope": "app-wide"
     },
     {

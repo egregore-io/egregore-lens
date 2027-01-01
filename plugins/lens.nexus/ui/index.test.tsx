@@ -409,6 +409,7 @@ describe("activate", () => {
         "nexus-agent-brief",
         "nexus-agents",
         "nexus-archived-threads",
+        "nexus-channels",
         "nexus-context",
         "nexus-conversation",
         "nexus-jobs",

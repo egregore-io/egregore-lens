@@ -4,11 +4,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamRow } from "@/lib/types";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { __resetOverlaysForTest, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
 import { __resetOverlayRegistryForTest } from "@/ui/workbench/overlays/overlayRegistry";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { ChatTurn } from "../rows/ChatTurn";
-import { ChatImageGalleryContext, chatGalleryImagesFromRows } from "./chatGalleryImages";
+import { ChatImageGalleryContext, chatGalleryImagesFromRows, openChatImageGallery } from "./chatGalleryImages";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
@@ -137,6 +138,23 @@ describe("chat image gallery", () => {
     expect(shown()).toBe("Image 1 of 4: one.png");
   });
 
+  it("plays a video where a picture stands, and stops it when one moves on", async () => {
+    const runtime = createTestRuntime();
+    runtime.artifacts.registerArtifactRoot = vi.fn(async () => ({ scope: "project" as const, root: "/repo", port: 1 }));
+    runtime.artifacts.artifactUrlForPath = vi.fn(async (_scope: string, path: string) => `http://127.0.0.1:1${path}`);
+    render(<LensRuntimeProvider runtime={runtime}><OverlayHost /></LensRuntimeProvider>);
+    const at = (name: string) => ({ key: name, label: name, source: "attachment" as const, localPath: `/repo/${name}` });
+    act(() => openChatImageGallery([at("film.mp4"), at("wire.png")], 0));
+
+    const film = await screen.findByLabelText("film.mp4");
+    expect(film.getAttribute("src")).toBe("http://127.0.0.1:1/repo/film.mp4");
+    fireEvent.click(film);
+    expect(peekTopModalOverlay()).not.toBeNull();
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.queryByLabelText("film.mp4")).toBeNull();
+    expect((await galleryImage()).getAttribute("alt")).toBe("wire.png");
+  });
+
   it("closes on Escape", () => {
     render(<Transcript />);
     fireEvent.click(screen.getByRole("button", { name: "Open attachment one.png" }));
@@ -156,10 +174,10 @@ describe("chat image gallery", () => {
     expect(gallery()).toBeNull();
   });
 
-  it("Open in editor closes the gallery and opens the file the old way", () => {
+  it("Open in Files closes the gallery and shows the picture in Files", () => {
     render(<Transcript />);
     fireEvent.click(screen.getByRole("link", { name: "Open attachment wire.png" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open in editor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Files" }));
 
     expect(gallery()).toBeNull();
     expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { reveal: true, filesMode: "edit" });

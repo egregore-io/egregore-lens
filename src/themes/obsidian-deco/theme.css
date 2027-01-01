@@ -5,18 +5,31 @@
   --lens-cover: linear-gradient(var(--lens-surface-raised) 0 0);
 }
 
+/* The cards of the profile lie flat in Matte. */
+:root[data-surface="matte"] .lens-yp-plate { background: var(--lens-surface-raised); }
+
 /* A project's board lets the light of the page through. */
 :root[data-surface="matte"]:not([data-theme="light"]) .lens-projects-dashboard .lens-board-surface { background: none; }
 
-.lens-composer-shell, .lens-peek-shell, .lens-settings-card {
+html:not([data-lens-phone]) .lens-composer-shell, .lens-peek-shell, .lens-settings-card {
   border-color: var(--lens-border-default);
   background-color: var(--lens-surface-panel);
   background-image: var(--lens-plate-top-light);
 }
-.lens-composer-shell:focus-within {
+html:not([data-lens-phone]) .lens-composer-shell:focus-within {
   border-color: var(--lens-border-focus);
   background-color: var(--lens-bg-tertiary);
 }
 .lens-settings-card-head, .lens-settings-section-title {
   letter-spacing: -0.018em;
 }
+
+/* The cards of the pages stand on the ground of a card, and the search is a field. */
+.lens-nerve-home { --pc-form-card: var(--lens-bg-tertiary); }
+:root[data-theme="light"] .lens-nerve-home { --pc-form-card: var(--lens-surface-raised); }
+.nerve-deco-find { background: var(--lens-surface-inset); }
+
+/* The statistics stand on cards: what lies in a card is a wash, and the choice of days a field. */
+.project-statistics { --layer: var(--lens-bg-tertiary); --raised: var(--lens-surface-selected); --tile: var(--lens-bg-active); }
+:root[data-theme="light"] .project-statistics { --layer: var(--lens-surface-raised); }
+.project-statistics .range { background: var(--lens-surface-inset); }

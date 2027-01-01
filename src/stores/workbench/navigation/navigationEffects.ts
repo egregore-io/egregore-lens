@@ -1,3 +1,4 @@
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import type { NavigationEffects } from "./navigationStore";
 import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
 import type { ChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
@@ -34,6 +35,7 @@ export type NavigationEffectDeps = {
   }): string | void;
   openAppPage(page: AppPageId): void;
   openFilesSurface?(ref: Extract<ViewRef, { kind: "files" }>): boolean;
+  openSettings?(): void;
   openTerminalSurface(entry: {
     terminalBinding: TerminalPaneBinding;
     title?: string;
@@ -63,6 +65,10 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
             // Back/Forward don't operate from a failed entry.
             onError?.();
           });
+          return;
+        case "settings":
+          deps.closePane();
+          deps.openSettings?.();
           return;
         case "extension-surface":
           const title =
@@ -98,9 +104,11 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
           }
           return;
         case "app-page":
+          if (!egregoreChatEnabled && ref.page !== "extensions") return;
           deps.openAppPage(ref.page);
           return;
         case "marketplace":
+          if (!egregoreChatEnabled) return;
           deps.openAppPage(ref.page);
           deps.restoreMarketplace(ref.page, ref.subView);
           return;

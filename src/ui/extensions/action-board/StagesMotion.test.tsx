@@ -35,7 +35,7 @@ afterEach(() => {
 const motion = createRef<StagesMotion>(), draw = vi.fn();
 function Board({ open }: { open: string[] }) {
   const board = useRef<HTMLDivElement>(null), ribbon = useRef<(() => void) | null>(draw);
-  return <div ref={board}>{["first", "second"].map((stage) => <section key={stage} id={stage} className="board-stage" data-open={open.includes(stage) || undefined}>
+  return <div ref={board}>{["first", "second"].map((stage) => <section key={stage} id={stage} className="board-stage" data-open={open.includes(stage) || undefined}><div id={`name of ${stage}`} className="board-stage-head" />
     {open.includes(stage) ? <div className="board-stage-cards">{`cards of ${stage}`}</div> : null}</section>)}
   <StagesMotion ref={motion} within={board} ribbon={ribbon} stamp={open.join()} /></div>;
 }
@@ -46,6 +46,7 @@ it("folds a stage that closes towards its name while the others glide and the ri
   rerender(<Board open={["second"]} />);
   expect(move("second")!.frames[0].translate).toBe("200px 0px");
   expect(move("cards of first")!.frames.at(-1)!.clipPath).toBe("inset(0 200px 0 0)");
+  expect(move("name of first")!.frames).toEqual([{ opacity: 0 }, { opacity: 1 }]);
   expect(draw).toHaveBeenCalled();
   expect(motion.current!.widthOf(document.querySelector("#first")!, 60)).toBe(160);
   act(() => moves.at(-1)!.onfinish!());

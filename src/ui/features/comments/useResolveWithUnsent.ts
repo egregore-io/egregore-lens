@@ -1,3 +1,4 @@
+import { toast } from "@/stores/toasts";
 import { useRef, useState } from "react";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import type { CommentEntryView, CommentsPort, CommentThreadView } from "@/ports/comments/CommentsPort";
@@ -69,6 +70,20 @@ export function useResolveWithUnsent({ port, delivery, ownerPolicy, asksAlways, 
     setProblem(null);
     try {
       const results = await sendFileComments({ port, delivery, items: asked.items, ownerLabels: owners, ownerPolicy });
+      const pending = results.flatMap(result => result.pending ?? []);
+      if (pending.length) {
+        // A newly opened dialog will read the saved receipts. Never retry an
+        // entire comment when one of its recipients may already have it.
+        setAsked(null);
+        const refused = results.flatMap(result => [
+          ...result.failed.map(({ label, error }) => `Not sent to @${label}: ${error}`), ...result.unreachable,
+        ]);
+        toast({ kind: refused.length ? "error" : "info", message: [
+          `Delivery unconfirmed for ${[...new Set(pending)].map(name => "@" + name).join(", ")}. The thread stays open.`,
+          ...refused,
+        ].join(" ") });
+        return;
+      }
       const left = results.filter(({ sent }) => !sent.length);
       if (left.length) {
         const why = [...new Set(left.flatMap(({ failed, unreachable }) => [...failed.map(({ label, error }) => `Not sent to @${label}: ${error}`), ...unreachable]))];

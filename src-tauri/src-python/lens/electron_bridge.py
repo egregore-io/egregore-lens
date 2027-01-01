@@ -665,13 +665,14 @@ def _error_code(exc: BaseException) -> str | None:
 async def _invoke_response(
     message: dict[str, Any], app_handle: ElectronAppHandle
 ) -> dict[str, Any]:
-    from lens.runtime.command import dispatch
+    from lens.runtime.command import dispatch, mobile_caller
 
     request_id = message.get("id")
     command = str(message.get("command") or "")
     args = message.get("args") or {}
     trace_id = sanitize_trace_id(message.get("traceId") or message.get("trace_id")) or new_trace_id()
     token = set_trace_id(trace_id)
+    caller = mobile_caller.set(message.get("mobile") is True)
     started = time.monotonic()
     try:
         result = await dispatch(command, args, app_handle)
@@ -736,6 +737,7 @@ async def _invoke_response(
             )
         return _error_response(message, str(exc), _error_code(exc))
     finally:
+        mobile_caller.reset(caller)
         reset_trace_id(token)
 
 

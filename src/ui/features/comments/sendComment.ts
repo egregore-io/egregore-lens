@@ -405,7 +405,8 @@ export async function sendComment({
       logRendererEvent("WARN", "lens.comments.send", `Comment ${entryId} not sent to ${target.label}`, {
         details: { entryId, snapshotId: row.snapshotId, status: outcome.status, reason: outcome.reason },
       });
-      outcomes.push({ label: target.label, role, ok: false, error: outcome.reason });
+      outcomes.push({ label: target.label, role, ok: false, error: outcome.reason,
+        ...(outcome.status === "unknown" && { pending: true as const }) });
     }
   }
   return [...outcomes, ...skipped];

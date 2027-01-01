@@ -23,6 +23,10 @@ import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { missedEvents } from "@/runtime/lanes/laneChannel";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
+import { FolderTree } from "lucide-react";
+import { useWholeScreenActive, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
+import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
+import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
 import "./projects-dashboard.css";
 import "./project-sections.css";
 import "./projectDeco.css";
@@ -97,11 +101,9 @@ type CodingFileTab = {
   savedContent: string;
 };
 
-export function ProjectCodingSurface({
-  contract,
-  extension,
-  pane,
-}: ExtensionSurfaceRenderProps) {
+export function ProjectCodingSurface(surface: ExtensionSurfaceRenderProps) {
+  const { contract, extension, pane } = surface;
+  const large = useWholeScreenActive();
   const openExtensionSurface = useOpenExtensionSurface();
   const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const sessionCapability = contract.capabilities.session.available
@@ -818,6 +820,16 @@ export function ProjectCodingSurface({
 
   return (
     <div className="lens-project-coding">
+      {large ? (
+        <>
+          <WindowList kind="files" label="Files" Icon={FolderTree}>
+            <ProjectCodingFilesSurface {...surface} />
+          </WindowList>
+          <WindowSide id="changes" label="Changes & Tasks">
+            <ProjectCodingPanelsSurface {...surface} />
+          </WindowSide>
+        </>
+      ) : null}
       <main className="lens-project-coding-grid">
         <section className="lens-project-coding-pane" data-pane="editor">
           <div

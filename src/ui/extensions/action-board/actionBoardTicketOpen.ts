@@ -96,12 +96,12 @@ let railTab: string | null = null;
 /** The ticket that tab shows. */
 let railTicket: string | null = null;
 
-type RailDoor = (taskRef: string, replacing: string | null, threadId?: string) => string | null;
+type RailDoor = (taskRef: string, replacing: string | null, threadId?: string, inRail?: boolean) => string | null;
 /** The rail doors of the mounted boards (each bound to the workbench layout); the latest opens. */
 const railDoors: RailDoor[] = [];
 
-function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null, threadId?: string): "rail" | "fallback" {
-  const surfaceId = threadId ? door(taskRef, railTab, threadId) : door(taskRef, railTab);
+function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null, threadId?: string, inRail = false): "rail" | "fallback" {
+  const surfaceId = inRail ? door(taskRef, railTab, threadId, true) : threadId ? door(taskRef, railTab, threadId) : door(taskRef, railTab);
   if (!surfaceId) return "fallback";
   closeTicketPopup({ restoreFocus: false });
   railTab = surfaceId;
@@ -265,7 +265,7 @@ export function dockTicketPopup(current: TicketPopupState, from: Element | null 
   }
   const door = railDoors[railDoors.length - 1];
   if (!door || !current.taskRef) return false;
-  return openInRailDoor(door, current.taskId, current.taskRef, from) === "rail";
+  return openInRailDoor(door, current.taskId, current.taskRef, from, undefined, true) === "rail";
 }
 
 /** "Keep tab open" (the frame's menu, or double-click the tab): the next ticket opens a new tab. */
@@ -364,7 +364,7 @@ export function openTicket(
     if (openLinkedTicketPopup(ticket, from, { outsideBoard, initialTask: ticket })) return "popup";
   }
   const door = railDoors[railDoors.length - 1];
-  if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from);
+  if (ticket.ref && door) return openInRailDoor(door, ticket.id, ticket.ref, from, undefined, true);
   return "fallback";
 }
 

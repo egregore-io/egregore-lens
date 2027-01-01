@@ -966,7 +966,7 @@ describe("PdfFileViewer + FileViewer binary edit integration", () => {
 
       // 2. Create a new comment on the inserted blank page (display page 2):
       //    it must persist with a non-source page key and render its pin ONLY on blank page 2.
-      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+      fireEvent.click(screen.getByRole("button", { name: "Select an area" }));
       const blankSheet = container.querySelector<HTMLElement>('[data-pdf-page-number="2"]')!;
       const blankLayer = blankSheet.querySelector<HTMLElement>(".pdf-overlay-layer")!;
       blankLayer.getBoundingClientRect = () =>

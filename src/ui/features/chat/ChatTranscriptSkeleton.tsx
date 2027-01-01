@@ -59,7 +59,7 @@ export function ChatTranscriptSkeleton({
       data-late={late && !exiting ? "true" : undefined}
       style={style}
     >
-      <div className="lens-copilot__messages lens-chat-skeleton-scroller">
+      <div className="lens-copilot__messages lens-chat-skeleton-scroller" data-phone-scroll="">
         <div className="lens-copilot__column lens-chat-skeleton-column">
           {SKELETON_TURNS.map((turn, idx) =>
             turn.kind === "user" ? (

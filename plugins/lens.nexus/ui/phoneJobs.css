@@ -1,0 +1,13 @@
+html[data-lens-phone] {
+  & .phone-job {
+    & .lens-phone-row-lead > svg { width: 20px; height: 20px; margin-inline: 7px; color: var(--lens-text-secondary); }
+    &[data-off] { & b, & .lens-phone-row-lead > svg { color: var(--lens-text-muted); } }
+    &[data-look] small { color: var(--lens-warning-ink); }
+  }
+  & .phone-job-mark > svg { display: block; width: 22px; height: 22px; }
+  & .phone-job-fact { display: contents; & > dt { color: var(--lens-text-muted); } & > dd { margin: 0; color: var(--lens-text-primary); overflow-wrap: anywhere; } }
+  & .phone-job-attention { margin: 4px 0; color: var(--lens-warning-ink); }
+  & .phone-job-below { padding-block: 12px 4px; color: var(--lens-text-muted); font-size: 0.9375rem; & button { min-height: 44px; min-width: 44px; } }
+  /* The sheet says the name of what is written. */
+  & .phone-job-editor { & .nx-jb-sd { padding: 0; border: 0; background: none; box-shadow: none; } & h2 { display: none; } & :is(input, textarea, select, button) { min-height: 44px; font-size: max(16px, 1rem); } & .nx-jb-btn-key { background: var(--phone-key-face); color: var(--phone-key-ink); } }
+}

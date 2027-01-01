@@ -34,6 +34,22 @@ vi.mock("@/stores/workbench/layout/layoutStore", () => ({
     },
     openSurface,
     focusSurface,
+  }), useLayoutOnPress: () => ({
+    state: {
+      surfaces: mockRightBrowser
+        ? { "browser-1": { id: "browser-1", kind: "browser", regionAffinity: "right" } }
+        : {},
+      regions: {
+        right: {
+          mode: mockRightBrowser ? "open" : "closed",
+          tree: mockRightBrowser
+            ? { type: "leaf", id: "leaf-browser", surfaceId: "browser-1" }
+            : null,
+        },
+      },
+    },
+    openSurface,
+    focusSurface,
   }),
 }));
 

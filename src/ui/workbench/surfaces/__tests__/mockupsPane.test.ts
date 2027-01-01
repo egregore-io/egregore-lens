@@ -41,16 +41,11 @@ describe("mockups pane (C47 P1–P2)", () => {
     expect(registeredSurfaceDefinition({ kind: "mockups" })?.cardinality).toBe(1);
   });
 
-  it("is not offered in New pane", () => {
+  it("waits under \"Not on this page\" until the person puts it on New pane", () => {
     registerMockupsPane();
     registerNativePanePickerContributions();
-    const entries = listPanePickerContributions();
-    expect(entries.length).toBeGreaterThan(0);
-    expect(
-      entries.filter(
-        (entry) => entry.open.surfaceId === MOCKUPS_SURFACE_ID || /mock/i.test(entry.id),
-      ),
-    ).toEqual([]);
+    const entry = listPanePickerContributions().find(({ open }) => open.surfaceId === MOCKUPS_SURFACE_ID);
+    expect(entry).toMatchObject({ title: "Mock-ups", atFirst: false });
   });
 
   it("is not in the default layout", () => {

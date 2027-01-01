@@ -1765,23 +1765,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       try {
         renderProject();
         const overview = within(await screen.findByRole("region", { name: "Overview" }));
-        expect(overview.queryByRole("tab")).toBeNull();
-        expect(screen.queryByRole("tab", { name: "Agents" })).toBeNull();
-        expect(screen.getByRole("tab", { name: "Action Board" })).toBeTruthy();
-        expect(screen.getByRole("button", { name: "Project settings" })).toBeTruthy();
+        expect(overview.getByRole("heading", { name: /^On the way/ })).toBeTruthy();
+        const parts = within(screen.getByRole("group", { name: "Parts of the project" }));
+        expect(parts.getByRole("button", { name: /^Board/ })).toBeTruthy();
+        expect(parts.getByRole("button", { name: /^Nerve Center/ })).toBeTruthy();
         expect(screen.queryByRole("button", { name: "Themes" })).toBeNull();
-        for (const name of [/^Current work/, /^Activity/, /^Linked agents/, /^Tracked tickets/])
-          expect(overview.getByRole("heading", { name })).toBeTruthy();
-        const menu = () => {
-          const trigger = screen.getByRole("button", { name: "Create in Nexus" });
-          fireEvent.click(trigger);
-          return within(trigger.closest("details")!);
-        };
-        const actions = menu();
-        expect(actions.getByRole("button", { name: "New document" })).toBeTruthy();
-        expect(actions.getByRole("button", { name: "Launch agent" })).toBeTruthy();
-        expect(actions.getByRole("button", { name: "Link an agent" })).toBeTruthy();
-        expect(actions.getByRole("button", { name: "Link folder" })).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "New in Nexus" }));
+        expect(await screen.findByRole("button", { name: "New page" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Launch an agent" })).toBeTruthy();
         expect(storageState.get("overview:layout:v1")).toBe("widgets");
       } finally {
         document.documentElement.removeAttribute("data-lens-mobile");
@@ -4053,7 +4044,7 @@ describe("ProjectsDashboardSurface runtime link door", () => {
       expect(screen.getByRole("button", { name: /Choose strategy B/ })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: /Choose strategy B/ }));
       fireEvent.click(await screen.findByRole("button", { name: "Open in the side panel" }));
-      expect(openLane).toHaveBeenCalledExactlyOnceWith("project-2");
+      expect(openLane).toHaveBeenCalledExactlyOnceWith("project-2", true);
     } finally {
       waiting.rows = [];
     }

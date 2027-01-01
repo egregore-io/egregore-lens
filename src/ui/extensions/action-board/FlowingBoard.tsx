@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { Ban, ChevronDown } from "lucide-react";
 import { Rolls } from "@/ui/design/motion/Rolls";
 import { TicketPresenter } from "@/ui/design/patterns";
@@ -22,7 +22,7 @@ import { JiraChip } from "./jira/JiraChip";
 import { TicketOwnerNamesSource } from "./ticketOwnerNames";
 import { TicketCardSeats } from "./ticketSeats";
 import { takesMove } from "./manualMove";
-import { CLOSED_STAGE, openStages, STAGE_ADD, useStagesThatFit } from "./stageRoom";
+import { CLOSED_STAGE, firstCards, openStages, STAGE_ADD, StageRoom, useStagesThatFit } from "./stageRoom";
 import { CardsMotion } from "./CardsMotion";
 import { StagesMotion } from "./StagesMotion";
 import { AnswerButtons, AnswerNote, type AnswerHandlers } from "./TicketLine";
@@ -102,12 +102,17 @@ const FlowingCard = memo(function FlowingCard({ item, parent, projectName, selec
   );
 });
 
-/** The cards of one open stage; a long one draws only what is in sight. */
-function StageCards({ items, keep, card }: { items: readonly ActionItem[]; /** Cards that stay drawn out of view: in hand, or being written in. */ keep: readonly (string | null)[]; card(item: ActionItem): ReactNode }) {
+/** The cards of one open stage; a long one draws only what is in sight. A theme may show only the first ones at first: what needs the person is always among them. */
+function StageCards({ items: every, needs, keep, card }: { items: readonly ActionItem[]; needs(item: ActionItem): boolean; /** Cards that stay drawn out of view: in hand, or being written in. */ keep: readonly (string | null)[]; card(item: ActionItem): ReactNode }) {
+  const { cards: room } = useContext(StageRoom);
+  const [all, setAll] = useState(false);
+  const first = firstCards(every, all ? 0 : room, item => keep.includes(item.id) || needs(item));
+  const shown = first.map(({ id }) => id).join(" ");
+  const items = useMemo(() => first, [every, shown]);
   const entries = useMemo(() => items.map(item => ({ key: item.id, estimatePx: 122, item })), [items]);
   const { containerRef, pendingProbe, virtualize, virtualizer, scrollMargin } = useActionBoardVirtualList(entries, { threshold: 24, overscan: 4, keep });
   return (
-    <div ref={containerRef} className="board-stage-cards">
+    <><div ref={containerRef} className="board-stage-cards" data-all={all || undefined}>
       {pendingProbe ? null : virtualize ? (
         <div style={{ position: "relative", blockSize: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map(row => entries[row.index] && (
@@ -117,6 +122,7 @@ function StageCards({ items, keep, card }: { items: readonly ActionItem[]; /** C
         </div>
       ) : items.map(item => <div key={item.id} className="board-stage-slot">{card(item)}</div>)}
     </div>
+    {room > 0 && every.length > room ? <button type="button" className="lens-view-more board-stage-all" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${every.length}`}</button> : null}</>
   );
 }
 
@@ -208,7 +214,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
       {close.noticeBanner}
       {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board’s own stages could not be read. The usual ones are shown and cannot be changed.</p> : null}
-      <div ref={grid} className="board-flow" role="group" aria-label="Stages"
+      <div ref={grid} className="board-flow" role="group" aria-label="Stages" data-folds={columns.some(({ status }) => !isOpen(status)) || undefined}
         style={{ gridTemplateColumns: [...columns.map(({ status }) => isOpen(status) ? "minmax(var(--board-stage-room, 16.375rem), 1fr)" : `${CLOSED_STAGE}rem`), ...(editable ? [`${STAGE_ADD}rem`] : [])].join(" ") }}>
         {pictures ? null : <Ribbon way="across" className="board-flow-ribbon" stages={columns.map(({ status }) => stageOf(status))} plan={plan} beside={stages} draws={drawRibbon} />}
         {columns.map(({ status, items: tickets, column, label }) => {
@@ -223,7 +229,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
                 {column && admin.renaming === column.id ? <ColumnRename column={column} admin={board.admin} state={admin} /> : (
                   <button type="button" className="board-stage-name" aria-expanded={wide} disabled={wide && opened === 1}
                     title={wide ? opened === 1 ? "One stage stays open" : `Close ${name}` : `Open ${name}${needs ? `, ${needs} need you` : ""}`} onClick={() => toggle(status, wide)}>
-                    <StatusRing status={status} scope={scope ?? ""} /><b><Rolls>{tickets.length}</Rolls></b><span>{name}</span><ChevronDown aria-hidden="true" />
+                    <StatusRing status={status} scope={scope ?? ""} /><b><Rolls>{tickets.length}</Rolls></b><span className="board-stage-words">{name}</span><ChevronDown aria-hidden="true" />
                   </button>
                 )}
                 {wide ? <>
@@ -236,7 +242,7 @@ export function FlowingBoard({ items, allItems, scope = null, finished, projectN
                 {column && admin.deleting === column.id ? <DeleteColumnPanel column={column} board={board} count={tickets.length} admin={board.admin} state={admin} /> : null}
                 {column && editable ? <RekindColumnPanel column={column} board={board} admin={board.admin} state={admin} /> : null}
                 {adding?.target === status && onQuickCreate ? <QuickAddForm key={status} intent={adding} create={onQuickCreate} onClose={() => setAdding(null)} /> : null}
-                <StageCards items={tickets} keep={[drag.draggedId, ...answers.answers.keys()]} card={item => (
+                <StageCards items={tickets} needs={item => signals.needsYou(item) !== null} keep={[drag.draggedId, ...answers.answers.keys()]} card={item => (
                   <FlowingCard item={item} parent={item.parent_id ? parents.get(item.parent_id) : undefined} projectName={scope === null ? projectNames.get(item.egregoreProjectId ?? "") : undefined}
                     selected={selectedId === item.id} dragging={drag.draggedId === item.id} whole={wholeCards.has(item.id)} onWhole={whole}
                     onDragStart={drag.handleCardDragStart} onDragEnd={drag.clear} onOpen={open} signals={signals} discussions={context.discussions} now={context.now}

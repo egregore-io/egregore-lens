@@ -28,7 +28,7 @@ export function AccountDialog({
   onChanged: () => void;
   onClose: () => void;
 }) {
-  const client = useMemo(() => createNexusManagerClient(ui.ctx.backend), [ui]);
+  const client = useMemo(() => createNexusManagerClient(ui.ctx.backend, { waitForLocalSource: () => typeof ui.waitForLocalAgentSource === "function" ? ui.waitForLocalAgentSource(null, null) : Promise.resolve("remote" as const) }), [ui]);
   const host = useMemo(() => signInHostFromUi(ui), [ui]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

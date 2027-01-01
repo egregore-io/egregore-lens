@@ -140,6 +140,43 @@ describe("single centralized modal host (OverlayHost)", () => {
     expect(isOverlayHostMounted()).toBe(false);
   });
 
+  it("takes a large pop-up off the screen in the press and apart only once the window is quiet", () => {
+    vi.useFakeTimers();
+    let quiet: (() => void) | undefined;
+    vi.stubGlobal("requestIdleCallback", (run: () => void) => { quiet = run; return 1; });
+    vi.stubGlobal("cancelIdleCallback", vi.fn());
+    try {
+      const Ticket = makeDialogComponent<"ticket-popup">("Large ticket");
+      __resetOverlayRegistryForTest();
+      registerOverlay("ticket-popup", Ticket, { escape: true, backdrop: true }, { takenApartLater: true });
+      render(<><button type="button">Row</button><OverlayHost /></>);
+      const row = screen.getByText("Row");
+      row.focus();
+      const open = () => act(() => void openOverlay({ kind: "ticket-popup", taskId: "t1", taskRef: "T-1", version: 1 }));
+      const bands = () => [...document.querySelectorAll<HTMLElement>("[data-overlay-id]")];
+
+      open();
+      fireEvent.pointerDown(bands()[0]!);
+      expect(bands()).toHaveLength(1);
+      expect(bands()[0]!.style.display).toBe("none");
+      expect(document.activeElement).toBe(row);
+      act(() => void vi.advanceTimersByTime(300));
+      act(() => quiet!());
+      expect(bands()).toHaveLength(0);
+
+      // The next one never shares the window with the one before it, and a jump elsewhere leaves nothing behind.
+      open();
+      fireEvent.pointerDown(bands()[0]!);
+      open();
+      expect(bands().map((band) => band.style.display)).toEqual([""]);
+      act(() => closeOverlayKind("ticket-popup", { restoreFocus: false }));
+      expect(bands()).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("centralizes scrim backdrop dismissal and suppresses focus restore when closing for navigation", () => {
     const trigger = document.createElement("button");
     trigger.textContent = "Opener";

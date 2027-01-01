@@ -393,8 +393,8 @@
     max-height: 90vh;
     padding: var(--lens-space-3);
     border: 1px solid var(--lens-border-strong);
-    border-radius: var(--lens-radius-lg);
-    background: var(--lens-surface-raised);
+    border-radius: var(--lens-dialog-corner);
+    background: var(--lens-dialog-shows-ground);
     box-shadow: var(--lens-shadow-popover);
     color: var(--lens-text-primary);
   }

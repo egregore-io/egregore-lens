@@ -82,7 +82,7 @@
     font: inherit;
   }
   & input::placeholder { color: var(--lens-text-faint); }
-  & kbd { flex: none; color: var(--lens-text-faint); font: inherit; font-size: 0.78125rem; }
+  & kbd { flex: none; color: var(--lens-text-faint); font: inherit; font-size: var(--lens-text-note); }
 }
 
 .pane-list-scroll {

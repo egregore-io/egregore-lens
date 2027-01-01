@@ -17,6 +17,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { Info, MoreHorizontal } from "lucide-react";
 import {
   ContextMenuContent,
@@ -37,6 +38,8 @@ import {
 } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { usePhoneDrawerClose } from "@/ui/workbench/layout/PhoneDrawerContext";
+import { usePhonePlace } from "./phonePlaces";
 import type {
   SurfaceHeaderDeclaration,
   SurfaceHeaderItem,
@@ -313,6 +316,30 @@ export function SurfaceFrameContextMenuContent({
   );
 }
 
+/** What a surface draws itself, in the card behind "..." on the phone. Its plain actions are rows of the head. */
+function PhoneFrameTools({ items, own }: { items: readonly SurfaceHeaderItem[]; own: ReactNode }) {
+  return (
+    <div className="lens-phone-tools">
+      {items.filter((item) => !item.phone && !item.tab && !item.onSelect).map((item) =>
+        item.menuContent !== undefined && item.content === undefined ? (
+          <DropdownMenu key={item.id}>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="lens-phone-tool" disabled={Boolean(item.disabled)}>{item.icon}{item.label}</button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">{item.menuContent}</DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <div key={item.id} className="lens-phone-tool">
+            {item.content === undefined && item.icon}
+            <span>{item.label}</span>
+            {(item.content !== undefined || item.options) && <ItemView item={item} compact={false} />}
+          </div>
+        ))}
+      {own}
+    </div>
+  );
+}
+
 function IdentityTitle({
   title,
   card,
@@ -437,6 +464,11 @@ export function SurfaceFrameRow({
   const level = useWidthFoldLevel(rowElement, toolbar ? toolbarFoldLevel : foldLevelForWidth);
   const [menuOpen, setMenuOpen] = useState(false);
   const phone = usePhoneLayout();
+  // A page of the phone has no row: the head draws its name, and its tools stand in the card behind "...".
+  // A window over the page and the drawer at the right keep theirs.
+  const inDrawer = usePhoneDrawerClose() !== null;
+  const underPhoneHead = phone && placement !== "overlay" && !inDrawer;
+  const phoneTools = usePhonePlace(underPhoneHead ? `tools:${surfaceId}` : null);
   const identity = decl?.identity;
   const title = identity?.title ?? frameTitle;
   const items = decl?.items?.filter((item) => !tabStrip || !item.tab) ?? [];
@@ -474,6 +506,11 @@ export function SurfaceFrameRow({
   // What a surface or a tab puts into the row needs the row.
   const corner = isCornerRow({ quiet, decl, tabStrip, identityFallback });
   const holdsGrowing = shown.some((item) => item.grow) ? "" : undefined;
+
+  if (underPhoneHead) {
+    return phoneTools && createPortal(
+      <PhoneFrameTools items={items} own={<>{identity ? null : identityFallback}{decl ? null : extraTools}</>} />, phoneTools);
+  }
 
   const identityNode = tabStrip ? (
     <>

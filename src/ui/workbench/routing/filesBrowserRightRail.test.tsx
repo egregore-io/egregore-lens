@@ -19,6 +19,7 @@ import {
   type ExplorerFileOpenRequest,
 } from "@/stores/workbench/explorer/explorerOpenRequests";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
+import { mockupsSurfaceState } from "@/ui/features/mockups/mockupsSurfaceState";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
@@ -46,7 +47,8 @@ vi.mock("@/stores/workbench/layout/layoutStatePortAdapter", () => ({
 
 const firstPath = "/repo/first.md";
 const secondPath = "/repo/second.md";
-const files = new Set([firstPath, secondPath]);
+const htmlPath = "/repo/home.html";
+const files = new Set([firstPath, secondPath, htmlPath]);
 const readFile = vi.fn(async (path: string) => {
   if (!files.has(path)) throw new Error(`ENOENT: ${path}`);
   return { path, contents: "", lines: 1, size_bytes: 1, binary: false };
@@ -56,6 +58,7 @@ beforeAll(() => {
   for (const [id, instanceState] of [
     ["files", filesSurfaceState],
     ["browser", browserSurfaceState],
+    ["mockups", mockupsSurfaceState],
   ] as const) {
     registerPaneContribution({ id, title: id, kind: "native", cardinality: 1, instanceState, Render: () => null });
   }
@@ -82,8 +85,8 @@ function all(state: WorkbenchLayoutState, kind: string): string[] {
   return Object.values(state.surfaces).filter((surface) => surface.kind === kind).map((surface) => surface.id);
 }
 
-function mountChat(markdown: string) {
-  const runtime = createTestRuntime({ workspace: { readFile } } as never);
+function mountChat(markdown: string, readTree?: () => Promise<unknown>) {
+  const runtime = createTestRuntime({ workspace: { readFile, ...(readTree && { readTree }) } } as never);
   installLensRuntime(runtime);
   let layout!: ReturnType<typeof useLayoutPort>;
   let request: ExplorerFileOpenRequest | null = null;
@@ -120,6 +123,40 @@ async function clickFileLink(path: string) {
 }
 
 describe("railfix: chat file links and the Browser open in the right rail", () => {
+  it("keeps the chat and opens a main tab when a delayed owner marker identifies a mock-up", async () => {
+    let finish!: (result: unknown) => void;
+    const marker = new Promise(resolve => { finish = resolve; });
+    const harness = mountChat(`See [example](${htmlPath}).`, () => marker);
+    const chat = harness.layout.state.regions.main.activeSurfaceId!;
+    const link = await screen.findByRole("link", { name: "example" });
+    await waitFor(() => expect(link.getAttribute("href")).toBe(htmlPath));
+    fireEvent.contextMenu(link);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open tab" }));
+    expect(all(harness.layout.state, "mockups")).toHaveLength(0);
+    await act(async () => finish({ root: { name: ".mockup-owner", is_dir: false } }));
+    const state = harness.layout.state;
+    const mockups = kindIn(state, "main", "mockups");
+    expect(mockups).toHaveLength(1);
+    expect(leafTabIds(mainPaneLeaf(state)!)).toEqual([chat, ...mockups]);
+    expect(state.regions.main.activeSurfaceId).toBe(mockups[0]);
+    expect(kindIn(state, "right", "mockups")).toHaveLength(0);
+    expect(all(state, "files")).toHaveLength(0);
+  });
+
+  it.each(["Open", "Open tab"])("a file menu %s chooses whether to keep the front tab", async (action) => {
+    const harness = mountChat(`See ${firstPath}.`);
+    const previous = harness.layout.state.regions.main.activeSurfaceId!;
+    const link = await screen.findByRole("link", { name: firstPath });
+    await waitFor(() => expect(link.getAttribute("href")).toBe(firstPath));
+    fireEvent.contextMenu(link);
+    fireEvent.click(await screen.findByRole("menuitem", { name: action }));
+    const state = harness.layout.state;
+    const files = kindIn(state, "main", "files");
+    expect(files).toHaveLength(1);
+    expect(leafTabIds(mainPaneLeaf(state)!)).toEqual(action === "Open" ? files : [previous, ...files]);
+    expect(harness.request?.targetSurfaceId).toBe(files[0]);
+  });
+
   it("a file link clicked in a chat opens the right rail's Files tab, and a second link reuses it", async () => {
     const harness = mountChat(`See ${firstPath} and ${secondPath}.`);
     const mainBefore = surfaceIdsInTree(harness.layout.state.regions.main.tree);

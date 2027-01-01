@@ -201,4 +201,59 @@ describeDesigns("ComposerInput single Stop/Send button switches with draft", () 
     });
     expect(stop).toHaveBeenCalledOnce();
   });
+
+  it("is one button with two signs: it keeps the focus and the old sign flies off", () => {
+    const moved: Element[] = [];
+    Element.prototype.animate = function (this: Element) {
+      moved.push(this);
+      return { cancel: vi.fn(), pause: vi.fn(), play: vi.fn() } as unknown as Animation;
+    } as typeof Element.prototype.animate;
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      const textbox = mount({ inFlight: true });
+      const button = screen.getByRole("button", { name: "Stop" });
+      button.focus();
+      fireEvent.change(textbox, { target: { value: "next" } });
+      expect(screen.getByRole("button", { name: "Send" })).toBe(button);
+      expect(document.activeElement).toBe(button);
+      expect(moved.filter((one) => button.contains(one))).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(Element.prototype, "animate");
+    }
+  });
+
+  it("a press that began on Send never stops the turn", async () => {
+    const stop = vi.fn();
+    const textbox = mount({ inFlight: true, stop });
+    fireEvent.change(textbox, { target: { value: "next" } });
+    const send = screen.getByRole("button", { name: "Send" });
+    await act(async () => { fireEvent.click(send, { detail: 1 }); });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }), { detail: 2 });
+    fireEvent.change(textbox, { target: { value: "more" } });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Send" }));
+    fireEvent.change(textbox, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }), { detail: 1 });
+    expect(stop).not.toHaveBeenCalled();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Stop" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop" }), { detail: 1 }); });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("Space held on Send while the box empties never stops the turn, and a new press on Stop does", async () => {
+    const stop = vi.fn();
+    const textbox = mount({ inFlight: true, stop });
+    fireEvent.change(textbox, { target: { value: "next" } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Send" }), { key: " " });
+    fireEvent.change(textbox, { target: { value: "" } });
+    const button = screen.getByRole("button", { name: "Stop" });
+    fireEvent.keyDown(button, { key: " ", repeat: true });
+    fireEvent.keyUp(button, { key: " " });
+    fireEvent.click(button, { detail: 0 });
+    expect(stop).not.toHaveBeenCalled();
+    fireEvent.keyDown(button, { key: " " });
+    fireEvent.keyUp(button, { key: " " });
+    await act(async () => { fireEvent.click(button, { detail: 0 }); });
+    expect(stop).toHaveBeenCalledOnce();
+  });
 });

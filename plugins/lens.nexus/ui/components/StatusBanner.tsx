@@ -6,6 +6,16 @@
 // impossible. The URL is health-probed by the backend BEFORE it persists.
 import { useState } from "react";
 import type { NexusSnapshot } from "../store";
+import { getMobileConnectionStatus, hasMobileBridge, PHONE_GATEWAY_OFF } from "@/runtime/mobile";
+import { isLocalGatewayAuthority } from "../bridgeAgents";
+
+export function phoneGatewayOffline(snapshot: NexusSnapshot): boolean {
+  const status = snapshot.status;
+  return Boolean((snapshot.gatewayOffline || status?.connected === false) &&
+    hasMobileBridge() && getMobileConnectionStatus() === "connected" &&
+    isLocalGatewayAuthority(status?.offlineGatewayUrl || status?.gatewayUrl) &&
+    (snapshot.gatewayOffline || !status?.configured || status.offlineGatewayUrl));
+}
 
 export function GatewayForm({
   onSetGateway,
@@ -61,10 +71,11 @@ export function GatewayForm({
   );
 }
 
-export function GatewayOfflineMark({ onRetry, here = false }: {
+export function GatewayOfflineMark({ onRetry, here = false, phone = false }: {
   onRetry: () => void;
   /** It is the Nexus of this computer: said without a word about how Lens reaches it. */
   here?: boolean;
+  phone?: boolean;
 }) {
   if (here) return <div className="nx-offline-mark" role="status">
     <span title="Lens shows the saved messages and connects by itself.">Nexus is restarting, one moment</span>
@@ -72,7 +83,7 @@ export function GatewayOfflineMark({ onRetry, here = false }: {
   </div>;
   return (
     <div className="nx-offline-mark" role="status">
-      <span title="Showing cached messages. Lens retries the connection automatically.">Gateway offline</span>
+      <span title="Showing cached messages. Lens retries the connection automatically.">{phone ? PHONE_GATEWAY_OFF : "Gateway offline"}</span>
       <button type="button" className="nx-ghostbtn" onClick={onRetry} title="Retry Gateway connection">Retry</button>
     </div>
   );
@@ -131,6 +142,7 @@ export function StatusBanner({
   onSetGateway?: (url: string | null) => Promise<void>;
 }) {
   const status = snapshot.status;
+  if (phoneGatewayOffline(snapshot)) return <GatewayOfflineMark phone onRetry={onRetry} />;
   if (!status) return null;
   if (status.connected) {
     if (!snapshot.gatewayOffline && snapshot.gatewayPushUnsupported) {

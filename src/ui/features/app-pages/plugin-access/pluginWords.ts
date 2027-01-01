@@ -65,11 +65,7 @@ const PLUGINS: Readonly<Record<string, Words>> = {
   },
 };
 
-/** Tools for making Lens itself. They are no plugins for the people who use it. */
-const INTERNAL = new Set(["lens.ext.build-queue"]);
-
 export const pluginWords = (id: string): Words | undefined => PLUGINS[id];
-export const isInternalPlugin = (id: string) => INTERNAL.has(id);
 
 /** Known plugins first, in their order, and then the others by name. */
 export function inPluginOrder<T extends { id: string; name: string }>(plugins: readonly T[]): T[] {

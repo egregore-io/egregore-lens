@@ -4,7 +4,8 @@
   :root { --sl-shade: color-mix(in srgb, color-mix(in srgb, var(--lens-shade) 80%, var(--lens-accent)) 68%, transparent); --sl-name-ground: linear-gradient(to top, var(--sl-shade) calc(100% - 2.5rem), color-mix(in srgb, var(--sl-shade) 84%, transparent) calc(100% - 1.875rem), color-mix(in srgb, var(--sl-shade) 40%, transparent) calc(100% - 1rem), transparent); }
   /* The room of the button in the lower right corner, while it stands there: no message box and no key of a view lies under it. */
   :root { --sl-corner: 0px; }
-  :root[data-lens-access] { --sl-corner: 4.5rem; }
+  /* Said where it is used: said by the page, all of it would be styled anew. */
+  :root[data-lens-access] :is(.sl-view, .board-flow) { --sl-corner: 4.5rem; }
   .sl-view { --sl-plate: var(--lens-plate-top-light), var(--lens-surface-raised); --sl-rim: var(--lens-plate-rim), var(--lens-plate-lift); --sl-veil: var(--lens-bg-primary); }
   /* On matte ground a plate casts no shadow. */
   :root[data-surface="matte"] .sl-view { --sl-rim: var(--lens-plate-rim); }

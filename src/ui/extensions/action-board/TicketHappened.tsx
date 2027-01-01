@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { TicketRowsComing } from "./TicketComing";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
@@ -29,7 +30,6 @@ import { wordOf } from "@/lib/boardWord";
 const SHOWN = 30;
 const kindWord = (kind: string) => kind === "held" ? "Sent back" : kind === "shipped" ? "Shipped" : updateKindSpec(kind).label;
 
-const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 /** Everything that happened on a ticket, read once for the page. */
 export function useTicketHappened(item: ActionItem) {
@@ -92,7 +92,7 @@ function Told({ row, item }: { row: Exclude<Happening, { kind: "line" | "work" }
         {row.kind === "note" && row.word ? <span>{row.word}</span> : null}
         {source?.startsWith("update:") && review?.passed !== false ? <FileFollowUp item={item} label={`Make a ${wordOf(item.egregoreProjectId)} of it`}
         source={source} sourceLabel={row.kind === "note" ? ticketEventKindLabel(row.event.kind) : "Review"} author={name} body={text} /> : null}
-        <time title={new Date(row.at).toLocaleString()}>{clock(row.at)}</time>
+        <time title={new Date(row.at).toLocaleString()}>{timeOfDay(row.at)}</time>
       </header>
       {text ? <TaskCut cut><ReferenceText text={text} code projectId={project} /></TaskCut> : null}
       {findings.length ? <ul>{findings.map((finding, index) => <li key={index}><ReferenceText text={finding} code projectId={project} /></li>)}</ul> : null}
@@ -124,7 +124,7 @@ function Quiet({ row, item }: { row: Extract<Happening, { kind: "line" | "work" 
   const display = useTicketOwnerDisplay();
   const [open, setOpen] = useState(false);
   const project = item.egregoreProjectId || null;
-  const time = <time title={new Date(row.at).toLocaleString()}>{clock(row.at)}</time>;
+  const time = <time title={new Date(row.at).toLocaleString()}>{timeOfDay(row.at)}</time>;
   return <Who id={row.who} item={item}>{(name) => {
     // Lens itself and the reader are no agents: they are named, without a marker.
     const who = row.who && (isAgent(row.who) ? <PersonChip name={name} projectId={project} /> : <b>{name}</b>);
@@ -140,7 +140,7 @@ function Quiet({ row, item }: { row: Extract<Happening, { kind: "line" | "work" 
         {event.durationMs != null ? <span>{formatDuration(event.durationMs, {
           inputUnit: "milliseconds", underMinute: "seconds", subSecondLabel: event.durationMs + " ms",
         })}</span> : null}
-        <time>{clock(event.timestampMs)}</time>
+        <time>{timeOfDay(event.timestampMs)}</time>
         {event.detailLines?.map((line, index) => <p key={index}><ReferenceText text={line} projectId={project} /></p>)}
       </li>)}</ul> : null}
     </div></>;

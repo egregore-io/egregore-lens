@@ -1,0 +1,27 @@
+/* Lists of pages on the phone. */
+html[data-lens-phone] {
+  & .nerve-cover.is-row { width: 38px; height: 38px; border-radius: 9px; }
+  & .phone-page-face { width: var(--phone-face); height: var(--phone-face); border-radius: 20%; }
+  & .phone-page-line .lens-phone-row-end b { color: var(--lens-text-primary); font-size: var(--phone-small); font-weight: 560; }
+  & .phone-pages .lens-phone-row-lead > svg { width: 20px; margin-inline: 9px; color: var(--lens-text-secondary); }
+  & .phone-pages .nerve-halves { margin-block: 6px 8px; }
+
+  /* One page: the head says its name, the text stands on the ground of the page. */
+  & .phone-project .lens-nerve-tab-page { margin-inline: calc(var(--phone-side) * -1); }
+  & .phone-project .lens-projects-tab-panel:has(> .lens-nerve-tab-page) { padding-top: 0; }
+  & .nerve-list-return { display: none; }
+  & .lens-project-document .lens-project-wiki-body:has(.nerve-reader) { padding: 0; }
+  /* A table of the phone has lines between its rows and nothing else. */
+  & .nerve-reader .nerve-table-scroll:not([data-stacked="true"]) { border: 0; border-radius: 0; background: none; & :is(th, td) { padding: 12px 8px 12px 0; border: 0; border-block-end: 1px solid var(--lens-border-subtle); background: none; font-size: inherit; } & th { color: var(--lens-text-muted); font-weight: 400; } }
+  & .nerve-reader .nerve-table-bar { font-size: var(--phone-smallest); & button { min-height: 44px; min-width: 44px; } }
+  & .nerve-reader.lens-project-wiki-doc {
+    display: block; max-width: none; padding: 0; border: 0; background: none;
+    & > .lens-page-header { padding: 0 var(--phone-side); border: 0; background: none; min-height: 0; &:empty { display: none; } }
+    & > .lens-page-edit-alert { margin: 8px var(--phone-side); }
+    & .lens-project-wiki-doc-layout { display: block; padding: 6px var(--phone-side) calc(var(--phone-box) + 40px); }
+    & .lens-page-markdown { color: var(--lens-text-readable); font-size: var(--phone-read); line-height: var(--phone-read-line); }
+    & .lens-page-markdown :is(h1, h2) { font-size: 1.375rem; font-weight: 560; letter-spacing: -.03em; line-height: 1.25; }
+    & .lens-page-markdown h3 { font-size: 1.125rem; }
+  }
+  & .phone-page-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding-block: 14px 4px; color: var(--lens-text-muted); font-size: 0.9375rem; & button { min-height: 44px; } }
+}

@@ -1,3 +1,4 @@
+import { showSettingsList } from "@/ui/features/app-pages/settings/settingsShellStore";
 import {
   useCallback,
   useEffect,
@@ -17,6 +18,7 @@ import {
   surfaceContributionIsExclusive,
   runRailSurfaceOpen,
 } from "./extensionSurfaceClaim";
+import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
@@ -112,7 +114,8 @@ function isMainHistorySurface(
   return (slot == null || slot === "main") && (chrome == null || chrome === "main");
 }
 
-export function useProjectsRailModel() {
+/** `wholeScreen`: the window that has the whole screen, which then counts as the one in the centre. */
+export function useProjectsRailModel(wholeScreen: SurfaceInstance | null = null) {
   const [view, setView] = useState<SessionView>("recent");
   // B-051: Agent sessions starts folded by default with count + "N live" hint.
   const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(false);
@@ -162,9 +165,9 @@ export function useProjectsRailModel() {
   // main surface's contextual rail active even when focus moves to a right-rail
   // side chat or panel (e.g. CLI Manager open in main + chat open in right rail).
   const mainRegion = layout.state.regions.main;
-  const mainSurface = mainRegion.activeSurfaceId
+  const mainSurface = wholeScreen ?? (mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId] ?? null
-    : null;
+    : null);
   const focusedSurface = railFocusedSurface(layout.state);
   const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows, focusedSurface, mainSurface);
@@ -636,7 +639,8 @@ export function useProjectsRailModel() {
     // navigation.to records AND activates exactly once; setSection resets
     // the panel to the appearance tab. Settings has no restorableParams.
     setSection("appearance");
-    navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+    showSettingsList();
+    navigation.to({ kind: "settings" });
   }, [closePage, navigation, setSection]);
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
@@ -709,6 +713,7 @@ export function useProjectsRailModel() {
   );
   const openAppPane = useCallback(
     (paneId: AppPaneContributionId) => {
+      if (!egregoreChatEnabled && paneId !== "extensions") return;
       navigation.to(appPageViewRef(paneId));
     },
     [navigation],

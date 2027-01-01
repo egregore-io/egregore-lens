@@ -1,0 +1,23 @@
+@layer lens-features {
+  .ds-pane {
+    position: relative;
+    & > section {
+      position: absolute; inset: 0 0 auto; transition: transform .26s var(--lens-easing-standard);
+      &:not([data-raised]) { cursor: pointer; }
+      & > i { position: absolute; inset: 0; border-radius: 20px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-edge), 0 14px 26px -18px var(--ds-drop); transition: transform .26s var(--lens-easing-standard); &[data-far] { background: var(--ds-far); } }
+      &[data-raised] > i { background: var(--ds-near); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 26px 44px -22px var(--ds-drop), 0 -18px 30px -22px var(--ds-drop); }
+    }
+    & .ds-pane-figure { position: absolute; inset: 1px 1px auto; block-size: 103px; overflow: hidden; border-radius: 19px 19px 0 0; mask-image: linear-gradient(90deg, transparent 22%, var(--lens-shade) 60%); & > .lens-picture { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; } }
+    /* A window with nothing to tell shows its figure in full. */
+    & > [data-empty] > .ds-pane-figure { block-size: calc(100% - 46px); mask-image: linear-gradient(90deg, transparent 4%, var(--lens-shade) 46%); }
+    & > [data-raised]:not([data-empty]) > .ds-pane-figure { inset-inline-start: 18%; }
+    & .ds-pane-name { position: relative; z-index: 1; block-size: 40px; transition: transform .26s var(--lens-easing-standard); }
+    & .lens-new-pane-tab { inset: 0 50% auto auto; translate: 50% 0; max-inline-size: 68%; block-size: 40px; gap: .5rem; border-radius: 99px; background: none; & > :is(svg, .lens-new-pane-icon) { color: var(--lens-text-secondary); } & em { margin-inline-start: .25rem; } }
+    & > section:not([data-raised]) .lens-new-pane-tab { color: var(--lens-text-secondary); &:enabled:hover { background: none; color: var(--lens-text-primary); } }
+    & > [data-raised] .lens-new-pane-tab { inset: 0 0 auto; translate: none; max-inline-size: none; inline-size: 100%; block-size: 104px; padding: 0 1.25rem; border-radius: 20px 20px 0 0; font-size: 1.625rem; letter-spacing: -.04em; & > :is(svg, .lens-new-pane-icon) { inline-size: 22px; block-size: 22px; color: var(--lens-accent); } & em { margin: 0; padding: .0625rem .5625rem; border-radius: 99px; background: var(--ds-lit); color: var(--lens-text-primary); } }
+    & .lens-new-pane-inside { inset: 106px 0 auto; block-size: calc(var(--rows-seen) * 50px + 36px); padding: 0 .75rem; }
+    & .lens-new-pane-row { border-radius: 14px; }
+    & [data-more]:not([data-raised]) > .lens-new-pane-inside { visibility: hidden; opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { .ds-pane > section, .ds-pane > section > i, .ds-pane .ds-pane-name { transition: none; } }
+}

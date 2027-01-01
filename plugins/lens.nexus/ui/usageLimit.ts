@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { formatHarnessLabel } from "./components/HarnessMark";
 import { KEY_REMOVED, withoutKeys } from "./keyText";
 
@@ -49,9 +50,7 @@ export function usageLimit(
 
 function formatBackAtClock(resetAtMs: number): string {
   const d = new Date(resetAtMs);
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
+  return timeOfDay(d);
 }
 
 /** What to say. Only Nexus knows when it is over; without that nothing is promised about used-up free models. */

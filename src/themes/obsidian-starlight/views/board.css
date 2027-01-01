@@ -5,7 +5,7 @@
   & > div { flex: 1; min-inline-size: 0; }
 }
 /* The place over a stage is large enough to be one, with the name at its foot and the number across from it. */
-.lens-board-scroll.lens-board-scroll:has(> .sl-board-head) .board-flow {
+.lens-board-scroll.lens-board-scroll[data-look="obsidian-starlight"] .board-flow {
   /* As the view asks for it: Lens closes the stages that would be narrower. */
   --board-stage-room: 13.75rem;
   padding-inline-end: max(1.125rem, var(--sl-corner));
@@ -27,10 +27,10 @@
 @container (max-width: 40rem) { .sl-board-head > h1 { display: none; } }
 /* A small place has its name on lines of its own, and its keys above it in the sky. */
 @container sl-stage (max-width: 17rem) {
-  .lens-board-scroll.lens-board-scroll:has(> .sl-board-head) .board-flow .board-stage[data-open] .board-stage-head {
+  .lens-board-scroll.lens-board-scroll[data-look="obsidian-starlight"] .board-flow .board-stage[data-open] .board-stage-head {
     --lens-picture-foot: linear-gradient(to top, var(--sl-shade) 4.25rem, color-mix(in srgb, var(--sl-shade) 84%, transparent) 5rem, color-mix(in srgb, var(--sl-shade) 40%, transparent) 6.125rem, transparent 7.5rem);
     & .board-stage-name { flex-wrap: wrap; align-content: flex-end; gap: .125rem .5rem; block-size: 100%; padding: 0 .375rem .25rem; font-size: var(--lens-text-sm); }
-    & .board-stage-name > span { order: -1; flex: 1 0 100%; display: -webkit-box; line-height: 1.15; text-align: start; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    & .board-stage-name > .board-stage-words { order: -1; flex: 1 0 100%; display: -webkit-box; line-height: 1.15; text-align: start; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     & :is(.lens-board-quick-add-btn, .lens-board-column-menu) { position: absolute; inset: .375rem .375rem auto auto; }
     & .lens-board-quick-add-btn:has(~ .lens-board-column-menu) { inset-inline-end: 2.375rem; }
   }

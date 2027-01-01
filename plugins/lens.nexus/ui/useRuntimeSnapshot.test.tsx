@@ -2,7 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { useRuntimeSnapshot } from "./useRuntimeSnapshot";
-import { RUNTIME_WATCH_LINGER_MS } from "./runtimeWatchHub";
+import { registerLocalRuntimeWatchSource, RUNTIME_WATCH_LINGER_MS } from "./runtimeWatchHub";
 import type { PluginContext } from "./plugin-api";
 import telemetry from "../tests/fixtures/runtime.telemetry.json";
 const binding = { gatewayUrl: "http://localhost:1", agentId: "a", runtimeId: "s" };
@@ -519,5 +519,47 @@ describe("the hub keeps acceptance history across a new watch and its bound", { 
       expect(late.result.current?.runtime?.modelReport?.reportRevision).not.toBe(10);
       done();
     } finally { vi.useRealTimers(); }
+  });
+
+  it("holds a pending local target without a Gateway watch, then starts the local SDK watch", async () => {
+    const f = fixture();
+    let state: "pending" | "local" | "remote" = "pending";
+    const targetListeners = new Set<() => void>();
+    const localSubscriptions: Array<(update: unknown) => void> = [];
+    const unregister = registerLocalRuntimeWatchSource(f.ctx as object, {
+      isLocalTarget: () => state === "local",
+      localTargetState: () => state,
+      subscribeLocalTargetState: (listener) => {
+        targetListeners.add(listener);
+        return () => { targetListeners.delete(listener); };
+      },
+      subscribe: (_gatewayUrl, _agentId, listener) => {
+        localSubscriptions.push(listener as (update: unknown) => void);
+        return () => {};
+      },
+    });
+    try {
+      const hook = renderHook(() => useRuntimeSnapshot(f.ctx, binding));
+      await act(async () => {
+        f.register();
+        await Promise.resolve();
+      });
+      expect(f.invoke).not.toHaveBeenCalled();
+      expect(localSubscriptions).toHaveLength(0);
+      state = "local";
+      await act(async () => {
+        for (const listener of [...targetListeners]) listener();
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(localSubscriptions).toHaveLength(1));
+      expect(f.invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything(), expect.anything());
+      // Only the hook's own re-render subscription remains; the pending watch
+      // listener was released when the decision settled.
+      expect(targetListeners.size).toBe(1);
+      hook.unmount();
+      await waitFor(() => expect(targetListeners.size).toBe(0));
+    } finally {
+      unregister();
+    }
   });
 });

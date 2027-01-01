@@ -99,10 +99,10 @@ describe("refused rail surface placement keeps active page and history", () => {
     };
   }
 
-  it("keeps Settings takeover and navigation history unchanged on refused open", () => {
+  it("keeps Settings and the navigation history unchanged on refused open", () => {
     const { getLayout, getNav, getModel } = mountHarness();
 
-    // Navigate Agents -> Settings so we have an active Settings takeover and real Back history.
+    // Navigate Agents -> Settings so Settings is in front with a real Back history.
     act(() => {
       getNav().to({ kind: "app-page", page: "agents" });
     });
@@ -110,7 +110,7 @@ describe("refused rail surface placement keeps active page and history", () => {
     expect(mainSurfaceOf(getLayout())?.params?.contributionId).toBe("agents");
 
     act(() => {
-      getNav().to({ kind: "takeover", viewDefId: "settings", params: {} });
+      getNav().to({ kind: "settings" });
     });
 
     const settingsBefore = mainSurfaceOf(getLayout());

@@ -1,3 +1,4 @@
+import { inputsOnce } from "./answerOnce";
 import type { NexusConversationRow, NexusRowOrder } from "./chatContract";
 import {
   deliveryStatusStage,
@@ -12,6 +13,7 @@ import {
   type NexusNativeDeliveryPosition,
 } from "./deliveryStatus";
 import {
+  helperPartitionOf,
   orderConversationRows,
 } from "./conversationOrder";
 import {
@@ -249,15 +251,17 @@ export class SessionOutgoingRows {
     }
   }
 
-  hasRecordingDelay(lane: string, history: readonly NexusConversationRow[] = []): boolean {
+  /** Messages the agent has, but the saved history does not show in time. */
+  lateRecordings(lane: string, history: readonly NexusConversationRow[] = []): string[] {
+    const late: string[] = [];
     for (const item of this.rows.values()) {
       if (item.lane === lane && item.row.status === "sent" &&
           item.row.inputConfirmed && item.row.recordingOverdue &&
-          !history.some(row => row.mine && row.rowSource === "pact" && !row.bridgeHelperId &&
+          !history.some(row => row.mine && row.rowSource === "pact" && !helperPartitionOf(row) &&
             row.bridgeAgentId === item.row.agentId && row.sessionId === item.row.sessionId &&
-            row.clientMessageId === item.row.clientMessageId)) return true;
+            row.clientMessageId === item.row.clientMessageId)) late.push(item.row.clientMessageId);
     }
-    return false;
+    return late;
   }
 
   private armSettleTimer(row: Submission) {
@@ -497,7 +501,7 @@ export class SessionOutgoingRows {
     this.change();
   }
 
-  rowOf(lane: string, rowId: string): Readonly<Pick<Submission, "clientMessageId" | "text" | "unrecorded" | "restartedFromSessionId">> | undefined {
+  rowOf(lane: string, rowId: string): Readonly<Pick<Submission, "clientMessageId" | "sessionId" | "text" | "unrecorded" | "restartedFromSessionId">> | undefined {
     const item = this.rows.get(rowId);
     return item?.lane === lane ? item.row : undefined;
   }
@@ -667,7 +671,20 @@ export class SessionOutgoingRows {
     for (const item of this.rows.values()) {
       if (item.lane !== lane) continue;
       const row = item.row;
-      if (isSettled(row.status) || row.inputConfirmed || row.status === "failed") continue;
+      if (isSettled(row.status) || row.inputConfirmed) continue;
+      if (row.status === "failed") {
+        // A message confirmed failed before the restart can be resent onto the
+        // agent's new session with a fresh clientMessageId; an unrecorded
+        // timeout remains uncertain and must not be duplicated across restarts.
+        if (row.unrecorded) continue;
+        if (previousSessionId && row.sessionId !== previousSessionId) continue;
+        if (agentId && row.agentId && row.agentId !== agentId) continue;
+        if (explicitIds && !explicitIds.has(row.clientMessageId)) continue;
+        row.restartedFromSessionId = previousSessionId ?? row.sessionId;
+        row.retryable = row.retryAfterRestart !== undefined || row.retry !== undefined;
+        marked += 1;
+        continue;
+      }
       if (previousSessionId && row.sessionId !== previousSessionId) continue;
       if (agentId && row.agentId && row.agentId !== agentId) continue;
       if (explicitIds && !explicitIds.has(row.clientMessageId)) continue;
@@ -1156,14 +1173,14 @@ export class SessionOutgoingRows {
     const isSuppressedCanonicalEcho = (row: NexusConversationRow) =>
       Boolean(
         suppressedClientIds?.size &&
-          row.mine &&
+          row.mine && !helperPartitionOf(row) &&
           !hasPactOrder(row) &&
           !row.channel &&
           !row.tool &&
           ((row.clientMessageId && suppressedClientIds.has(row.clientMessageId)) ||
             (row.messageId && suppressedClientIds.has(row.messageId))),
       );
-    const orderedCanonical = orderConversationRows(canonical);
+    const orderedCanonical = orderConversationRows(inputsOnce(canonical));
     if (!outgoing.length) {
       return suppressedClientIds?.size
         ? orderedCanonical.filter((row) => !isSuppressedCanonicalEcho(row))
@@ -1213,6 +1230,7 @@ export class SessionOutgoingRows {
     const rows: NexusConversationRow[] = [];
     for (let idx = 0; idx < orderedCanonical.length; idx += 1) {
       const row = orderedCanonical[idx]!;
+      if (helperPartitionOf(row)) { rows.push(row); continue; }
       if (!row.mine || hasPactOrder(row) || row.channel || row.tool) {
         if (hasPactOrder(row)) {
           const localRecorded = byClient.get(row.clientMessageId ?? "") ?? byClient.get(row.messageId ?? "");

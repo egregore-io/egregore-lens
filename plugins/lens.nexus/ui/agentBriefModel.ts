@@ -4,6 +4,7 @@
  * zero functions and zero React dependencies.
  */
 
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { modelDisplayName } from "./modelDisplayName";
 import type {
   AgentContextFact,
@@ -153,9 +154,7 @@ export type AgentBriefSummary = Readonly<{
 
 function formatClock(epochMs: number): string {
   const date = new Date(epochMs < 1e11 ? epochMs * 1000 : epochMs);
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  return timeOfDay(date);
 }
 
 /** What the person asked last; it names the work when no step does. */

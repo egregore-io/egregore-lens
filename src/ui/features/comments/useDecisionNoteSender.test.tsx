@@ -24,7 +24,7 @@ import type {
   CommentDeliveryOutcome,
   CommentDeliveryTarget,
 } from "@/ports/comments/CommentDeliveryPort";
-import { useDecisionNoteSender, type DecisionNoteSenderInput } from "./useDecisionNoteSender";
+import { decisionNoteOutcome, useDecisionNoteSender, type DecisionNoteSenderInput } from "./useDecisionNoteSender";
 
 const backend = createFakeActionItemsBackend();
 
@@ -107,6 +107,14 @@ afterEach(async () => {
   cleanup();
   delete window.lensElectron;
   vi.restoreAllMocks();
+});
+
+it("distinguishes a missing receipt from a refusal in the decision summary", () => {
+  expect(decisionNoteOutcome("TH-1", [
+    { label: "owner", role: "owner", ok: true, error: null },
+    { label: "reviewer", role: "mention", ok: false, pending: true, error: "No receipt" },
+    { label: "editor", role: "mention", ok: false, error: "Refused" },
+  ])).toMatchObject({ sentTo: ["owner"], pending: ["reviewer"], notSent: [{ label: "editor", error: "Refused" }] });
 });
 
 describe("useDecisionNoteSender", () => {

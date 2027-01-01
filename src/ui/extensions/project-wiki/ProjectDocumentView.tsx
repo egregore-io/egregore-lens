@@ -1,7 +1,9 @@
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneDocumentHead, PhonePageComment } from "./PhoneDocumentHead";
 import { CopyWord } from "@/ui/design/motion/CopyWords";
 import { Swaps } from "@/ui/design/motion/Swaps";
 import { PageComing } from "@/ui/design/patterns/layout";
-import { CompanionContent } from "@/ui/workbench/RailCompanion";
+import { useListInRail, useSideInRail, useWholeScreenActive, WindowList, WindowSide } from "@/ui/workbench/wholeScreen";
 // One Control Center document as Lens reads it: the header, the rendered
 // Markdown with its links, and (for plans) the comment rail beside it.
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -274,6 +276,7 @@ export function ProjectDocumentView({
   const [readSaving, setReadSaving] = useState(false);
   const registry = usePageComponentRegistry();
   const deco = useThemeScopeProps()["data-pc-design"] === "deco";
+  const phone = usePhoneLayout();
   const pageView = useMemo(() => (doc ? readPage(doc) : null), [doc]);
   const [chapter, setChapter] = useState<{ document: string; id: string } | null>(null);
   const [readingMode, setReadingMode] = useState<{ document: string; sectioned: boolean } | null>(null);
@@ -483,6 +486,9 @@ export function ProjectDocumentView({
         </div>
       </header>
     ) : null;
+  const large = useWholeScreenActive();
+  const contentsInRail = useListInRail("contents");
+  const commentsInRail = useSideInRail();
   if (error) {
     return (
       <>
@@ -975,11 +981,89 @@ export function ProjectDocumentView({
       (approvalState === "ready" || approvalState === "confirm" || approvalState === "saving"),
   );
 
+  const links = <ProjectDocumentHeader
+    linksOnly
+    doc={doc}
+    lookup={lookup}
+    onOpenDocument={onFollowWikiLink}
+    renderReference={(value) => {
+      // The related line names tickets, paths and documents.
+      const reference = referenceFor(value);
+      if (reference?.kind === "ticket") {
+        return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
+      }
+      if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
+        return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
+      }
+      // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
+      if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
+      const linked = lookup.get(normalizeWikiTarget(value));
+      return linked ? (
+        <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
+          {linked.doc.title}
+        </button>
+      ) : value;
+    }}
+  />;
+  const byline = <>
+    {OwnerChip ? (
+      <OwnerChip projectId={projectId} pagePath={doc.path} fallbackOwner={fallbackOwner} />
+    ) : fallbackOwner ? (
+      <FallbackOwnerChip name={fallbackOwner} />
+    ) : null}
+    {HistoryDoor ? (
+      <HistoryDoor
+        triggerRef={historyRef}
+        projectId={projectId}
+        kind={doc.kind}
+        slug={doc.slug}
+        pagePath={doc.path}
+        updatedAt={doc.updated_at}
+        current={{ reviewable: doc.project_id === projectId && doc.sha256 === latestDoc.sha256 && !editing && !showPlanReview, source: latestSource, sha256: latestDoc.sha256, blocked: restoreBlocked,
+          restore: pageWriter ? restoreRevision : undefined }}
+        label={updatedLabel || "History"}
+      />
+    ) : updatedLabel ? (
+      <span className="lens-page-updated">{updatedLabel}</span>
+    ) : null}
+    {plugins.length ? (
+      <>
+        {(HistoryDoor || updatedLabel) && <span aria-hidden="true">·</span>}
+        <span className="lens-page-uses" title="This page may only use components from the plugins it lists">
+          uses
+          {plugins.map((plugin) => {
+            const loaded = loadedProviders.has(plugin);
+            return (
+              <span
+                key={plugin}
+                className="lens-page-plugin-chip"
+                data-loaded={loaded ? "true" : "false"}
+                title={loaded ? pagePluginLabel(plugin) : `${pagePluginLabel(plugin)} is not loaded`}
+              >
+                {pagePluginLabel(plugin)}
+              </span>
+            );
+          })}
+        </span>
+      </>
+    ) : null}
+  </>;
+
   return (
     <ReferenceScope value={referenceScope}>
     {wrapPage(
     <article ref={frameRef} className="lens-project-wiki-doc nerve-reader">
+      {phone && <PhoneDocumentHead title={doc.title} section={sectionId}
+        about={[nerveSectionLabel(sectionId), typeLayout?.readingMinutes && `${typeLayout.readingMinutes} min to read`].filter(Boolean).join(", ")}
+        contents={navigation && !editing ? { entries: activeEntries, at: selected?.id, go: (entry) => navigation.onSelect(entry) } : undefined}
+        mode={canSection && !editing && !showComponents ? paged ? "chapters" : "all" : undefined} onMode={(next) => changeReadingMode(next === "chapters")}
+        read={readState ? { done: readState === "read", busy: readSaving, toggle: toggleRead } : undefined}
+        edit={pageWriter ? { active: editing, toggle: () => editing ? setMode("read") : openEdit() } : undefined}
+        review={!editing && commentsEnabled ? { open: openComments.length, show: () => setReviewOpen(true) } : undefined}
+        inspect={{ active: showComponents, count: componentCount, toggle: () => setShowComponents((on) => !on) }}
+        onSource={() => setSourceOpen(true)} onOpenTab={onOpenInOwnTab} facts={<>{byline}{links}</>} />}
       <header className="lens-project-wiki-doc-header lens-page-header">
+        {!phone && <>
         <div className="lens-page-topbar">
           <nav className="lens-page-crumb" aria-label="Breadcrumb">
             <CrumbStep onClick={onOpenNerveHome}>{homeLabel}</CrumbStep>
@@ -1058,74 +1142,8 @@ export function ProjectDocumentView({
           decoExtras={
             typeLayout ? <DecoCoverExtras layout={typeLayout} onJumpToStep={jumpToCoverStep} /> : undefined
           }
-          onOpenTicket={onOpenTicket} links={
-            <ProjectDocumentHeader
-              linksOnly
-              doc={doc}
-              lookup={lookup}
-              onOpenDocument={onFollowWikiLink}
-              renderReference={(value) => {
-                // The related line names tickets, paths and documents.
-                const reference = referenceFor(value);
-                if (reference?.kind === "ticket") {
-                  return <TicketLink alias={reference.value} onOpen={onOpenTicket}>{value}</TicketLink>;
-                }
-                if (reference?.kind === "path" && !reference.text.startsWith("~/")) {
-                  return <MarkdownPathLink href={reference.text}>{value}</MarkdownPathLink>;
-                }
-                // Any other reference (a decision, a ~/ path, a plugin's kind) is drawn by its kind.
-                if (reference) return <ReferenceAnchor reference={reference}>{value}</ReferenceAnchor>;
-                const linked = lookup.get(normalizeWikiTarget(value));
-                return linked ? (
-                  <button type="button" className="lens-project-doc-ref" onClick={() => onFollowWikiLink(normalizeWikiTarget(value))}>
-                    {linked.doc.title}
-                  </button>
-                ) : value;
-              }}
-            />
-          } byline={<>
-            {OwnerChip ? (
-              <OwnerChip projectId={projectId} pagePath={doc.path} fallbackOwner={fallbackOwner} />
-            ) : fallbackOwner ? (
-              <FallbackOwnerChip name={fallbackOwner} />
-            ) : null}
-            {HistoryDoor ? (
-              <HistoryDoor
-                triggerRef={historyRef}
-                projectId={projectId}
-                kind={doc.kind}
-                slug={doc.slug}
-                pagePath={doc.path}
-                updatedAt={doc.updated_at}
-                current={{ reviewable: doc.project_id === projectId && doc.sha256 === latestDoc.sha256 && !editing && !showPlanReview, source: latestSource, sha256: latestDoc.sha256, blocked: restoreBlocked,
-                  restore: pageWriter ? restoreRevision : undefined }}
-                label={updatedLabel || "History"}
-              />
-            ) : updatedLabel ? (
-              <span className="lens-page-updated">{updatedLabel}</span>
-            ) : null}
-            {plugins.length ? (
-              <>
-                {(HistoryDoor || updatedLabel) && <span aria-hidden="true">·</span>}
-                <span className="lens-page-uses" title="This page may only use components from the plugins it lists">
-                  uses
-                  {plugins.map((plugin) => {
-                    const loaded = loadedProviders.has(plugin);
-                    return (
-                      <span
-                        key={plugin}
-                        className="lens-page-plugin-chip"
-                        data-loaded={loaded ? "true" : "false"}
-                        title={loaded ? pagePluginLabel(plugin) : `${pagePluginLabel(plugin)} is not loaded`}
-                      >
-                        {pagePluginLabel(plugin)}
-                      </span>
-                    );
-                  })}
-                </span>
-              </>
-            ) : null}
-          </>} />
+          onOpenTicket={onOpenTicket} links={links} byline={byline} />
+        </>}
         {sourceOpen && <ReaderSource source={source} onClose={() => setSourceOpen(false)} />}
         {showComponents && !editing && <div className="nr-inspecting" role="status">
           <Puzzle aria-hidden size={16} />
@@ -1205,17 +1223,17 @@ export function ProjectDocumentView({
       ) : null}
       <div
         className="lens-project-wiki-doc-layout"
-        data-contents={Boolean(navigation)}
-        data-comments={Margin ? "true" : "false"}
+        data-contents={Boolean(navigation) && !contentsInRail}
+        data-comments={Margin && !commentsInRail ? "true" : "false"}
       >
-        {navigation && (!deco || narrowForContents || Boolean(Margin)) && <CompanionContent kind="contents">
+        {navigation && (large || !deco || narrowForContents || Boolean(Margin)) && <WindowList kind="contents" label="Contents" Icon={BookOpen}>
           {activeEntries.map(entry => (
             <button key={entry.id} type="button" aria-current={entry.id === selected?.id ? "location" : undefined}
               style={{ paddingInlineStart: 10 + Math.min(4, Math.max(0, entry.depth - 1)) * 12 }}
               onClick={() => navigation.onSelect(entry)}>{entry.label || entry.title}</button>
           ))}
-        </CompanionContent>}
-        {navigation && (
+        </WindowList>}
+        {navigation && !phone && !contentsInRail && (
           <DocumentContents
             key={documentKey}
             {...navigation}
@@ -1394,23 +1412,25 @@ export function ProjectDocumentView({
           />
         ) : null}
         {Margin ? (
-          <div className="lens-page-margin">
-            <Margin
-              projectId={projectId}
-              pagePath={doc.path}
-              pageSlug={doc.slug}
-              kind={doc.kind}
-              page={page}
-              source={source}
-              blocks={drawnBlocks}
-              mode="read"
-              commentsEnabled={pageCommentsOn}
-              fallbackOwner={fallbackOwner}
-              getBlockElement={(id) =>
-                markdownRef.current?.querySelector<HTMLElement>(`[data-page-block="${cssEscape(id)}"]`) ?? null
-              }
-            />
-          </div>
+          <WindowSide id="comments" label="Comments">
+            <div className="lens-page-margin">
+              <Margin
+                projectId={projectId}
+                pagePath={doc.path}
+                pageSlug={doc.slug}
+                kind={doc.kind}
+                page={page}
+                source={source}
+                blocks={drawnBlocks}
+                mode="read"
+                commentsEnabled={pageCommentsOn}
+                fallbackOwner={fallbackOwner}
+                getBlockElement={(id) =>
+                  markdownRef.current?.querySelector<HTMLElement>(`[data-page-block="${cssEscape(id)}"]`) ?? null
+                }
+              />
+            </div>
+          </WindowSide>
         ) : null}
       </div>
       {deco &&
@@ -1467,6 +1487,7 @@ export function ProjectDocumentView({
       })() : null}
       </>
       )}
+      {phone && !editing && pageCommentsOn && Scope && <PhonePageComment within={() => markdownRef.current} />}
       {!!doc.wikilinks.length && <footer className="lens-project-wiki-footer">
         <div className="lens-project-wiki-links">
           <LinkIcon className="lens-project-wiki-button-icon" />

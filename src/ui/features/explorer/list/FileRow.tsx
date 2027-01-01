@@ -1,14 +1,17 @@
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ReactElement, ReactNode, Ref } from "react";
 import { ChevronRight, Ellipsis, Eye, X } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  OpenMenuItems,
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import { paneTabShortcutTarget } from "@/ui/design/patterns/navigation/tabShortcuts";
 import { ListRow, openRowMenu, RowEnd } from "@/ui/workbench/listPane/ListRow";
+import { fileOpenActions } from "../fileOpenActions";
 import { FileKindIcon } from "./FileKindIcon";
 import { FileNameField } from "./FileNameField";
 import { baseName, useFileRow, type FileRowActions } from "./fileListContext";
@@ -51,7 +54,7 @@ export function FileMenuItems({ path, place, actions, onOpen, onClose }: {
   const versions = actions.hasVersions?.(path) && actions.showVersions;
   return (
     <>
-      <ContextMenuItem onSelect={onOpen}>Open</ContextMenuItem>
+      <OpenMenuItems {...fileOpenActions(path, onOpen).menu} />
       {actions.rename ? <ContextMenuItem onSelect={() => actions.rename?.(path, place)}>Rename</ContextMenuItem> : null}
       <ContextMenuItem onSelect={() => copy(path)}>Copy path</ContextMenuItem>
       {actions.openElsewhere ? (
@@ -82,6 +85,7 @@ export function FileRow({ path, place, depth = 0, current = false, note, status,
   onOpen: () => void;
   onClose?: () => void;
 }) {
+  const phone = usePhoneLayout();
   const actions = useFileRow();
   if (!actions) return null;
   const name = baseName(path);
@@ -130,7 +134,7 @@ export function FileRow({ path, place, depth = 0, current = false, note, status,
             event.dataTransfer.setData("application/x-lens-file-path", path);
             event.dataTransfer.effectAllowed = "link";
           },
-          onClick: onOpen,
+          ...fileOpenActions(path, onOpen, phone).button,
           onKeyDown: (event) => {
             if (event.key !== "F2" || !actions.rename) return;
             event.preventDefault();

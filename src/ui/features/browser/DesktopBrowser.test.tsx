@@ -202,6 +202,18 @@ describe("the Browser in its two sizes", () => {
       expect(bar()).toBe("stays");
     });
 
+    it("has Back and Forward beside the site's name while the bar is away", async () => {
+      show(both);
+      const page = await frontPage({ canGoBack: () => true, canGoForward: () => false, goBack: vi.fn() });
+      happens(page, "did-stop-loading");
+      const row = render(<>{readSurfaceHeader("browser")!.items![0]!.content}</>, { container: document.body.appendChild(document.createElement("header")) });
+      const inRow = within(row.container);
+      expect(inRow.getByRole<HTMLButtonElement>("button", { name: "Forward" }).disabled).toBe(true);
+      fireEvent.click(inRow.getByRole("button", { name: "Back" }));
+      expect(page.goBack).toHaveBeenCalledTimes(1);
+      expect(bar()).toBe("away");
+    });
+
     it("shows whose page it is, whatever the page calls itself", async () => {
       const url = "http://sign-in.example:8080/account";
       show({ tabs: [{ ...browserTabFromSource(url), title: "Your bank" }] });

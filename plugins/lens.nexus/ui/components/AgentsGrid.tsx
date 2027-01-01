@@ -1,6 +1,6 @@
 // agent cards: identity, role, status, current work, activity history
 // (42 hourly bars from the Gateway), harness and project. The whole card opens the profile.
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ArrowUpRight, LogIn, Mail } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { useNexusSnapshot } from "../hooks";
@@ -35,7 +35,9 @@ import { HarnessMark } from "./HarnessMark";
 import { AgentActivity } from "./AgentActivityBars";
 import { SearchField, StatePanel, StatusPill, agentStatus } from "./kit";
 import { SignInRequiredMark } from "./SignInRequiredMark";
+import { AgentChatBeside } from "../agentChatBeside";
 import { openAgentHealthLane } from "../agentHealth";
+import { agentKeyForMember } from "../agentsPageCommands";
 import { openMachineInSettingsCommand } from "../nexusSettingsCommands";
 import { signInHostFromUi } from "../accountSignIn";
 import { AccountSignInDialog, type SignInTarget } from "./AccountSignIn";
@@ -43,6 +45,7 @@ import { AccountSignInDialog, type SignInTarget } from "./AccountSignIn";
 const NOOP_SUBSCRIBE = () => () => {};
 
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
+  const openBeside = useContext(AgentChatBeside);
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
   const jobRoles = useJobRoles();
@@ -155,6 +158,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         const hasNestedButton = offerSignIn || remoteUnreachable;
         const Card = canOpen && !hasNestedButton ? "button" : "div";
         const open = () => {
+          if (openBeside) return openBeside(agentKeyForMember(member));
           if (signIn && openAgentHealthLane(ui, member)) return;
           openProfile(ui, member);
         };

@@ -28,7 +28,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
-import { openTaskTab, openTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
+import { openTaskInRail, openTaskTab, openTaskTabReplacing } from "@/plugin/taskDiscussionSideOpen";
 import { PROJECTS_EXTENSION_META, registerProjectsExtension } from "@/ui/extensions/projects-dashboard/register";
 import { goToSource } from "@/ui/features/references/chips/referenceSource";
 import * as referenceLoaders from "@/ui/features/references/chips/referenceLoaders";
@@ -128,6 +128,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   expect(surfaces.map((surface) => surface.id)).toEqual([
     "nexus",
     "nexus-agents",
+    "nexus-channels",
     "nexus-jobs",
     "nexus-settings",
     "nexus-mcps",
@@ -417,8 +418,11 @@ describe("manifest-owned branding", () => {
     });
     expect(result.failed).toEqual([]);
     const extension = listRegisteredExtensions().find((item) => item.id === "lens.nexus")!;
-    const picker = listPanePickerContributions().find((item) => item.owner === "plugin:lens.nexus")!;
-    expect(picker.Icon).toBe(extension.Icon);
+    // Several entries of one plugin are told apart by their own icons.
+    expect(listPanePickerContributions().filter((item) => item.owner === "plugin:lens.nexus")
+      .map(({ title, icon, Icon }) => [title, icon, Icon])).toEqual([
+      ["Agents", "Users", undefined], ["Channels", "Hash", undefined], ["Jobs", "RefreshCw", undefined],
+    ]);
     const { container } = render(<extension.Icon />);
     const logoUrl = (await import("../../../plugins/lens.nexus/assets/logo.svg?url")).default;
     expect((container.firstElementChild as HTMLElement).style.maskImage).toBe(`url(${JSON.stringify(logoUrl)})`);
@@ -905,6 +909,7 @@ describe("registerManifestPlugins", () => {
     expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
       "nexus",
       "nexus-agents",
+      "nexus-channels",
       "nexus-jobs",
       "nexus-settings",
       "nexus-mcps",
@@ -5415,12 +5420,43 @@ describe("plugin ctx.nav", () => {
     }
   });
 
+  it.each([false, true])("opens a ticket from a rail chat in main without opening the drawer (previously below=%s)", async (below) => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      let previous: string | undefined;
+      if (below) {
+        act(() => openTaskTab(probe.layout, "T-12"));
+        previous = probe.layout.state.regions.main.activeSurfaceId!;
+        act(() => probe.layout.moveSurface(previous!, "bottom"));
+        expect(probe.layout.state.regions.bottom.activeSurfaceId).toBe(previous);
+      }
+      act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "rail-chat", regionAffinity: "right", placement: "tab" }); });
+      const draft = screen.getByRole("textbox", { name: "right draft" });
+      draft.focus();
+      act(() => {
+        if (below) openTaskTab(probe.layout, "T-12");
+        else window.dispatchEvent(new CustomEvent("lens:plugin-nav-open-surface", {
+          detail: { extensionId: "lens.action-board", surfaceId: "action-board-task", params: { taskRef: "T-12" } },
+        }));
+      });
+      const { regions, surfaces } = probe.layout.state;
+      const id = regions.main.activeSurfaceId!;
+      expect(surfaces[id]?.params?.taskRef).toBe("T-12");
+      if (below) expect(id).toBe(previous);
+      expect(surfaceIdsInTree(regions.bottom.tree)).not.toContain(id);
+      expect(screen.getByRole("textbox", { name: "right draft" })).toBe(draft);
+    } finally {
+      await board.dispose();
+    }
+  });
+
   it.each([false, true])("keeps the initiating right chat mounted when opening a discussion (existing=%s)", async (existing) => {
     const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
     try {
       let probe!: NavProbe;
       render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
-      const mainDraft = screen.getByRole("textbox", { name: "main draft" });
       let existingId: string | null = null;
       if (existing) {
         fireEvent.click(screen.getByRole("button", { name: "Open comment" }));
@@ -5434,15 +5470,15 @@ describe("plugin ctx.nav", () => {
       fireEvent.click(sideOpen);
       expect(screen.getByRole("textbox", { name: "right draft" })).toBe(sideDraft);
       expect((sideDraft as HTMLInputElement).value).toBe("unfinished");
-      expect(screen.getByRole("textbox", { name: "main draft" })).toBe(mainDraft);
-      const id = probe.layout.state.regions.bottom.activeSurfaceId;
+      expect(probe.layout.state.regions.bottom.mode).toBe("closed");
+      const id = probe.layout.state.regions.main.activeSurfaceId;
       const params = probe.layout.state.surfaces[id!]?.params;
       expect(params).toEqual({
         taskRef: "T-12", threadRef: "TH-2", ...(existing ? { threadOpenRequest: expect.any(String) } : {}),
       });
       if (existing) expect(id).toBe(existingId);
       fireEvent.click(sideOpen);
-      expect(probe.layout.state.regions.bottom.activeSurfaceId).toBe(id);
+      expect(probe.layout.state.regions.main.activeSurfaceId).toBe(id);
       expect(probe.layout.state.surfaces[id!]?.params?.threadOpenRequest).not.toBe(params?.threadOpenRequest);
       act(() => { probe.layout.openSurface({ kind: "chat", sessionId: "other-chat", regionAffinity: "bottom", placement: "tab" }); });
       const bottomDraft = screen.getByRole("textbox", { name: "bottom draft" });
@@ -5589,6 +5625,31 @@ describe("plugin ctx.nav", () => {
       act(() => { openTaskTabReplacing(probe.layout, "T-14", swapped); });
       expect(shown()).toBe("T-14");
       expect(tickets().map((s) => s.params?.taskRef)).toEqual(["T-14"]);
+    } finally {
+      await board.dispose();
+    }
+  });
+  it("brings a ticket into the right rail from the center and from a float, and leaves the center's ticket alone", async () => {
+    const board = registerBundledExtension(ACTION_BOARD_EXTENSION_META, registerActionBoardExtension, { source: "legacy-builtin" });
+    try {
+      let probe!: NavProbe;
+      render(<PluginNavWrapper onProbe={(next) => { probe = next; }}><ChatRegions /></PluginNavWrapper>);
+      const inRail = () => surfaceIdsInTree(probe.layout.state.regions.right.tree);
+      act(() => probe.layout.closeRegion("right"));
+      act(() => openTaskTab(probe.layout, "T-12"));
+      const center = probe.layout.state.regions.main.activeSurfaceId!;
+      act(() => { openTaskInRail(probe.layout, "T-13", center); });
+      expect(probe.layout.state.regions.main.activeSurfaceId).toBe(center);
+      expect(probe.layout.state.surfaces[center]?.params?.taskRef).toBe("T-12");
+      expect(probe.layout.state.surfaces[probe.layout.state.regions.right.activeSurfaceId!]?.params?.taskRef).toBe("T-13");
+      act(() => { openTaskInRail(probe.layout, "T-12"); });
+      expect(inRail()).toContain(center);
+      expect(surfaceIdsInTree(probe.layout.state.regions.main.tree)).not.toContain(center);
+      act(() => probe.layout.floatSurface(center));
+      expect(inRail()).not.toContain(center);
+      act(() => { openTaskInRail(probe.layout, "T-12"); });
+      expect(inRail()).toContain(center);
+      expect(probe.layout.state.floating).toEqual([]);
     } finally {
       await board.dispose();
     }

@@ -31,7 +31,10 @@ export type PdfTool =
   | "select"
   | "highlight"
   | "note"
-  | "comment"
+  /** Only words. */
+  | "words"
+  /** An area anywhere, for a comment with its picture. */
+  | "area"
   | "text"
   | "draw"
   | "sign"

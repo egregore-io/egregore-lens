@@ -82,11 +82,11 @@ describe("AgentBrief", () => {
     const View = makeConversation(ui);
     const props: SurfaceRenderProps = { active: false, updateParams: vi.fn(), params: { mode: "session", target: "integrator", view: "brief", agentId: "a_integrator", sessionId: "s_integrator", gatewayUrl: "http://nexus" } };
     const view = render(<View {...props} />);
-    expect(pill().textContent).toBe("Idle");
+    expect(pill().textContent).toBe("Quiet");
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot, status: { ...snapshot.status!, gatewayUrl: "http://other" } });
     view.rerender(<View {...props} />);
-    expect(rtlScreen.queryByTestId("nexus-agent-brief-status-pill")?.textContent).not.toBe("Idle");
+    expect(rtlScreen.queryByTestId("nexus-agent-brief-status-pill")?.textContent).not.toBe("Quiet");
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
   it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
@@ -171,7 +171,7 @@ describe("AgentBrief", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_integrator" }, { read: true }));
     // The model sits in Session settings (agent-brief design), never in the hero.
     expect(within(screen.getByTestId("nexus-agent-brief-hero")).queryByText("glm-5.2")).toBeNull();
-    expect(pill().textContent).toBe("Idle");
+    expect(pill().textContent).toBe("Quiet");
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
   it("does not rebind an exact brief to a different Gateway", async () => {
@@ -368,7 +368,7 @@ describe("AgentBrief", () => {
     expect(await screen.findByTestId("nexus-agent-brief-stale")).toBeTruthy();
     expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     // The session itself is still live: only its readings are old.
-    expect(pill().textContent).toBe("Idle");
+    expect(pill().textContent).toBe("Quiet");
     ui.dispose();
   });
 
@@ -513,7 +513,7 @@ describe("AgentBrief", () => {
 
     render(<AgentBrief ui={ui} name="integrator" />);
 
-    await waitFor(() => expect(pill().textContent).toBe("Idle"));
+    await waitFor(() => expect(pill().textContent).toBe("Quiet"));
     tab("Session");
     await waitFor(() => expect(kvValue("Runtimes", "nexus-agent-brief-runtime")).toBe("1"));
 
@@ -1254,7 +1254,7 @@ describe("AgentBrief", () => {
       expect(
         invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
       ).toBe(false);
-      expect(pill().textContent).toBe("Idle");
+      expect(pill().textContent).toBe("Quiet");
       expect(pill().dataset.state).toBe("idle");
 
       tab("Session");
@@ -1454,9 +1454,9 @@ describe("AgentBrief", () => {
         emit("runtime-snapshot", { ...common, kind: "connecting" });
         emit("runtime-snapshot", { ...common, kind: "frame", frame: { t: "runtime.snapshot", subscriptionId: "states", agentId: "a_integrator", sequence: 1, runtimes: [row] } });
       });
-      await waitFor(() => expect(pill().textContent).toBe("Idle"));
+      await waitFor(() => expect(pill().textContent).toBe("Quiet"));
       tab("Session");
-      expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Idle");
+      expect(kvValue("Live turn", "nexus-agent-brief-status")).toBe("Quiet");
       expect(kvValue("Supervision", "nexus-agent-brief-status")).toBe("Running");
       expect(kvValue("Heartbeat", "nexus-agent-brief-runtime")).toMatch(/min/);
       expect(screen.queryByTestId("nexus-agent-brief-stale")).toBeNull();
@@ -1499,7 +1499,7 @@ describe("AgentBrief", () => {
       render(<AgentBrief ui={ui} name="integrator" />);
       await screen.findByTestId("nexus-agent-brief");
       fireEvent.click(screen.getByRole("button", { name: "Message" }));
-      expect(open).toHaveBeenCalledWith("dm", "integrator", expect.objectContaining({ agentId: "a_integrator", sessionId: "s_integrator" }));
+      expect(open).toHaveBeenCalledWith("session", "integrator", expect.objectContaining({ agentId: "a_integrator", sessionId: "s_integrator" }), expect.anything());
       fireEvent.click(screen.getByRole("button", { name: "Profile" }));
       expect(nav.openSurface).toHaveBeenCalledWith("nexus", expect.objectContaining({ view: "profile", agentId: "a_integrator" }), { title: "Nexus" });
       fireEvent.click(screen.getByRole("button", { name: "Memory" }));

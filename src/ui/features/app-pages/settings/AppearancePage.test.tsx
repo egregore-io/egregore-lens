@@ -58,17 +58,32 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); delete root.dataset.lensLayo
 describe("the layers of the look", () => {
   it("changes each of them and leaves the others as they are", () => {
     render(<AppearancePage />);
-    press("identity-paper");
-    expect(layers()).toEqual(["paper", null, "dark", "glass"]);
+    press("identity-starlight");
+    expect(layers()).toEqual(["obsidian-starlight", null, "dark", "glass"]);
     press("palette-blue");
-    expect(layers()).toEqual(["paper", "blue", "dark", "glass"]);
+    expect(layers()).toEqual(["obsidian-starlight", "blue", "dark", "glass"]);
     press("appearance-theme-light");
     press("appearance-surface-matte");
-    expect(layers()).toEqual(["paper", "blue", "light", "matte"]);
+    expect(layers()).toEqual(["obsidian-starlight", "blue", "light", "matte"]);
     press("identity-void");
     expect(layers()).toEqual([null, "blue", "light", "matte"]);
     press("palette-");
     expect(layers()).toEqual([null, null, "light", "matte"]);
+  });
+
+  it("wears Paper by day and Deep Sea dark at first, and later each as it was left", () => {
+    render(<AppearancePage />);
+    const side = () => fake.now.appearance.themeMode;
+    press("identity-paper");
+    expect(side()).toBe("light");
+    press("identity-deep-sea");
+    expect(side()).toBe("dark");
+    press("identity-paper");
+    press("appearance-theme-dark");
+    press("identity-deco");
+    expect(side()).toBe("dark");
+    press("identity-paper");
+    expect(side()).toBe("dark");
   });
 
   it("says what is on, with the name of the day in light", () => {

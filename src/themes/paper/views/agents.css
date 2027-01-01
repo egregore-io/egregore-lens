@@ -1,0 +1,57 @@
+/* Without a layer, as the look of the page itself. */
+.pp-view.pp-agents {
+  position: relative; flex: 1; display: flex; flex-direction: column; min-block-size: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); container: pp-agents / size;
+  & > header {
+    display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: 1.25rem max(1.75rem, calc(var(--lens-corner-room, 0px) + .75rem)) .75rem 1.75rem;
+    & > h1 { --pp-c: var(--pp-0); display: flex; align-items: center; gap: .8125rem; font-size: 2.5rem; letter-spacing: -.045em; }
+    & > span { flex: 1; }
+    & > .nx-ag-btn { border-radius: 5px; &.is-key { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+    & > .nx-ag-find { border-block-end: 1.5px solid var(--pp-line); border-radius: 0; background: none; box-shadow: none; }
+    & > .nx-ag-vw { padding: 0; border-radius: 0; background: none; box-shadow: none; & > button { border-block-end: 2px solid var(--pp-line); border-radius: 0; background: none; box-shadow: none; &[aria-pressed="true"] { border-color: var(--lens-text-primary); color: var(--lens-text-primary); font-weight: 540; } } }
+  }
+  & > .pp-street { position: relative; isolation: isolate; flex: 1; display: flex; flex-direction: column; min-block-size: 0; overflow: hidden auto; }
+  & .pp-grass { position: absolute; inset: auto 0 0; z-index: -1; block-size: 104px; background: var(--pp-1); clip-path: polygon(0 18%, 12% 6%, 28% 14%, 46% 2%, 63% 12%, 80% 0, 100% 14%, 100% 100%, 0 100%); }
+
+  & .pp-houses { flex: 1 0 auto; display: flex; align-items: flex-end; justify-content: center; gap: 46px; padding: 1rem 2.75rem .875rem; }
+  & .pp-house {
+    flex: 0 1 640px; min-inline-size: 0; filter: drop-shadow(0 6px 8px var(--pp-far));
+    &[data-windows="4"] { flex-basis: 430px; & > div { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    &[data-windows="2"] { flex-basis: 220px; & > div { grid-template-columns: minmax(0, 1fr); } }
+    & > i { display: block; block-size: 78px; margin-inline: -18px; background: linear-gradient(100deg, var(--pp-4) 50%, color-mix(in srgb, var(--pp-4) 86%, var(--lens-shade)) 50%); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+    & > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 7.875rem; gap: 13px; padding: 18px 18px 10px; background: var(--pp-under); box-shadow: inset 0 9px 9px -6px var(--pp-far); &[data-scrolls] { max-block-size: 19.25rem; overflow: hidden auto; } }
+    & > h2 { display: flex; align-items: baseline; justify-content: center; gap: .75rem; padding: 2px 14px 20px; background: var(--pp-under); font-size: var(--lens-text-lead); letter-spacing: -.015em; & > button:first-child { min-inline-size: 0; overflow: hidden; color: inherit; font: inherit; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; &:hover { text-decoration: underline; text-underline-offset: 3px; } } }
+  }
+  /* A window: lit while somebody works in it, and framed when it waits for the person. */
+  & .pp-room {
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .1875rem; min-inline-size: 0; padding: 12px 14px; background: var(--pp-inset); box-shadow: inset 0 5px 9px -3px var(--pp-near), inset 0 0 0 4px var(--pp-sheet), 0 0 0 1px var(--pp-line); color: var(--lens-text-secondary); font-size: var(--lens-text-note); line-height: 1.3; text-align: start;
+    & > svg { flex: none; inline-size: 1.875rem; block-size: 1.875rem; margin-block-end: .1875rem; border-radius: 6px; }
+    & > b { max-inline-size: 100%; overflow: hidden; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
+    & > span { display: -webkit-box; max-inline-size: 100%; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    &[data-state="working"] { background: var(--pp-lamp); }
+    &[data-state="waiting"] { background: var(--pp-noted); box-shadow: inset 0 5px 9px -3px var(--pp-near), inset 0 0 0 4px var(--pp-sheet), 0 0 0 2px var(--lens-warning-ink); & > span { color: var(--lens-warning-ink); } }
+    &[data-rest] { & > b { font-size: 2rem; letter-spacing: -.04em; line-height: 1; } }
+    &:is(button) { cursor: pointer; &:hover > b { text-decoration: underline; text-underline-offset: 3px; } &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 2px; } }
+  }
+
+  & footer {
+    position: relative; flex: none; display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 2rem; padding: 0 1.75rem 1rem;
+    & > nav { min-inline-size: 0; --lens-view-list: 8rem; }
+    & .lens-view-few { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    & .pp-way { display: flex; flex-wrap: wrap; gap: .4375rem .5625rem; padding: 1px 1px 5px; }
+    & .pp-way > button { display: inline-flex; align-items: center; gap: .5rem; min-inline-size: 0; max-inline-size: 19rem; padding: .375rem .8125rem; border-radius: 3px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 3px 5px -2px var(--pp-far); color: var(--lens-text-primary); font-size: var(--lens-text-note); cursor: pointer; & > svg { flex: none; inline-size: 1rem; block-size: 1rem; } & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & > small { color: var(--lens-text-muted); font-size: inherit; } & > em { flex: none; color: var(--lens-warning-ink); } &:hover { background: var(--lens-surface-selected); } }
+    & .lens-view-more { color: var(--lens-text-primary); }
+  }
+}
+@container pp-agents (max-width: 899px) {
+  .pp-view.pp-agents {
+    & .pp-houses { flex-wrap: wrap; gap: 20px 40px; padding-inline: 1.75rem; }
+    & .pp-house { flex: 0 1 min(500px, 100%); & > div { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 7rem; } &[data-windows="4"] { flex: 0 1 calc(62% - 20px); } &[data-windows="2"] { flex: 0 1 calc(38% - 20px); } }
+  }
+}
+@container pp-agents (max-width: 560px) {
+  .pp-view.pp-agents {
+    & > header { padding: 1rem 1rem .5rem; & > h1 { font-size: 1.875rem; } & > span { flex-basis: 100%; block-size: 0; } & > .nx-ag-find { flex: 1; min-inline-size: 0; } }
+    & .pp-house:is([data-windows]) { flex: 0 0 100%; }
+    & footer { padding-inline: 1rem; }
+  }
+}

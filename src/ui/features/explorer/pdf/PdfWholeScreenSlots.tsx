@@ -10,9 +10,8 @@ import {
   X,
 } from "lucide-react";
 import type { ReviewMark } from "@/runtime/types/reviews";
-import { Input, Identicon } from "@/ui/design/primitives";
+import { Input } from "@/ui/design/primitives";
 import type { PdfAnnotation, PdfPageItem } from "./pdfDocumentModel";
-import { resolveMarkDisplayIndex } from "./pdfPageIdentity";
 import {
   WholeScreenLeftTab,
   WholeScreenRightTab,
@@ -125,9 +124,7 @@ export function PdfWholeScreenSlots({
   onTriggerInsertPdf,
   renderPageThumb,
   marks,
-  activeMarkId,
-  onSelectMark,
-  sendFooter,
+  comments,
   annotations,
   onSelectPage,
 }: {
@@ -146,9 +143,7 @@ export function PdfWholeScreenSlots({
   onTriggerInsertPdf: () => void;
   renderPageThumb: (item: PdfPageItem, index: number) => ReactNode;
   marks: readonly ReviewMark[];
-  activeMarkId: string | null;
-  onSelectMark: (mark: ReviewMark) => void;
-  sendFooter?: ReactNode;
+  comments: ReactNode;
   annotations: readonly PdfAnnotation[];
   onSelectPage: (pageIdx: number) => void;
 }) {
@@ -395,51 +390,7 @@ export function PdfWholeScreenSlots({
         badge={marks.length > 0 ? marks.length : null}
         order={0}
       >
-        <div className="pdf-ws-comments-pane">
-          <div className="pdf-ws-drawer-list" role="list" aria-label="PDF comments">
-            {marks.length === 0 ? (
-              <p className="pdf-ws-empty">
-                No comments yet. Select text or place a comment pin on a page.
-              </p>
-            ) : (
-              marks.map((mark) => {
-                const firstEntry = mark.entries[0];
-                const isOwn = !firstEntry || firstEntry.author.type === "user";
-                const author = isOwn ? "You" : firstEntry.author.label.trim() || "Unknown";
-                const avatarSeed = isOwn
-                  ? null
-                  : firstEntry.author.id || firstEntry.author.label;
-                const body = firstEntry?.body?.trim() || mark.quote?.trim() || "Open comment";
-                const displayIdx = resolveMarkDisplayIndex(mark, pages);
-                const pageLabel =
-                  displayIdx !== null ? `Page ${displayIdx + 1}` : "Page removed";
-                const active = mark.thread.id === activeMarkId;
-                return (
-                  <button
-                    key={mark.thread.id}
-                    type="button"
-                    role="listitem"
-                    className="pdf-ws-card"
-                    data-active={active ? "true" : undefined}
-                    onClick={() => onSelectMark(mark)}
-                  >
-                    <div className="pdf-ws-card-head">
-                      <span className="pdf-ws-card-who">
-                        {avatarSeed ? (
-                          <Identicon seed={avatarSeed} className="pdf-ws-card-avatar" />
-                        ) : null}
-                        <b>{author}</b>
-                      </span>
-                      <small>{pageLabel}</small>
-                    </div>
-                    <p className="pdf-ws-card-body">{body}</p>
-                  </button>
-                );
-              })
-            )}
-          </div>
-          {sendFooter ? <div className="pdf-ws-comments-foot">{sendFooter}</div> : null}
-        </div>
+        {comments}
       </WholeScreenRightTab>
 
       <WholeScreenRightTab

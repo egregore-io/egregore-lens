@@ -407,6 +407,9 @@ export type ChangeSummary = Readonly<{
   reviewerId?: string | null;
   reviewerName?: string | null;
   reviewerAvatarSeed?: string | null;
+  plannedReviewerId?: string | null;
+  plannedReviewerName?: string | null;
+  plannedReviewerAvatarSeed?: string | null;
   subject: string;
   body: string;
   title: string;
@@ -730,6 +733,8 @@ type ProjectChannel = {
   projectId: string;
   active: boolean;
   listStarted: boolean;
+  /** When the first page last came. */
+  readAt: number;
   generation: number;
   snapshot: ProjectChangesSnapshot;
   listeners: Set<() => void>;
@@ -769,6 +774,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         projectId,
         active: false,
         listStarted: false,
+        readAt: 0,
         generation: 0,
         snapshot: EMPTY_SNAPSHOT,
         listeners: new Set(),
@@ -815,6 +821,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         { read: true },
       );
       if (mine !== channel.generation || !channel.active || !channel.listeners.size) return;
+      channel.readAt = Date.now();
 
       const mergedMerges = mergeRefreshedHead(
         response.merges,
@@ -955,14 +962,16 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
     void backend.invoke("changes_unwatch", { projectId: channel.projectId }).catch(() => {});
   }
 
-  function subscribe(projectId: string, listener: () => void) {
+  /** `freshFor`: what was read this short ago (ms) is not read again at once. */
+  function subscribe(projectId: string, listener: () => void, freshFor = 0) {
     const channel = getOrCreate(projectId);
     channel.listeners.add(listener);
     if (!channel.active) {
       channel.active = true;
       startLane(channel);
     }
-    if (!channel.listStarted) {
+    const fresh = channel.snapshot.status === "ready" && Date.now() - channel.readAt < freshFor;
+    if (!channel.listStarted && !fresh) {
       channel.listStarted = true;
       requestReload(channel);
     }

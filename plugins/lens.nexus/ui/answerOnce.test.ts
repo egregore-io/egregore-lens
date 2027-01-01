@@ -62,6 +62,25 @@ describe.each([["with its id", { itemId: "m1" }], ["with an occurrence", { itemI
 describe("what was really said twice", () => {
   const row = (key: string, more: Partial<NexusConversationRow> = {}) =>
     ({ key, author: "a", authorKind: "claude", sessionId: "s", mine: false, when: 1, body: ANSWER, rowSource: "pact", ...more }) as NexusConversationRow;
+  it("keeps one short terminal answer for a proxy recording of the same two prompts", () => {
+    const turn = (id: string, second: string, pact: boolean) => {
+      const base = { bridgeTurnId: id, rowSource: pact ? "pact" : "live", bridgeTurnComplete: pact } as const;
+      return [
+        ...["lens:nexus:first", second, ...(pact ? [] : ["bus:notice"])].map(clientMessageId =>
+          row(id + clientMessageId, { ...base, mine: true, clientMessageId })),
+        row(id, { ...base, body: "Answer", recordedTurnEnded: pact, liveTurnEnded: !pact,
+          ...(pact ? { bridgePieceSeq: 5, bridgeMissingPieceSeqs: [3] } : {}) }),
+      ];
+    };
+    const stored = turn("seen-turn-record", "lens:nexus:second", true);
+    const live = turn("turn_live", "lens:nexus:second", false);
+    const other = turn("turn_other", "lens:nexus:different", false);
+    for (const rows of [[...live, ...stored], [...stored, ...live]]) {
+      expect(answersOnce([...rows, ...other])).toEqual([...rows.filter(r => r !== live.at(-1)), ...other]);
+    }
+    const ambiguous = [...stored, ...live, ...turn("turn_repeat", "lens:nexus:second", false)];
+    expect(answersOnce(ambiguous)).toBe(ambiguous);
+  });
   it("stays: in two turns, in the record, and short words", () => {
     for (const rows of [[row("a"), row("q", { mine: true, body: "Again" }), row("b", { rowSource: "live" })], [row("a"), row("b")], [row("a", { body: "Done." }), row("b", { body: "Done.", rowSource: "live" })]]) {
       expect(answersOnce(rows)).toBe(rows);
@@ -117,4 +136,20 @@ describe("words that grow", () => {
     send("second one.", 12);
     expect(read()).toBe("Here is the second one.");
   });
+});
+
+it("draws an answer once in its turn and again after the next question", () => {
+  const long = "These are the words of one long answer. ".repeat(4);
+  const row = (key: string, props: Partial<NexusConversationRow>) => ({
+    key, author: "planner", authorKind: "claude", sessionId: "s_1", mine: false, when: 1, body: long, rowSource: "live", ...props,
+  }) as NexusConversationRow;
+  const ask = (key: string) => row(key, { mine: true, body: "Again?" });
+  const rows = [
+    ask("q1"), row("begun", { body: long.slice(0, 100) }), row("tool", { tool: { id: "t", name: "Read", args: "{}", status: "done", result: long } }),
+    row("saved", { rowSource: "pact" }), row("late", { liveTurnEnded: true }),
+    ask("q2"), row("other", { body: `Another start. ${long}` }), row("repeated", {}), row("saved-again", { rowSource: "pact" }),
+  ];
+  expect(answersOnce(rows).map(({ key, liveTurnEnded }) => [key, liveTurnEnded === true])).toEqual([
+    ["q1", false], ["saved", true], ["tool", false], ["q2", false], ["other", false], ["saved-again", false],
+  ]);
 });

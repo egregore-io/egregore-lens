@@ -23,6 +23,7 @@ import type { NexusSubagent } from "@/runtime/nexus/contract/types";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import type { AgentHealthSource, WaitingAgentSource } from "@/ports/attention";
 import type { PaletteItemSource } from "@/ports/palette";
+import type { PanePickerSource } from "@/ui/workbench/protocol/panePickerSource";
 import type { PluginLanes } from "@/plugin/runtime/pluginLanes";
 
 export type {
@@ -73,6 +74,8 @@ export type SurfaceRenderProps = {
   /** Close this surface/tab through the workbench layout contract (optional in standalone harnesses). */
   close?: () => void;
   active: boolean;
+  /** Whether it stands in the main area and not beside it. */
+  inMain?: boolean;
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;
 export type SurfaceHeaderControls = ComponentType<ExtensionHeaderControlsProps>;
@@ -434,6 +437,7 @@ export interface PluginContext {
   lanes?: PluginLanes;
   waitingAgentRequests?: { bind(source: WaitingAgentSource): void; bindHealth?(source: AgentHealthSource): void };
   paletteItems?: { bind(source: PaletteItemSource): void };
+  panePicker?: { bind(id: string, source: PanePickerSource): void };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
   terminal?: TerminalPlaneContract;

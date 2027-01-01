@@ -1,0 +1,66 @@
+/* Without a layer, as the look of the page itself. */
+.ds-view.ds-agents {
+  position: relative; flex: 1; display: flex; flex-direction: column; min-block-size: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); container: ds-agents / size;
+  & > header {
+    display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: 1rem max(1.75rem, calc(var(--lens-corner-room, 0px) + .75rem)) .75rem 1.75rem;
+    & > span { flex: 1; }
+    & > .nx-ag-btn { border-radius: 99px; &.is-key { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+    & > .nx-ag-find { border: 0; border-radius: 99px; background: var(--ds-in); box-shadow: inset 0 0 0 1px var(--ds-edge); }
+    & > .nx-ag-vw { padding: 3px; border-radius: 99px; background: var(--ds-in); box-shadow: none; & > button { border-radius: 99px; background: none; box-shadow: none; &[aria-pressed="true"] { background: var(--ds-lit); color: var(--lens-text-primary); } } }
+  }
+  & > .ds-column { flex: 1; display: flex; flex-direction: column; min-block-size: 0; overflow: hidden auto; }
+  & .ds-ropes { flex: 1 0 auto; display: grid; grid-template-columns: 1.9fr 1.25fr 1fr; gap: 0 1.875rem; padding: .5rem 1.75rem 0; &[data-ropes="1"] { grid-template-columns: minmax(0, 1fr); } &[data-ropes="2"] { grid-template-columns: 1.9fr 1.1fr; } }
+
+  /* A rope: the line at its side with a branch for everybody who floats at that depth. */
+  & .ds-rope {
+    position: relative; display: grid; grid-template-rows: minmax(max-content, 1.2fr) minmax(max-content, 1.1fr) minmax(max-content, .7fr) auto; min-inline-size: 0; min-block-size: 27rem; padding-inline-start: 1.75rem;
+    &::before { content: ""; position: absolute; inset: 3.375rem auto 5.75rem 0; inline-size: 1.375rem; border: solid var(--ds-line); border-width: 0 0 1.5px 1.5px; border-radius: 0 0 0 40px; }
+    & > div[data-depth] {
+      position: relative; min-inline-size: 0; padding-block-end: .75rem; &[data-depth="top"] { grid-row: 1; } &[data-depth="middle"] { grid-row: 2; } &[data-depth="low"] { grid-row: 3; }
+      &::before { content: ""; position: absolute; inset: 3.375rem auto auto -1.75rem; inline-size: 1.625rem; border-block-start: 1.5px solid var(--ds-line); }
+      & > p { margin-block-end: .375rem; color: var(--lens-text-secondary); }
+      & > div { display: flex; flex-wrap: wrap; gap: .75rem .875rem; }
+      &[data-depth="top"] > p { color: var(--lens-warning-ink); }
+      /* All of them are in sight, however many: the page rolls, not this part of it. */
+      &[data-depth="top"] > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11.75rem), 1fr)); }
+      & > p > b { margin-inline-start: .375rem; font-weight: 540; font-variant-numeric: tabular-nums; }
+    }
+  }
+  & .ds-buoy {
+    display: grid; grid-template-columns: 3.375rem minmax(0, 1fr); grid-template-rows: auto auto; align-content: start; gap: 0 .75rem; inline-size: 11.75rem; max-inline-size: 100%; min-inline-size: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); line-height: 1.3; text-align: start; cursor: pointer;
+    & > i { grid-row: 1 / 3; display: grid; place-items: center; inline-size: 3.375rem; block-size: 3.375rem; border-radius: 50%; background: var(--ds-1); box-shadow: inset 0 2px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 22px 30px -18px var(--ds-drop); color: var(--lens-text-primary); font-size: 1.5rem; font-weight: 540; letter-spacing: -.03em; & > svg { inline-size: 1.875rem; block-size: 1.875rem; border-radius: 7px; } }
+    & > b { align-self: end; padding-block-start: .1875rem; overflow: hidden; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
+    & > span { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    & > i + span { grid-row: 1 / 3; align-self: center; }
+    &[data-state="waiting"] { & > i { box-shadow: inset 0 0 0 2px var(--ds-wait), 0 22px 30px -18px var(--ds-drop); } & > span { color: var(--lens-warning-ink); } }
+    &:hover { & > i { box-shadow: inset 0 0 0 2px var(--lens-accent); } & > b { text-decoration: underline; text-underline-offset: 3px; } }
+    &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 3px; border-radius: 14px; }
+  }
+  /* The ground it is tied to. */
+  & .ds-rock {
+    grid-row: 4; position: relative; z-index: 1; display: flex; align-items: center; gap: .375rem; min-inline-size: 0; margin-inline-start: -2.25rem;
+    & > canvas { flex: none; inline-size: 8.125rem; block-size: 6.5rem; }
+    & > h2 { display: grid; justify-items: start; min-inline-size: 0; font-size: var(--lens-text-lead); letter-spacing: -.015em; & > button:first-child { max-inline-size: 100%; overflow: hidden; color: inherit; font: inherit; text-align: start; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; &:hover { text-decoration: underline; text-underline-offset: 4px; } } & > small { font-weight: 400; letter-spacing: 0; } }
+  }
+
+  & footer {
+    flex: none; display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem 1.75rem; padding: .75rem 1.75rem 1rem;
+    & > nav { min-inline-size: 0; --lens-view-list: 8rem; }
+    & .lens-view-few { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    & .ds-ways { display: flex; flex-wrap: wrap; gap: .4375rem; padding: 1px; }
+    & .ds-ways > button { display: inline-flex; align-items: center; gap: .5rem; min-inline-size: 0; max-inline-size: 19rem; min-block-size: 2.125rem; padding: 0 .875rem; border-radius: 99px; background: var(--ds-1); box-shadow: inset 0 0 0 1px var(--ds-edge); color: var(--lens-text-primary); cursor: pointer; & > svg { flex: none; inline-size: 1rem; block-size: 1rem; } & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & > small { font-size: inherit; } & > em { flex: none; color: var(--lens-warning-ink); } &:hover { background: var(--ds-lit); } }
+  }
+}
+@container ds-agents (max-width: 899px) {
+  .ds-view.ds-agents {
+    & .ds-ropes, & .ds-ropes[data-ropes="2"] { grid-template-columns: 1.25fr 1fr; gap: 1.5rem 1.25rem; padding-inline: 1.25rem; }
+    & .ds-rope { grid-template-rows: none; grid-auto-rows: auto; align-content: start; align-self: start; min-block-size: 0; & > div[data-depth][data-depth], & > .ds-rock { grid-row: auto; } }
+  }
+}
+@container ds-agents (max-width: 600px) {
+  .ds-view.ds-agents {
+    & > header { padding: .875rem 1rem .5rem; & > h1 { font-size: 1.875rem; } & > span { flex-basis: 100%; block-size: 0; } & > .nx-ag-find { flex: 1; min-inline-size: 0; } }
+    & .ds-ropes:is([data-ropes]) { grid-template-columns: minmax(0, 1fr); padding-inline: 1rem; }
+    & footer { padding-inline: 1rem; }
+  }
+}

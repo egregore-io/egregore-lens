@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   assertExactNexusVersion,
   correlatePostExitReply,
+  expectedRuntimeVersion,
   isRuntimeTurnActive,
   isRuntimeTurnIdle,
   parseJsonUtf8,
@@ -27,6 +28,14 @@ const COMMIT_A = "d22b98b39266e9c4fa19b79f042820fae0c6e3b1";
 const COMMIT_B = "cd2c1dce8ffcf265972914b57ba54b7c1841aab2";
 const HASH_N = "a".repeat(64);
 const HASH_T = "b".repeat(64);
+
+test("the upgrade needs the installed runtime even when two builds share a version", () => {
+  const bundle = { nexusVersion: "1.2.3", expectedVersion: "1.2.3", sourceCommit: COMMIT_A };
+  assert.equal(expectedRuntimeVersion(bundle), "1.2.3-d22b98b39266");
+  assert.notEqual(expectedRuntimeVersion(bundle), expectedRuntimeVersion({ ...bundle, sourceCommit: COMMIT_B }));
+  assert.throws(() => expectedRuntimeVersion({ ...bundle, nexusVersion: "1.2.2" }));
+  assert.throws(() => expectedRuntimeVersion({ ...bundle, sourceCommit: "" }));
+});
 
 test("parseNexusVersion and assertExactNexusVersion reject substring matches like 0.3.8 vs 0.3.80", () => {
   assert.equal(parseNexusVersion("nexus 0.3.8\n"), "0.3.8");

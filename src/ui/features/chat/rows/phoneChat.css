@@ -1,0 +1,59 @@
+/* The text of a chat on the phone: letters to read, answers without a frame, few signs under the last one. */
+html[data-lens-phone] {
+  & .lens-copilot__messages { padding-inline: var(--phone-side); font-size: var(--phone-read); line-height: var(--phone-read-line); }
+  & .lens-copilot__turn :is(.lens-chat-user-text, .markdown-body) { font-size: var(--phone-read); line-height: var(--phone-read-line); }
+  & .lens-copilot__turn .markdown-body > .space-y-4 > :where(:not(:first-child)) { margin-block-start: var(--phone-paragraph); }
+  & .lens-copilot__turn .lens-chat-user-bubble {
+    padding: 9px 16px;
+    border: 0;
+    border-radius: 22px;
+    background: var(--phone-chosen);
+    line-height: var(--phone-read-line);
+  }
+
+  /* What an agent did is one quiet line; it opens where it stands. */
+  & .lens-copilot__turn .lens-tool-group {
+    border: 0;
+    background: none;
+    box-shadow: none;
+    & > .lens-tool-group-head { min-height: var(--phone-press); border: 0; background: none; }
+    & .lens-tool-group-toggle { flex-direction: row-reverse; justify-content: flex-end; gap: 8px; height: var(--phone-press); padding: 0; background: none; color: var(--lens-text-muted); font-size: var(--phone-small); font-weight: 400; }
+    & .lens-tool-group-label { font-weight: 400; color: inherit; }
+    & .lens-tool-group-caret { margin: 0; width: 12px; height: 12px; }
+    & .lens-tool-group-glyph[data-tone="default"], & .lens-tool-group-names { display: none; }
+    & .lens-tool-group-expand-all { min-height: var(--phone-press); padding: 0; font-size: var(--phone-small); color: var(--lens-text-muted); }
+    &:not(:has(> .lens-tool-group-head .lens-tool-group-caret[data-open="true"])) .lens-tool-group-expand-all { display: none; }
+  }
+
+  /* The signs of a message stand under the last answer, elsewhere after a touch on the message. */
+  & .lens-copilot__turn .lens-chat-action-row { gap: 0; margin-inline-start: -13px; min-block-size: 40px;
+    &[data-align="end"] { margin-inline: 0 -13px; }
+    & :is(.lens-chat-action-button, .nx-message-voice button) { width: var(--phone-press); height: 40px; min-height: 40px; color: var(--lens-text-secondary); }
+    & :is(.lens-chat-action-icon, .nx-message-voice svg) { width: 18px; height: 18px; }
+  }
+  & .lens-copilot__turn:not(:last-child, [data-touched]) .lens-chat-action-row:not([data-voice-active], :focus-within),
+  & .lens-copilot__turn:not([data-touched]) .lens-chat-action-row[data-align="end"]:not([data-voice-active], :focus-within) { display: none; }
+}
+
+/* In a channel the name line carries the face, and what was said has the whole width. */
+html[data-lens-phone] .lens-copilot__turn .lens-chat-item-avatared.nxw-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 5px 10px;
+  padding: 0;
+  background: none;
+  & > .lens-chat-item-avatar { align-self: center; padding: 0; & .nx-channel-avatar { width: 22px; height: 22px; border-radius: 5px; & svg { width: 100%; height: 100%; } } }
+  & > .lens-chat-item-column { display: contents; }
+  & .lens-chat-item-head { align-self: center; font-size: var(--phone-read); }
+  & .lens-chat-item-head :is(button, .lens-chat-author-byline, .lens-chat-author-name) { font-size: inherit; font-weight: 560; }
+  & .lens-chat-item-when { font-size: var(--phone-small); }
+  & :is(.lens-chat-item-body, .nxw-content) { grid-column: 1 / -1; min-width: 0; }
+}
+html[data-lens-phone] .nx-channel-intro {
+  padding: 0;
+  text-align: center;
+  & :is(.nx-channel-intro-glyph, .nx-channel-intro-name) { display: none; }
+  & .nx-channel-intro-subrow { justify-content: center; }
+  & .nx-channel-intro-sub { font-size: var(--phone-small); color: var(--lens-text-muted); }
+  & .nx-channel-intro-edit { min-width: var(--phone-press); min-height: var(--phone-press); font-size: var(--phone-small); }
+}

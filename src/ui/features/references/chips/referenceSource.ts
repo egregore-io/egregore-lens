@@ -7,6 +7,7 @@ import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { openMediaInGallery } from "@/ui/features/chat/attachments/chatGalleryImages";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
@@ -85,16 +86,19 @@ function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefi
   return undefined;
 }
 
-/** Files, revealed through canonical pane activation, at that file (and optional line). */
+/** A picture or video in the gallery; any other file in Files, revealed through canonical pane activation, at that file (and optional line). */
 export function openFileInApp(
   path: string,
   layout?: Pick<LayoutPort, "state"> | null,
   line?: number,
 ): void {
+  if (openMediaInGallery(path)) return;
   routeFileOpen(path, () => {
     // (story 4): open only in another window's Files tab: that window comes forward.
     if (openFileInOtherWindow(path)) return;
-    const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
+    const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, {
+      reveal: true, filesMode: "edit",
+    });
     const targetSurfaceId =
       activatedSurfaceId ??
       (layout ? findExistingFilesSurfaceId(layout.state) : undefined);

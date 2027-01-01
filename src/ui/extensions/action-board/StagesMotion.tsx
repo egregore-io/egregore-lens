@@ -16,6 +16,7 @@ type Before = Map<HTMLElement, Stood>;
 const stagesIn = (board: HTMLElement) => [...board.children].filter((one): one is HTMLElement =>
   one instanceof HTMLElement && (one.classList.contains("board-stage") || one.classList.contains("board-stage-add")));
 const cardsOf = (stage: HTMLElement) => stage.querySelector<HTMLElement>(":scope > .board-stage-cards");
+const NAMES = 180;
 const UNCUT = "inset(0 0px 0 0)";
 const cutTo = (away: number) => `inset(0 ${Math.max(0, away)}px 0 0)`;
 
@@ -98,9 +99,9 @@ export class StagesMotion extends Component<Props> {
     stage.append(cards);
     scrolled();
     this.laid.onSettle(() => cards.remove());
-    // Its name stands upright where the cards were: it comes when they are gone.
+    // Its name comes at once; the cards that were there are gone in a moment.
     const head = stage.querySelector(":scope > .board-stage-head");
-    if (head) this.laid.moves.push(head.animate([{ opacity: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], timing));
+    if (head) this.laid.moves.push(head.animate([{ opacity: 0 }, { opacity: 1 }], { duration: NAMES, easing: GOES }));
     return cards.animate([{ clipPath: UNCUT, opacity: 1 }, { opacity: 0, offset: 0.6 }, { clipPath: cutTo(at.width - box.width), opacity: 0 }], timing);
   }
 

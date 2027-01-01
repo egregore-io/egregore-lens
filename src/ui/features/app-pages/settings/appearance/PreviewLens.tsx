@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Identicon } from "@/ui/design/primitives/display/Identicon";
 import { Picture } from "@/ui/theme-views/Picture";
+import { ChatEndPlace } from "@/ui/features/chat/ChatEndPlace";
 import { useDrawnByTheme } from "@/ui/theme-views/ThemeView";
 import { LookFigure } from "./LookFigure";
 import type { Look } from "./look";
@@ -29,6 +30,7 @@ export function PreviewLens({ look: { appearance, inks, name }, scene }: { look:
             <pre>{'open("/front", { within: 900 })'}</pre>
           </div>
         </div>
+        <ChatEndPlace working={false} />
       </div>
       <div className="lens-look-write">Write to Tilda</div>
     </div>

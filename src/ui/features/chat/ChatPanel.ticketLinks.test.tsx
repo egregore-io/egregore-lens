@@ -5,7 +5,7 @@ import{createChatPlaneContract}from"@/plugin/chat-plane";
 import{installLensRuntime,createTestRuntime}from"@/runtime";
 import{ChatPanel}from"./ChatPanel";
 const doors=vi.hoisted(()=>({rail:vi.fn(),board:vi.fn(()=>"fallback"),overlay:vi.fn(()=>true),layout:{state:{}}}));
-vi.mock("@/stores/workbench/layout",()=>({useLayoutPortOptional:()=>doors.layout}));
+vi.mock("@/stores/workbench/layout",()=>({useLayoutPortOptional:()=>doors.layout, useLayoutOnPress: () => doors.layout}));
 vi.mock("@/plugin/taskDiscussionSideOpen",()=>({openTaskTab:doors.rail}));
 vi.mock("@/plugin/ticketOpenDoor",()=>({openTicketAnywhere:doors.board}));
 vi.mock("@/ui/features/references/chips/referenceOverlay",()=>({openReferenceOverlay:doors.overlay}));

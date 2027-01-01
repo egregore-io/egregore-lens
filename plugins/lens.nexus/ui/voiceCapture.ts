@@ -6,6 +6,7 @@ export async function captureVoice(
   signal: AbortSignal,
   onRecording: (finish: () => void) => void,
   upload: (audioBase64: string, mimeType: string) => Promise<void>,
+  onStream?: (stream: MediaStream) => void,
 ): Promise<void> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined")
     throw new DOMException("Microphone unavailable", "NotFoundError");
@@ -16,6 +17,7 @@ export async function captureVoice(
   let failure: unknown;
   try {
     signal.throwIfAborted();
+    onStream?.(stream);
     const recorder = new MediaRecorder(stream, { mimeType });
     const format = recorder.mimeType.split(";")[0].trim().toLowerCase();
     if (!FORMATS.includes(format)) throw Error("Unsupported recording format");

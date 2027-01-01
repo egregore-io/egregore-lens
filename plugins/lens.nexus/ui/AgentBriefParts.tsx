@@ -1,4 +1,5 @@
 /** The parts of the agent brief that list something: what happened, files, others, access, the session. */
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { StackMotion } from "@/ui/design/motion/StackMotion";
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Archive, Blocks, BookOpen, CalendarDays, Compass, FileText, Globe, Image, LayoutGrid, Layers, Network, SquareTerminal, type LucideIcon } from "lucide-react";
@@ -17,7 +18,7 @@ const DONE: Readonly<Record<ChatFileAction, string>> = { created: "Made", edited
 
 export function clock(epochMs: number): string {
   const date = new Date(epochMs < 1e11 ? epochMs * 1000 : epochMs);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return timeOfDay(date);
 }
 
 /** A day and a time, as one says it. */

@@ -8,6 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { CopySign } from "@/ui/design/motion/CopyWords";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { Check, CheckCircle2, ExternalLink, MessageSquareWarning, PanelRight, SquareArrowOutUpRight, RotateCcw } from "lucide-react";
@@ -639,19 +640,15 @@ function TicketPeek({ alias, ...props }: CardProps & { alias: string }) {
 function PhoneTicket({ alias, task, ...props }: CardProps & { alias: string; task: PersistedActionItem }) {
   const go = props.actions.openMain ?? props.actions.open;
   return <PeekShell head={
-    <div className="lens-peek-v2-header">
-      <PeekScene kind="ticket" />
-      <div className="lens-peek-v2-bar">
-        <TicketMark status={task.status} scope={task.egregoreProjectId ?? ""} /> Ticket
-        <CopyPeekRef key={task.id} inline value={task.ref || alias} />
-      </div>
-      <div className="lens-peek-title lens-peek-title-clamp">{task.title}</div>
-      <div className="lens-peek-meta">
-        <span className={`lens-peek-state ${STAGE_CLASS[ticketStage(task)] ?? ""}`}>{ticketStatusLabel(task)}</span>
+    <div className="lens-peek-row lens-phone-peek-ticket">
+      <TicketMark status={task.status} scope={task.egregoreProjectId ?? ""} />
+      <div className="lens-peek-main">
+        <div className="lens-peek-title lens-peek-title-clamp">{task.title}</div>
+        <small><CopyPeekRef key={task.id} inline value={task.ref || alias} />, {ticketStatusLabel(task).toLowerCase()}</small>
       </div>
     </div>
   } foot={go && <button type="button" className="lens-phone-sheet-primary"
-    onClick={() => { props.onClose?.(); go(); }}>Open ticket</button>}>
+    onClick={() => { props.onClose?.(); go(); }}>Open</button>}>
     {task.description?.trim() && <p className="lens-peek-note">{descriptionPreviewText(task.description.slice(0, 800)).slice(0, 400)}</p>}
   </PeekShell>;
 }
@@ -1382,7 +1379,7 @@ function clock(when: number | null | undefined): string {
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "";
   if (Date.now() - ms > 24 * 60 * 60 * 1000) return formatRelativeTime(ms);
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return timeOfDay(date);
 }
 
 function firstLines(text: string): string {
@@ -1426,7 +1423,7 @@ function MessageRow({
 const PRESENCE: Record<string, { label: string; tone: string }> = {
   online: { label: "Online", tone: "lens-peek-st-done" },
   active: { label: "Online", tone: "lens-peek-st-done" },
-  idle: { label: "Idle", tone: "lens-peek-st-todo" },
+  idle: { label: "Quiet", tone: "lens-peek-st-todo" },
   busy: { label: "Busy", tone: "lens-peek-st-wait" },
   working: { label: "Busy", tone: "lens-peek-st-wait" },
   "waiting on you": { label: "Waiting on you", tone: "lens-peek-st-wait" },
@@ -1472,7 +1469,7 @@ function ScopedPeek(props: CardProps) {
               <HarnessIcon harness={data.harness} />
               <AgentPresence state={presence} />
             </div>
-            {data.work ? null : <div className="lens-peek-snip">Idle</div>}
+            {data.work ? null : <div className="lens-peek-snip">Quiet</div>}
           </div>
         </div>
       } foot={<Foot {...props} />}>

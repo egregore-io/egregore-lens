@@ -471,4 +471,18 @@ describe("in a theme that draws the page", () => {
     await wall("compact");
     expect(document.querySelector(".pc-thread-grid")).not.toBeNull();
   });
+
+  it("lays the threads down as letters in Paper: three first, and the one that is read is among them", async () => {
+    await wearShipped("paper");
+    const first = await threadOn(RELEASE, "Name the harbour in it", 1);
+    const rows = Array.from({ length: 9 }, (_, n) => ({ ...first, threadId: `t${n}`, activityAt: n + 1 }));
+    render(<ThemeScope value={{ "data-pc-design": "deco" }}><ProjectCommentThreads projectId="p1" rows={rows} unavailable={false} decisions={noDecisions()} onOpen={vi.fn()} /></ThemeScope>);
+    const letters = () => [...document.querySelectorAll(".pp-letters > button")];
+    expect(letters()).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 9" }));
+    fireEvent.click(letters()[7]);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(letters()).toHaveLength(3);
+    expect(letters()[0].getAttribute("aria-expanded")).toBe("true");
+  });
 });

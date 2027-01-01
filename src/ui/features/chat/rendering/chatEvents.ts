@@ -24,6 +24,7 @@ export type ChatEvent = {
   facts?: readonly (readonly [label: string, value: string])[];
   /** The row as it came. */
   source?: string;
+  originalNote?: boolean;
   /** Where one goes from here. */
   goes?: { label: string; title?: string; run(): void };
   /** The session of a helper that can be looked into. */
@@ -41,7 +42,11 @@ export type DescribeChatEvent = (row: Pick<Message, "content" | "metadata" | "ti
 export const BUILT_IN_EVENTS: Partial<Record<string, DescribeChatEvent>> = {
   worker_context_copy: ({ content }) => [{ kind: "notice", name: "What the helper was given", text: content }],
   peer_ingress: ({ content }) => [{ kind: "message", name: "Message to the one who watches", text: content }],
-  unknown_xml: ({ content }) => [{ kind: "notice", name: "Something Lens does not know", text: content }],
+  unknown_xml: ({ content, metadata }) => [{
+    kind: "notice", name: typeof metadata?.noteLabel === "string" ? metadata.noteLabel : "Program note",
+    text: content, originalNote: true,
+    source: typeof metadata?.sourceText === "string" ? metadata.sourceText : undefined,
+  }],
   tool_request: ({ content }) => [{ kind: "notice", name: "A request to a tool", text: content }],
   tool_response: ({ content }) => [{ kind: "notice", name: "An answer from a tool", text: content }],
   tool_summary: ({ content }) => [{ kind: "notice", name: "What the tools did", text: content }],

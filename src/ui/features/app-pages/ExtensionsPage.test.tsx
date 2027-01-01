@@ -179,15 +179,13 @@ describe("Plugins marketplace page hosts plugin access", () => {
 describe("the Plugins page in the quiet look", () => {
   beforeEach(() => {
     document.documentElement.dataset.lensLayout = "quiet";
-    catalog = [...catalog, { pluginId: "lens.ext.build-queue", installationId: "b", name: "Build queue", version: "1", status: "active", dependencies: [], exports: [], discoveryDecision: "pending" }];
   });
   afterEach(() => { delete document.documentElement.dataset.lensLayout; });
 
-  it("lists the plugins without the tools for making Lens, and puts what waits on top", async () => {
+  it("lists the plugins and puts what waits on top", async () => {
     render(<ExtensionsPage />);
     expect(await screen.findByRole("region", { name: "Reader asks for Documents" })).toBeTruthy();
     expect(screen.getAllByText("Documents").length).toBeGreaterThan(0);
-    expect(screen.queryByText("Build queue")).toBeNull();
   });
 
   it("answers all that waits at once, and only what the other plugin has", async () => {

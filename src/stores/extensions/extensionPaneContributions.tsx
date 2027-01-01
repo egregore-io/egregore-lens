@@ -102,6 +102,7 @@ function resolveExtensionPaneContribution(
 
   const contribution: PaneContribution = {
     Icon,
+    TabSign: match.surface.TabSign,
     TabMark: SurfaceHeaderFactory ? function DescriptorTabMark({ pane, fallback }) {
       const descriptor = useSurfaceHeaderDescriptor(
         SurfaceHeaderFactory, pane.surfaceId ?? pane.id, pane.params, headerRegistration,

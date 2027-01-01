@@ -1,7 +1,7 @@
 /* Without a layer, as the look of the brief itself (agentBriefRail.css): what lies in a layer could not reach over it. */
 .nx-brief-rail:has(> .sl-beside) { display: block; }
 .sl-view.sl-beside {
-  display: flex; flex-direction: column; gap: .625rem; block-size: 100%; box-sizing: border-box; padding: .875rem; overflow: auto; scrollbar-width: thin; container: sl-beside / inline-size;
+  display: flex; flex-direction: column; gap: .625rem; block-size: 100%; box-sizing: border-box; padding: .875rem; overflow: auto; container: sl-beside / inline-size;
   & > * { flex: none; }
 
   & > header {

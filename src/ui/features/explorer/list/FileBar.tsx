@@ -5,6 +5,7 @@ import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patter
 import { FileKindIcon } from "./FileKindIcon";
 import { FolderMenu } from "./FolderMenu";
 import { baseName, folderOf, useOpenFiles } from "./fileListContext";
+import { WalkButtons, type PaneWalk } from "@/ui/workbench/listPane/PaneWalk";
 import "./FileBar.css";
 import "./FileCode.css";
 
@@ -131,7 +132,7 @@ function PathField({ path, onSubmit, onLeave }: {
 }
 
 export function FileBar({
-  path, wide, listShown, listIsPage, blocked, onToggleList, onFind, onNew, onOpenPath, onSubmitPath,
+  path, wide, listShown, listIsPage, blocked, onToggleList, onFind, onNew, onOpenPath, onSubmitPath, walk,
   editingPath, onEditingPath, ways, edit, editButton, comments, toolsSeat, menu, menuOpen, onMenuOpen, hideListToggle = false,
 }: {
   /** The shown file, or null with nothing open. */
@@ -145,6 +146,7 @@ export function FileBar({
   /** A question about the shown file waits for its answer. */
   blocked: boolean;
   onToggleList: () => void;
+  walk: PaneWalk;
   onFind: () => void;
   onNew?: () => void;
   onOpenPath: (path: string) => void;
@@ -186,6 +188,7 @@ export function FileBar({
           <PanelLeft aria-hidden="true" />
         </button>
       )}
+      <WalkButtons walk={walk} blocked={blocked} className="files-bar-icon files-bar-walk" />
       {editingPath ? (
         <PathField path={path ?? ""} onSubmit={onSubmitPath} onLeave={(byKey) => { setBackToLink(byKey); onEditingPath(false); }} />
       ) : (

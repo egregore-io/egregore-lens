@@ -48,6 +48,7 @@ export function useControlledTextValueRef<T extends TextControl>({
   const strValue = value == null ? "" : String(value);
   const nodeRef = useRef<T | null>(null);
   const composingRef = useRef(false);
+  const syncedValueRef = useRef(strValue);
   const latestValueRef = useRef(strValue);
   latestValueRef.current = strValue;
   const onChangeRef = useRef(onChange);
@@ -62,7 +63,16 @@ export function useControlledTextValueRef<T extends TextControl>({
     if (!active) return;
     const node = nodeRef.current;
     const target = latestValueRef.current;
-    if (!node || composingRef.current || node.value === target) return;
+    const cleared = target === "" && syncedValueRef.current !== "";
+    syncedValueRef.current = target;
+    if (!node || node.value === target) return;
+    if (composingRef.current) {
+      // A phone keyboard keeps the last typed word composing, also while Send
+      // is tapped. Emptying the field is the owner's word and ends the
+      // composition; left alone, its end would hand the sent text back.
+      if (!cleared) return;
+      composingRef.current = false;
+    }
     const focused = typeof document !== "undefined" && document.activeElement === node;
     const prevLen = node.value.length;
     const start = focused ? node.selectionStart : null;

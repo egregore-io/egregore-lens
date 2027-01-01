@@ -8,6 +8,8 @@ const BEFORE = { dock: "lens.workspace-rail.v1", pinned: "lens.pinned-extensions
 export type LeftRailPreferences = Readonly<{
   /** The drawer of the pages shows their names. */
   drawerOpen: boolean;
+  /** Where a theme names the pages at the edge of the window: only their signs. */
+  signsOnly: boolean;
   /** The pages in the rail, in their order. */
   pages: readonly string[];
   opened: Opened;
@@ -79,7 +81,7 @@ export function takeOver(dock: unknown, pinned: unknown): Pick<LeftRailPreferenc
 }
 
 const fresh = (): LeftRailPreferences => ({
-  drawerOpen: false, opened: {}, rests: {}, folded: [], place: 0,
+  drawerOpen: false, signsOnly: false, opened: {}, rests: {}, folded: [], place: 0,
   ...takeOver(read(BEFORE.dock), read(BEFORE.pinned)),
 });
 
@@ -95,6 +97,7 @@ function load(): LeftRailPreferences {
   const sections = Object.fromEntries(Object.entries(saved.sections ?? {}).filter(([, on]) => typeof on === "boolean"));
   return {
     drawerOpen: saved.drawerOpen === true,
+    signsOnly: saved.signsOnly === true,
     pages: Array.isArray(saved.pages) ? strings(saved.pages) : fresh().pages,
     opened, sections,
     rests: numbers(saved.rests),
@@ -138,7 +141,13 @@ function change(patch: Partial<LeftRailPreferences>, silent = false) {
 export const useLeftRail = () => useSyncExternalStore(subscribe, getLeftRail, getLeftRail);
 
 export const setDrawerOpen = (drawerOpen: boolean) => change({ drawerOpen });
+export const setSignsOnly = (signsOnly: boolean) => change({ signsOnly });
 export const setPages = (pages: readonly string[]) => change({ pages: [...pages] });
+/** Puts one page at the end of the rail, or takes it out. */
+export const setPageInRail = (id: string, on: boolean) => {
+  const others = getLeftRail().pages.filter((page) => page !== id);
+  change({ pages: on ? [...others, id] : others });
+};
 export const countPress = (id: string, now = Date.now()) => change({ opened: countOpened(getLeftRail().opened, id, now) });
 export const restPair = (outside: string, inside: string, now = Date.now()) => {
   const rests = Object.fromEntries(Object.entries(getLeftRail().rests).filter(([, until]) => until > now));

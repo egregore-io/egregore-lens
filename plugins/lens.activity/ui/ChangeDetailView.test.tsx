@@ -9,16 +9,11 @@ import type {
   CommentsChange,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
-import {
-  CompanionTarget,
-  MainRailOwner,
-  RailCompanions,
-  useRailCompanion,
-} from "@/ui/workbench/RailCompanion";
+import { WholeScreenLeftTarget, WholeScreenOwnerContext, WholeScreenSlotsProvider, useSurfaceLeftTabs } from "@/ui/workbench/wholeScreen";
 const openTaskTab = vi.hoisted(() => vi.fn());
 const layoutPort = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("@/plugin/taskDiscussionSideOpen", async (original) => ({ ...await original<object>(), openTaskTab }));
-vi.mock("@/stores/workbench/layout", async (original) => ({ ...await original<object>(), useLayoutPortOptional: () => layoutPort.current }));
+vi.mock("@/stores/workbench/layout", async (original) => ({ ...await original<object>(), useLayoutPortOptional: () => layoutPort.current, useLayoutOnPress: () => layoutPort.current }));
 
 import { ChangeDetailView } from "./ChangeDetailView";
 import { ChangeDiffView } from "./ChangeDiffView";
@@ -1688,11 +1683,11 @@ it("opens a ticket at the right also where no board is on the screen", async () 
 });
 
 function TestLeftRailHost({ ownerId }: { ownerId: string }) {
-  const companion = useRailCompanion(ownerId);
+  const companion = useSurfaceLeftTabs(ownerId)[0];
   return (
     <aside aria-label="Left rail host">
       {companion ? (
-        <CompanionTarget owner={ownerId} kind={companion.kind} />
+        <WholeScreenLeftTarget owner={ownerId} tabId={companion.id} />
       ) : (
         <div data-testid="project-rail">Project navigation</div>
       )}
@@ -1717,9 +1712,9 @@ it("places changed files by folder into the left rail, updates an open right-rai
   const Wrapper = () => {
     const [rightDiffPath, setRightDiffPath] = useState<string | null>(null);
     return (
-      <RailCompanions>
+      <WholeScreenSlotsProvider>
         <TestLeftRailHost ownerId="change-surface-1" />
-        <MainRailOwner.Provider value="change-surface-1">
+        <WholeScreenOwnerContext.Provider value={{ surfaceId: "change-surface-1", wholeScreen: false, ownsLeftRail: true, ownsRightDrawer: false }}>
           <ChangeDetailView
             store={store}
             projectId="proj-1"
@@ -1732,7 +1727,7 @@ it("places changed files by folder into the left rail, updates an open right-rai
             commentsPort={null}
             commentDelivery={null}
           />
-        </MainRailOwner.Provider>
+        </WholeScreenOwnerContext.Provider>
         {rightDiffPath ? (
           <ChangeDiffView
             store={store}
@@ -1747,7 +1742,7 @@ it("places changed files by folder into the left rail, updates an open right-rai
             commentDelivery={null}
           />
         ) : null}
-      </RailCompanions>
+      </WholeScreenSlotsProvider>
     );
   };
 
@@ -1816,9 +1811,9 @@ it("routes left-rail file clicks into a detached separate window without opening
   const store = createChangesStore({ backend: { invoke }, lanes: { subscribe: vi.fn() } } as never);
 
   render(
-    <RailCompanions>
+    <WholeScreenSlotsProvider>
       <TestLeftRailHost ownerId="change-surface-2" />
-      <MainRailOwner.Provider value="change-surface-2">
+      <WholeScreenOwnerContext.Provider value={{ surfaceId: "change-surface-2", wholeScreen: false, ownsLeftRail: true, ownsRightDrawer: false }}>
         <ChangeDetailView
           store={store}
           projectId="proj-1"
@@ -1828,8 +1823,8 @@ it("routes left-rail file clicks into a detached separate window without opening
           commentsPort={null}
           commentDelivery={null}
         />
-      </MainRailOwner.Provider>
-    </RailCompanions>,
+      </WholeScreenOwnerContext.Provider>
+    </WholeScreenSlotsProvider>,
   );
 
   await screen.findByRole("heading", { name: "Queue messages safely" });
@@ -3887,4 +3882,44 @@ it("renders and submits attributed document additions and enforces rule citation
     verdict: "stop",
     ruleRef: "AGENTS.md — theme tokens",
   });
+});
+
+it("shows who will review a change before it enters review", async () => {
+  const oid = "6677889900112233445566778899aabbccddeeff";
+  const base = makeDetail(oid);
+  const invoke = vi.fn(async (verb: string) => {
+    if (verb === "change_detail") {
+      return {
+        ...base,
+        inProgress: true,
+        gate: null,
+        reviewerId: null,
+        reviewerName: null,
+        plannedReviewerId: "a_s_checker",
+        plannedReviewerName: "Checker",
+        plannedReviewerAvatarSeed: "Checker",
+        verdicts: [],
+        needsYou: [],
+      };
+    }
+    if (verb === "change_diff") return makeDiff();
+    throw new Error(`unexpected ${verb}`);
+  });
+  const store = createChangesStore({
+    backend: { invoke },
+    lanes: { subscribe: async () => ({ close() {} }) },
+  } as never);
+
+  render(
+    <ChangeDetailView
+      store={store}
+      projectId="proj-1"
+      repoId="repo-1"
+      oid={oid}
+      onBack={() => {}}
+    />,
+  );
+
+  await screen.findByRole("heading", { name: "Queue messages safely" });
+  expect(document.body.textContent).toContain("Checker will review it");
 });

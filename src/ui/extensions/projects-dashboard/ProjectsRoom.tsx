@@ -10,9 +10,11 @@ import { actionItemKind, SubagentListPopover, type PersistedActionItem } from "@
 import type { ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import type { ProjectsHomeFleet, machineSubagentsFromFleets } from "./ProjectsHomeFleet";
 import { useNeeds } from "./ProjectsHomeNeeds";
-import { KIND_LABEL, previewTickets, useOpenTicket } from "./ProjectsHomePreview";
+import { KIND_LABEL, openTicketsOf, previewTickets, useOpenTicket } from "./ProjectsHomePreview";
 import { countMatters, ProjectMatters } from "./ProjectMatters";
 import { agentNames, agentsAtWork, counted, inWords, sentenceCase, standingStill, waited, type AtWork, type StandsStill } from "./projectsToday";
+import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
+import { PhoneProjects } from "./PhoneProjects";
 import { ProjectPlace, shownProject, TodayPlace } from "./ProjectsPlace";
 import { ProjectsRoomMenu, WORK, workKinds } from "./ProjectsRoomList";
 import { usePublishProjectsRoom, useProjectsRoomShown, type ProjectsRoomList } from "./projectsRoomStore";
@@ -40,6 +42,7 @@ export function ProjectsRoom({
   now: number;
 }) {
   const needs = useNeeds();
+  const openTicket = useOpenTicket();
   const answered = new Set(needs.receipts.map(receipt => receipt.row.key));
   const rows = needs.rows.filter(row => !answered.has(row.key));
   const projects = useMemo(() => cards.map(card => card.project), [cards]);
@@ -61,14 +64,20 @@ export function ProjectsRoom({
   usePublishProjectsRoom(paneId, room);
   const listed = useProjectsRoomShown(paneId);
 
+  const phone = usePhoneLayout();
   const themed = useDrawnByTheme("projects");
   const receipts = needs.receipts;
-  const matterList = <ProjectMatters few={themed} {...{ rows, receipts, requests, alerts, nameOf, now }} side={needs.side} />;
+  const matterList = <ProjectMatters few={themed || phone} {...{ rows, receipts, requests, alerts, nameOf, now }} side={needs.side} />;
   const receiptsOf = (id: string) => receipts.filter(receipt => receipt.row.project.id === id);
   if (first) return <div className="projects-room projects-first">
     {first}
     {(matters > 0 || receipts.length > 0) && <section className="projects-today-needs"><SoftScroll label="Needs you">{matterList}</SoftScroll></section>}
   </div>;
+  const openStill = ({ ticket, project }: StandsStill) => ticket ? (ticket.ref && openTicket ? () => openTicket(ticket.ref!) : undefined) : () => choose(project.id);
+  const projectNeeds = card && (!!card.needs || receiptsOf(card.project.id).length > 0) && <ProjectMatters inProject few={themed || phone} side={needs.side} receipts={receiptsOf(card.project.id)} rows={rows.filter(row => row.project.id === card.project.id)}
+    requests={requestsByProject.get(card.project.id) ?? EMPTY_REQUESTS} nameOf={nameOf} now={now} />;
+  if (phone) return <PhoneProjects {...{ room, sentence, unread, still, openStill, working, card, projectNeeds, choose, enter, now }} matters={matters}
+    needs={matters + receipts.length > 0 && matterList} projects={shown} tickets={card ? openTicketsOf(card.project.id, tickets) : []} />;
   return <div className="projects-room">
     {!themed && <Picture key={card?.project.id} {...(card ? { kind: "project", index: coverIndex(card.project.id, card.cover) } : { kind: "backdrop", name: "today" })} className="projects-room-picture">
       <ClothBackdrop fold={card?.project.id} />
@@ -76,15 +85,14 @@ export function ProjectsRoom({
     <section className="projects-room-page" aria-label={card?.project.name ?? "Today"}>
       {/* Today stays mounted beside a project's page: an answer begun there is still there. */}
       <div className="projects-page" hidden={!!card}>
-        <Today {...{ sentence, unread, matters: matters + receipts.length, cards, shown, working, still }} showProject={choose}
+        <Today {...{ sentence, unread, matters: matters + receipts.length, cards, shown, working, still, openStill }} showProject={choose}
           menu={!listed && <ProjectsRoomMenu room={room} title="Today" />} needs={matterList} now={now} />
       </div>
       {card && <div className="projects-page" key={card.project.id}>
         <ProjectPage card={card} tickets={tickets} now={now} back={() => choose(null)} go={() => enter(card.project.id)}
           menu={!listed && <ProjectsRoomMenu room={room} title={card.project.name} />}
           working={working.filter(agent => agent.project.id === card.project.id)}
-          needs={(!!card.needs || receiptsOf(card.project.id).length > 0) && <ProjectMatters inProject few={themed} side={needs.side} receipts={receiptsOf(card.project.id)} rows={rows.filter(row => row.project.id === card.project.id)}
-            requests={requestsByProject.get(card.project.id) ?? EMPTY_REQUESTS} nameOf={nameOf} now={now} />} />
+          needs={projectNeeds} />
       </div>}
     </section>
   </div>;
@@ -102,11 +110,11 @@ function GlanceRow({ mark, text, note, label, open }: { mark: ReactNode; text: s
   </button>;
 }
 
-function Today({ menu, sentence, unread, matters, needs, cards, shown, working, still, showProject, now }: {
+function Today({ menu, sentence, unread, matters, needs, cards, shown, working, still, openStill, showProject, now }: {
+  openStill(one: StandsStill): (() => void) | undefined;
   menu: ReactNode; sentence: string; unread: boolean; matters: number; needs: ReactNode; cards: readonly ProjectsHomeCardRow[]; shown: readonly ProjectsHomeCardRow[];
   working: readonly AtWork[]; still: readonly StandsStill[]; showProject(id: string): void; now: number;
 }) {
-  const openTicket = useOpenTicket();
   const known = working.length > 0 || cards.every(card => card.working != null);
   const places = new Set(working.map(agent => agent.project.id)).size;
   const sum = (kind: keyof typeof WORK) => cards.reduce((total, card) => total + (card[kind] ?? 0), 0);
@@ -115,7 +123,6 @@ function Today({ menu, sentence, unread, matters, needs, cards, shown, working, 
     still.length ? ` ${sentenceCase(counted(still.length, "thing stands", "things stand"))} still.` : "",
   ].join("");
   const facts = <WorkFacts counts={{ blocked: sum("blocked"), review: sum("review"), progress: sum("progress") }} />;
-  const openStill = ({ ticket, project }: StandsStill) => ticket ? (ticket.ref && openTicket ? () => openTicket(ticket.ref!) : undefined) : () => showProject(project.id);
   return <TodayPlace {...{ sentence, line, matters, working, still, openStill, now }} cards={shown} choose={showProject} parts={{ Menu: menu, Facts: facts, Needs: needs }}>
     <div className="projects-today" data-calm={!matters || undefined}>
       <header>

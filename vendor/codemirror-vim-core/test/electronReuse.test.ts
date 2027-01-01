@@ -10,11 +10,14 @@ import { REPO } from "./fixtureTree";
 function fixture() {
   const root = mkdtempSync(path.join(tmpdir(), "lens-electron-reuse-"));
   mkdirSync(path.join(root, "scripts"));
+  mkdirSync(path.join(root, "electron"));
+  cpSync(path.join(REPO, "electron", "logMode.cjs"), path.join(root, "electron", "logMode.cjs"));
   // Include static imports so each entry point reaches its own refusal check.
   for (const name of [
     "build-electron-prealpha.mjs",
     "verify-nexus-package.mjs",
     "bundle-officecli.mjs",
+    "bundle-electron-nexus.mjs",
     "build-electron-appimage.mjs",
     "build-electron-deb.mjs",
     "history-soak.mjs",

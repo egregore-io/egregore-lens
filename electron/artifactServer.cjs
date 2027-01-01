@@ -4,6 +4,7 @@ const fsp = require("node:fs/promises");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { pipeline } = require("node:stream");
 
 const ARTIFACT_PORTS = Object.freeze({
   lens: 17631,
@@ -323,10 +324,18 @@ function createArtifactServerRegistry(options = {}) {
         response.end("Forbidden");
         return;
       }
-      response.writeHead(200, {
+      const part = requestedPart(request.headers.range, stat.size);
+      if (part === null) {
+        response.writeHead(416, { "content-range": `bytes */${stat.size}` });
+        response.end();
+        return;
+      }
+      response.writeHead(part ? 206 : 200, {
         ...corsHeadersFor(request),
         "content-type": contentType,
-        "content-length": stat.size,
+        "content-length": part ? part.end - part.start + 1 : stat.size,
+        "accept-ranges": "bytes",
+        ...(part && { "content-range": `bytes ${part.start}-${part.end}/${stat.size}` }),
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; sandbox",
         "cache-control": "no-store",
@@ -335,8 +344,14 @@ function createArtifactServerRegistry(options = {}) {
         response.end();
         return;
       }
-      fs.createReadStream(resolved).pipe(response);
+      // A player that jumps drops the answer it was reading: the file is closed with it.
+      if (response.destroyed) return;
+      pipeline(fs.createReadStream(resolved, part), response, () => {});
     } catch (error) {
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
       response.writeHead(error && error.code === "ENOENT" ? 404 : 403);
       response.end("Forbidden");
     }
@@ -369,6 +384,15 @@ function assertScope(scope) {
   if (scope !== "lens" && scope !== "project") {
     throw new Error(`Unknown artifact server scope: ${scope}`);
   }
+}
+
+/** The one part of a file that is asked for: undefined for all of it, null when the file does not reach that far. */
+function requestedPart(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header ?? "");
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  return start > end ? null : { start, end };
 }
 
 function isInside(root, candidate) {
@@ -413,6 +437,9 @@ function mimeForPath(filePath) {
   if (ext === ".apng") return "image/apng";
   if (ext === ".ico") return "image/x-icon";
   if (ext === ".bmp") return "image/bmp";
+  if (ext === ".mp4" || ext === ".m4v" || ext === ".mov") return "video/mp4";
+  if (ext === ".webm" || ext === ".mkv") return "video/webm";
+  if (ext === ".ogv") return "video/ogg";
   return "application/octet-stream";
 }
 

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
+import { HOLD_MS } from "@/ui/design/patterns/phone";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "@/ui/features/chat/chatContractContext";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
-import { describeDesigns, openComposerMenu } from "@/testing/composerDesigns";
+import { describeDesigns } from "@/testing/composerDesigns";
 import { VoiceInput } from "./VoiceInput";
 import type { PluginContext } from "../plugin-api";
 
@@ -86,7 +87,9 @@ function mount({ empty = false, inFlight = false, attachments = false } = {}) {
 }
 const start = async () => {
   fireEvent.click(screen.getByLabelText("Start voice input"));
-  return screen.findByLabelText("Finish voice input");
+  const finish = await screen.findByLabelText("Finish voice input");
+  await waitFor(() => expect(finish.hasAttribute("disabled")).toBe(false));
+  return finish;
 };
 
 beforeEach(() => {
@@ -120,7 +123,8 @@ it.each([false, true])("with composer cleanup off, keeps voice provenance for Se
   localStorage.removeItem("lens.phone.dictation");
   const { input } = mount({empty:true});
   const finish = await start();
-  expect(input.placeholder).toBe("raw");
+  expect(screen.getByText("raw")).toBeTruthy();
+  expect(input.placeholder).not.toBe("raw");
   expect(input.value).toBe("");
   expect(invoke).not.toHaveBeenCalled();
   fireEvent.click(finish);
@@ -174,9 +178,10 @@ it("does not start recording while the on-demand provider warms", async () => {
   mount({ empty: true });
   fireEvent.click(await screen.findByLabelText("Start voice input"));
   await screen.findByText("Voice starting…");
-  expect(screen.getByLabelText("Start voice input").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Finish voice input").hasAttribute("disabled")).toBe(true);
+  expect(screen.getByLabelText("Send what is said").hasAttribute("disabled")).toBe(true);
   expect(getUserMedia).not.toHaveBeenCalled();
-  await screen.findByLabelText("Finish voice input", {}, { timeout: 4000 });
+  await waitFor(() => expect(screen.getByLabelText("Finish voice input").hasAttribute("disabled")).toBe(false), { timeout: 4000 });
   expect(getUserMedia).toHaveBeenCalledOnce();
 });
 
@@ -190,7 +195,6 @@ it("reuses the phone Send slot for recording, then leaves the transcript ready t
   expect(bind).not.toHaveBeenCalled();
   const finish = await start();
   expect(slot?.contains(finish)).toBe(true);
-  expect(screen.getByRole("status").textContent).toBe("Recording");
   fireEvent.click(finish);
   await waitFor(() => expect(input.value).toBe("new words"));
   expect(slot?.contains(screen.getByLabelText("Send"))).toBe(true);
@@ -217,6 +221,7 @@ it("preserves phone Stop and attachment-only Send", async () => {
   const { store } = mount({ empty: true, inFlight: true });
   expect(screen.getByLabelText("Stop")).toBeTruthy();
   expect(screen.queryByLabelText("Start voice input")).toBeNull();
+  await waitFor(() => expect(models).toHaveBeenCalled());
   act(() => store.addAttachment({ id: "a", path: "/a.png", media_kind: "image" }));
   expect(screen.queryByLabelText("Stop")).toBeNull();
   expect(document.querySelector(".lens-composer-send-slot .lens-composer-send")).toBeTruthy();
@@ -231,6 +236,56 @@ it("keeps a visible phone action during startup and recording", async () => {
   expect(document.querySelector(".lens-composer-send-slot .lens-composer-send")).toBeTruthy();
   await screen.findByLabelText("Finish voice input");
   expect(document.querySelector(".lens-composer-send-slot .lens-composer-send")).toBeTruthy();
+});
+
+/** Rests a finger on the round key until it listens. */
+const hold = async (away = false) => {
+  await screen.findByLabelText("Start voice input");
+  const key = document.querySelector<HTMLElement>(".lens-composer-send")!;
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  fireEvent.pointerDown(key, { button: 0, isPrimary: true, pointerId: 1, clientX: 300, clientY: 700 });
+  act(() => void vi.advanceTimersByTime(HOLD_MS + 10));
+  vi.useRealTimers();
+  await waitFor(() => expect(Recorder.current?.state).toBe("recording"));
+  await screen.findByText(/^Release to edit/);
+  if (away) fireEvent.pointerMove(key, { pointerId: 1, clientX: 200, clientY: 700 });
+  fireEvent.pointerUp(key, { pointerId: 1, clientX: away ? 200 : 300, clientY: 700 });
+  fireEvent.click(key);
+};
+
+it.each([true, false])("keeps held dictation editable until Send (empty draft: %s)", async (empty) => {
+  phone();
+  vi.stubGlobal("PointerEvent", class extends MouseEvent {
+    pointerId: number; isPrimary: boolean;
+    constructor(type: string, init: PointerEventInit = {}) { super(type, init); this.pointerId = init.pointerId ?? 0; this.isPrimary = init.isPrimary ?? true; }
+  });
+  const { input } = mount({ empty });
+  const original = input.value;
+  await hold(true);
+  await waitFor(() => expect(stop).toHaveBeenCalled());
+  expect(input.value).toBe(original);
+  expect(submit).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Send what is said")).toBeNull();
+  await hold();
+  await waitFor(() => expect(input.value).toBe(empty ? "new words" : "Hello new words world"));
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "Edited draft" } });
+  const send = screen.getByLabelText("Send");
+  fireEvent.pointerDown(send, { button: 0, isPrimary: true, pointerId: 2 });
+  fireEvent.pointerUp(send, { pointerId: 2 });
+  fireEvent.click(send);
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: "Edited draft" })));
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("sends the recording once when Send is tapped during dictation", async () => {
+  phone();
+  mount({ empty: true });
+  await screen.findByLabelText("Start voice input");
+  await start();
+  fireEvent.click(screen.getByLabelText("Send what is said"));
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ text: "new words" })));
+  expect(submit).toHaveBeenCalledOnce();
 });
 
 it("explains a browser microphone permission refusal", async () => {
@@ -596,16 +651,14 @@ it("streams live desktop preview words while recording and replaces with accurat
   }
 });
 
-it("starts from the plus menu of a narrow box, says that it records, and is stopped and sent from there", async () => {
+it("starts beside Send in a narrow box, says that it records, and is stopped and sent from there", async () => {
   if (design === "today") return;
   const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() =>
     ({ width: 340, height: 40, top: 0, left: 0, right: 340, bottom: 40, x: 0, y: 0, toJSON() {} }) as DOMRect);
   try {
     const { input } = mount({ empty: true });
-    const menu = await openComposerMenu();
-    fireEvent.click(menu.getByRole("menuitem", { name: "Voice" }));
+    fireEvent.click(await screen.findByLabelText("Start voice input"));
     const finish = await screen.findByLabelText("Finish voice input");
-    // Its words are what brings the buttons into view (composerFrame.css).
     expect(document.querySelector('.lens-composer-voice [role="status"]')?.textContent).toBe("Recording");
     expect(screen.getByLabelText("Cancel voice input")).toBeTruthy();
     fireEvent.click(finish);

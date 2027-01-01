@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import type {
   ExtensionCapabilityRegistry,
   ExtensionChipContribution,
@@ -31,6 +32,12 @@ import {
 } from "@/ui/workbench/contracts/conformanceGate";
 import { registerWorkspaceTicketsView } from "@/plugin/workspaceTicketsDoor";
 import { registerRailPageFacts } from "@/plugin/railPageDoor";
+import {
+  registerPanePickerContribution,
+  unregisterPanePickerContributionsByOwner,
+} from "@/ui/workbench/protocol/panePickerContribution";
+import { registerPanePickerSource } from "@/ui/workbench/protocol/panePickerSource";
+import { BundledMark, hasBundledMark } from "@/ui/features/app-pages/frame/BundledMark";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 import { assertSurfaceHeaderDeclaration } from "./surfaceHeaderDescriptor";
 
@@ -164,6 +171,10 @@ export function registerBundledExtension(
         commands.registry.register(contribution);
       },
     };
+  const paneOwner = `plugin:${meta.id}` as const;
+  const paneIcon = hasBundledMark(meta.id) ? () => createElement(BundledMark, { id: meta.id }) : meta.Icon;
+  const paneSources: Array<() => void> = [];
+  unregisterPanePickerContributionsByOwner(paneOwner);
   const host: ExtensionHost = {
     chips: chips.registry,
     commands: commandsRegistry,
@@ -177,6 +188,10 @@ export function registerBundledExtension(
     registerSettings: registerSettingsContribution,
     registerWorkspaceTicketsView,
     registerRailPageFacts: (surfaceId, source) => registerRailPageFacts(`extension:${meta.id}:${surfaceId}`, source),
+    registerPanePicker: (entry, source) => {
+      const { id } = registerPanePickerContribution({ Icon: paneIcon, ...entry, id: `${paneOwner}:${entry.id}`, owner: paneOwner });
+      if (source) paneSources.push(registerPanePickerSource(id, source));
+    },
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
     views: views.registry,
@@ -194,6 +209,9 @@ export function registerBundledExtension(
     surfaces.clear();
     toasts.clear();
     views.clear();
+    for (const stop of paneSources.splice(0)) stop();
+    // A successor of the same id brought its own.
+    if (extensionRegistry.get(meta.id)?.dispose === host.dispose) unregisterPanePickerContributionsByOwner(paneOwner);
     if (namespaceOwners.get(namespace) === meta.id) {
       namespaceOwners.delete(namespace);
     }

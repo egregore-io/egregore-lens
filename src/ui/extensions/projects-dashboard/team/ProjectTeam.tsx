@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { Rings } from "@/ui/design/motion/Rings";
 import { Swaps } from "@/ui/design/motion/Swaps";
 import { CopySign, CopyWord } from "@/ui/design/motion/CopyWords";
@@ -306,7 +307,7 @@ function MemberAvatar({ agent }: { agent: RolesAgent }) {
 }
 
 const STATUS: Record<string, [string, string]> = {
-  working: ["Working", "work"], waiting: ["Waiting", "wait"], idle: ["Idle", "idle"],
+  working: ["Working", "work"], waiting: ["Waiting", "wait"], idle: ["Quiet", "idle"],
 };
 
 function statusOf(agent: RolesAgent): [string, string] {
@@ -1034,7 +1035,7 @@ function memberTickets(tickets: readonly TeamTicket[] | null, member: RolesAgent
 
 function when(at: number, now = new Date()): string {
   const d = new Date(at);
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const time = timeOfDay(d);
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((day(now) - day(d)) / 86_400_000);
   if (diff === 0) return `Today ${time}`;

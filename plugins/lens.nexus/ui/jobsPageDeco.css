@@ -318,7 +318,6 @@
 .nx-jb-pop-list {
   max-height: 18rem;
   overflow: auto;
-  scrollbar-width: thin;
 }
 
 .nx-jb-pop-item {
@@ -398,7 +397,6 @@
 .nx-jb-tb {
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
   padding: 0 0.875rem 0.625rem 0.875rem;
 }
 
@@ -974,7 +972,6 @@
   z-index: 2;
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
   border-radius: var(--lens-jobs-detail-corner);
   background:
     linear-gradient(112deg, var(--lens-jobs-sheen), transparent 36%),
@@ -1530,4 +1527,21 @@
   .nx-jb-skel-line {
     animation: none;
   }
+}
+
+/* The job stands in the right rail while the page takes the whole screen. */
+.nx-jb-page[data-alone] :is(.nx-jb-jl, .nx-jb-sched) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.nx-jb-page[data-alone] .nx-jb-sub {
+  grid-template-columns: minmax(14.375rem, 18.125rem) minmax(5.625rem, 1fr) 9.375rem;
+}
+
+.lens-window-side > .nx-jb-sd {
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }

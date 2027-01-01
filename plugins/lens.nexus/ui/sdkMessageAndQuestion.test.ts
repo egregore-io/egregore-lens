@@ -83,6 +83,9 @@ function makeUiHarness(options: {
     invoke,
     connect,
     sdkCalls,
+    setMembers(members: typeof snapshot.members) {
+      snapshot = { ...snapshot, members, rosterEpoch: snapshot.sourceEpoch, hydratedFromCache: false };
+    },
     setStatus(next: NexusStatus, nextEpoch?: number) {
       snapshot = {
         ...snapshot,
@@ -102,6 +105,89 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it.each(["bridge://local", "http://127.0.0.1:4100"])("waits for the original answer or comment receipt on %s", async gatewayUrl => {
+  vi.useFakeTimers();
+  try {
+    const { ui, invoke, setStatus } = makeUiHarness({ status: {
+      configured: true, connected: true, gatewayUrl, nodeId: "node-local",
+      recordingMode: gatewayUrl === "bridge://local" ? "bridge" : "gateway",
+    } });
+    let reads = 0;
+    let result = "done";
+    const wire = vi.spyOn(ui.bridgeLive, "request").mockImplementation(async (method, params) => {
+      const callId = params?.callId;
+      if (method === "live.command") return { ok: true, callId, status: "checking" };
+      if (method !== "live.command.status") throw new Error("unexpected request");
+      const status = ++reads === 1 ? "running" : result;
+      return { ok: true, found: true, callId, outcome: {
+        ok: status !== "rejected", status, callId, result: { messageId: "m_receipt" },
+      } };
+    });
+    const send = (idempotencyKey: string) => ui.sendAgentDm({
+      agentId: "a_1", name: "keeper", message: "The north one", idempotencyKey, gatewayUrl,
+    });
+    const settled = vi.fn();
+    const pending = send("answer").then(settled);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(400);
+    await pending;
+    expect(settled).toHaveBeenCalledWith({ status: "accepted", messageId: "m_receipt" });
+    expect(wire.mock.calls.map(([method, params]) => [method, params?.callId])).toEqual([
+      ["live.command", "answer"], ["live.command.status", "answer"], ["live.command.status", "answer"],
+    ]);
+    result = "rejected";
+    const refused = send("comment");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await refused).toMatchObject({ status: "refused" });
+    const changed = send("elsewhere");
+    setStatus({ configured: true, connected: false, gatewayUrl }, 2);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await changed).toMatchObject({ status: "unknown" });
+    expect(wire.mock.calls.filter(([method]) => method === "live.command")).toHaveLength(3);
+    expect(invoke.mock.calls.some(([method]) => method === "dm_agent")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("delivers replies once after reload with a retained local address and no Gateway", async () => {
+  const gatewayUrl = "http://127.0.0.1:4100";
+  const status = { configured: true, connected: true, gatewayUrl, nodeId: "node-local",
+    recordingMode: "bridge" as const, localGatewayUrl: null };
+  const { ui, invoke, setMembers, setStatus } = makeUiHarness({ status });
+  const member = { kind: "agent", agentId: "a_1", name: "keeper", sessionId: "s_1",
+    agent: "codex", presence: "online", currentWork: null, role: null };
+  vi.spyOn(ui.bridgeAgents, "isActive").mockReturnValue(true);
+  setMembers([member]);
+  const wire = vi.spyOn(ui.bridgeLive, "request").mockImplementation(async (_, params) => ({
+    ok: true, callId: params?.callId, status: "done", result: { messageId: params?.callId },
+  }));
+  const reply = (idempotencyKey: string) => ui.sendAgentDm({
+    gatewayUrl, agentId: member.agentId, name: member.name, message: "North", idempotencyKey,
+  });
+  for (const key of ["answer", "comment"]) {
+    expect(await reply(key)).toEqual({ status: "accepted", messageId: key });
+  }
+  wire.mockImplementationOnce(async (_, params) => {
+    setMembers([]);
+    return { ok: true, callId: params?.callId, status: "checking" };
+  });
+  expect(await reply("pending")).toMatchObject({ status: "unknown" });
+  setMembers([member, { ...member, node: "peer" }]);
+  expect(await reply("ambiguous")).toMatchObject({ status: "refused" });
+  setMembers([member]);
+  setStatus({ ...status, nodeId: "other" });
+  expect(await reply("different")).toMatchObject({ status: "refused" });
+  setStatus({ ...status, localGatewayUrl: gatewayUrl });
+  expect(await reply("restored")).toMatchObject({ status: "accepted" });
+  expect(wire.mock.calls.map(([method, params]) => [method, params?.callId])).toEqual([
+    ["live.command", "answer"], ["live.command", "comment"],
+    ["live.command", "pending"], ["live.command", "restored"],
+  ]);
+  expect(invoke.mock.calls.some(([method]) => method === "dm_agent")).toBe(false);
 });
 
 describe("proven local bridge authority fencing", () => {

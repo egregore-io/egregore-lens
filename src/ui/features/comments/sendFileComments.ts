@@ -25,6 +25,7 @@ export type FileCommentSendResult = {
   entryId: string;
   /** Labels of the recipients Nexus accepted, owner first. */
   sent: string[];
+  pending?: string[];
   /** Recipients Nexus did not accept, with Nexus's error text. */
   failed: { label: string; error: string }[];
   /** Who it did not go to and why ("@ghost isn't a live agent.", the owner not reachable). */
@@ -153,7 +154,8 @@ export async function sendFileComments({
     return {
       ...base(item),
       sent: reached.filter((outcome) => outcome.ok).map((outcome) => outcome.label),
-      failed: reached.flatMap((outcome) => (outcome.ok ? [] : [{ label: outcome.label, error: outcome.error ?? "" }])),
+      pending: reached.filter(outcome => outcome.pending).map(outcome => outcome.label),
+      failed: reached.flatMap((outcome) => (outcome.ok || outcome.pending ? [] : [{ label: outcome.label, error: outcome.error ?? "" }])),
       unreachable: addressing.unreachable.map(({ reason }) => reason),
     };
   });

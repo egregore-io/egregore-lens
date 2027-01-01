@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionSurfaceRenderProps } from "@/ports";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
@@ -95,8 +95,9 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     fireEvent.click(screen.getByText("Assignment and planning"));
     fireEvent.click(screen.getByRole("button", { name: "High" }));
     fireEvent.click(screen.getByRole("button", { name: "board" }));
-    const assignee = screen.getByRole("option", { name: "Mara" }) as HTMLOptionElement;
+    const assignee = within(screen.getByLabelText("Assignee")).getByRole("option", { name: "Mara" }) as HTMLOptionElement;
     fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: assignee.value } });
+    fireEvent.change(screen.getByLabelText("Reviewer"), { target: { value: "you" } });
     fireEvent.click(screen.getByText("+ Add link"));
     fireEvent.change(screen.getByLabelText("Link kind"), { target: { value: "sub_task_of" } });
     fireEvent.click(screen.getByText("T-4 · Parent"));
@@ -117,7 +118,7 @@ it.each(["project tab", "Overview"])("opens + New from %s in the right rail, can
     expect(createWithLinks).toHaveBeenCalledTimes(1);
     expect(backend.state.calls.filter(call => call.command === "board.item_create")).toEqual([{
       command:"board.item_create", args:{
-        projection:"lens", item:expect.objectContaining({ title:"Real ticket", parent_id:"parent" }),
+        projection:"lens", item:expect.objectContaining({ title:"Real ticket", parent_id:"parent", reviewerId:"you" }),
         links:[{ kind:"documented_by", toType:"document", toRef:"reports/test.md", origin:"manual",
           metadata:{ docKind:"rca", origin:"manual" } }],
       },
@@ -165,7 +166,7 @@ it.each([
   await screen.findByRole("option", { name: "QA" });
   fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Assigned" } });
   fireEvent.click(screen.getByRole("button", { name: "No UI" }));
-  const option = screen.getByRole("option", { name: label }) as HTMLOptionElement;
+  const option = within(screen.getByLabelText("Assignee")).getByRole("option", { name: label }) as HTMLOptionElement;
   fireEvent.change(screen.getByLabelText("Assignee"), { target: { value: option.value } });
   fireEvent.click(screen.getByRole("button", { name: "Create item" }));
   await waitFor(() => expect([...backend.table.values()].find(item => item.title === "Assigned")?.assignee).toEqual(expected));
@@ -199,7 +200,7 @@ function fill(label: string, value: string) {
 
 it("requires UI scope, lint, duplicate reason and explicit No UI confirmation", async () => {
   openForm();
-  await screen.findByRole("option", { name: "Mara" });
+  await within(await screen.findByLabelText("Assignee")).findByRole("option", { name: "Mara" });
   const save = () => fireEvent.click(screen.getByRole("button", { name: "Create item" }));
   fill("Title", "T-4 Parent");
   save();

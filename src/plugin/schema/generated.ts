@@ -507,6 +507,11 @@ const PANE_PICKER_FIELDS = [
   "description",
   "icon",
   "category",
+  "order",
+  "atFirst",
+  "hue",
+  "drawing",
+  "live",
   "capabilities",
   "surfaceId",
   "defaultRegion",
@@ -514,6 +519,29 @@ const PANE_PICKER_FIELDS = [
   "params",
   "requiresContext",
   "paneContext"
+] as const;
+export const PANE_PICKER_HUES = [
+  "blue",
+  "violet",
+  "amber",
+  "indigo",
+  "green",
+  "orange",
+  "rose"
+] as const;
+export const PANE_PICKER_DRAWINGS = [
+  "waves",
+  "hexagons",
+  "sheets",
+  "globe",
+  "steps",
+  "ribbons",
+  "layers",
+  "rings",
+  "rays",
+  "dial",
+  "strands",
+  "frames"
 ] as const;
 const REFERENCE_KIND_FIELDS = [
   "id",
@@ -535,6 +563,7 @@ const FILE_EDITOR_FIELDS = [
   "extensions",
   "binaryCapable",
   "maxEditBytes",
+  "surface",
   "wholeScreen"
 ] as const;
 const FILE_EDITOR_EXTENSION_PATTERN = new RegExp("^\\.[a-z0-9][a-z0-9._-]{0,31}$");
@@ -872,7 +901,7 @@ const GATE_FIXES = {
   },
   "fileEditorObject": {
     "violation": "file editor contribution must be an object",
-    "fix": "Declare { id, title, extensions, binaryCapable, maxEditBytes }"
+    "fix": "Declare { id, title, extensions, binaryCapable } with maxEditBytes or surface"
   },
   "fileEditorIdMissing": {
     "violation": "file editor without an id",
@@ -885,6 +914,10 @@ const GATE_FIXES = {
   "fileEditorTitleMissing": {
     "violation": "file editor without a title",
     "fix": "Add a title"
+  },
+  "fileEditorSurfaceUnknown": {
+    "violation": "file editor names a surface the plugin does not declare",
+    "fix": "Name one of contributes.surfaces, or leave surface out for an editor that takes the place of the viewer"
   },
   "fileEditorExtensionsInvalid": {
     "violation": "file editor extensions must be a non-empty array of dotted lowercase file extensions",
@@ -925,6 +958,10 @@ const GATE_FIXES = {
   "panePickerParamsInvalid": {
     "violation": "params must be an object",
     "fix": "Use a durable JSON object for params"
+  },
+  "panePickerLookInvalid": {
+    "violation": "order, atFirst, live, hue or drawing has an unknown value",
+    "fix": "Use an integer order, true or false, and a hue and drawing named in the schema"
   },
   "panePickerCapabilitiesInvalid": {
     "violation": "capabilities must be an array of strings",
@@ -1538,7 +1575,10 @@ export interface PluginFileEditorContribution {
   title: string;
   extensions: readonly string[];
   binaryCapable: boolean;
-  maxEditBytes: number;
+  /** Always there for an editor without a surface of its own. */
+  maxEditBytes?: number;
+  /** The file is only shown; a button opens this surface of the plugin, which is handed the file. */
+  surface?: string;
   wholeScreen?: PluginFileEditorWholeScreenDeclaration;
 }
 
@@ -1555,12 +1595,23 @@ export interface PluginPeekContribution {
 export type PluginPanePickerRegion = "main" | "right" | "floating";
 export type PluginPanePickerPlacement = "tab" | "split";
 
+export type PluginPanePickerHue = (typeof PANE_PICKER_HUES)[number];
+export type PluginPanePickerDrawing = (typeof PANE_PICKER_DRAWINGS)[number];
+
 export interface PluginPanePickerContribution {
   id: string;
   title: string;
   description?: string;
   icon?: string;
   category?: string;
+  /** Place among the entries before the person chose an order. Lower comes first. */
+  order?: number;
+  /** False: waits under "Not on this page" until the person adds it. */
+  atFirst?: boolean;
+  hue?: PluginPanePickerHue;
+  drawing?: PluginPanePickerDrawing;
+  /** The plugin binds a source of rows with `ctx.panePicker.bind`. */
+  live?: boolean;
   capabilities?: readonly string[];
   surfaceId: string;
   defaultRegion?: PluginPanePickerRegion;
@@ -2176,6 +2227,14 @@ export function validateRawPluginManifest(
           "panePickerPlacementInvalid",
         );
       }
+      if (
+        (panePicker.order !== undefined && !Number.isInteger(panePicker.order)) ||
+        [panePicker.atFirst, panePicker.live].some((value) => value !== undefined && typeof value !== "boolean") ||
+        (panePicker.hue !== undefined && !(PANE_PICKER_HUES as readonly unknown[]).includes(panePicker.hue)) ||
+        (panePicker.drawing !== undefined && !(PANE_PICKER_DRAWINGS as readonly unknown[]).includes(panePicker.drawing))
+      ) {
+        return fail(folder, locus, "panePickerLookInvalid");
+      }
       if (panePicker.params !== undefined && !isRecord(panePicker.params)) {
         return fail(folder, `${locus}.params`, "panePickerParamsInvalid");
       }
@@ -2263,13 +2322,16 @@ export function validateRawPluginManifest(
       if (typeof editor.binaryCapable !== "boolean") {
         return fail(folder, `${locus}.binaryCapable`, "fileEditorBinaryCapableInvalid");
       }
-      if (
+      if ((editor.surface === undefined || editor.maxEditBytes !== undefined) && (
         typeof editor.maxEditBytes !== "number" ||
         !Number.isInteger(editor.maxEditBytes) ||
         editor.maxEditBytes < 1 ||
         editor.maxEditBytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
-      ) {
+      )) {
         return fail(folder, `${locus}.maxEditBytes`, "fileEditorMaxEditBytesInvalid");
+      }
+      if (editor.surface !== undefined && !seenSurfaceIds.has(stringValue(editor.surface) ?? "")) {
+        return fail(folder, `${locus}.surface`, "fileEditorSurfaceUnknown", `unknown surface "${String(editor.surface)}"`);
       }
       if (editor.wholeScreen !== undefined) {
         const ws = editor.wholeScreen;

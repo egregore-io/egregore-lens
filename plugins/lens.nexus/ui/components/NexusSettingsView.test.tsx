@@ -644,8 +644,8 @@ describe("memory in use and restart history", () => {
     expect(invoke).toHaveBeenCalledWith("admin_memory_usage", { windowHours: 24 });
     expect(screen.getByText(/1 restart in the last 24 hours\./)).toBeTruthy();
     expect(screen.getByTestId("nexus-settings-memory-chart").querySelectorAll("i")).toHaveLength(2);
-    expect(screen.getByText("2.8 GB · Idle")).toBeTruthy();
-    expect(screen.getByText("0.9 GB · Idle")).toBeTruthy();
+    expect(screen.getByText("2.8 GB · Quiet")).toBeTruthy();
+    expect(screen.getByText("0.9 GB · Quiet")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Restart" })[0]!);
     expect(await screen.findByText("Using 2.8 GB of the 3 GB limit.")).toBeTruthy();
   });

@@ -18,6 +18,14 @@ export function parseNexusVersion(text) {
   return m ? m[1] : null;
 }
 
+export function expectedRuntimeVersion({ expectedVersion, nexusVersion, sourceCommit }) {
+  if (typeof nexusVersion !== "string" || parseNexusVersion(`nexus ${nexusVersion}`) !== nexusVersion ||
+      nexusVersion !== expectedVersion || typeof sourceCommit !== "string" || !SHA40_RE.test(sourceCommit)) {
+    throw new Error("Installed Nexus bundle does not identify the expected runtime");
+  }
+  return `${nexusVersion}-${sourceCommit.slice(0, 12)}`;
+}
+
 export function assertExactNexusVersion(reportedText, expectedVersion) {
   if (typeof expectedVersion !== "string" || !expectedVersion.trim()) {
     throw new Error("Expected Nexus version must be non-empty");
@@ -241,12 +249,14 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLTo
 if (isMain) {
   const [cmd, jsonPath] = process.argv.slice(2);
   if (!cmd || !jsonPath) {
-    console.error("usage: node release-guards.mjs <version|stamps|task|agents|turn-idle|turn-active|reply> <input.json>");
+    console.error("usage: node release-guards.mjs <version|runtime|stamps|task|agents|turn-idle|turn-active|reply> <input.json>");
     process.exit(2);
   }
   const payload = parseJsonUtf8(readFileSync(jsonPath, "utf8"));
   if (cmd === "version") {
     console.log(assertExactNexusVersion(payload.reportedVersionText, payload.expectedVersion));
+  } else if (cmd === "runtime") {
+    console.log(expectedRuntimeVersion(payload));
   } else if (cmd === "stamps") {
     console.log(JSON.stringify(validateBuildStamps(payload)));
   } else if (cmd === "task") {

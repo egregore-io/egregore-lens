@@ -295,6 +295,7 @@ describe("Composer non-image file attachments (phone picker & desktop drag-and-d
       expect(screen.getByText("board.png")).toBeTruthy();
     });
 
+    await waitFor(() => expect(document.querySelector(".lens-lands")).toBeNull());
     // Desktop drag-and-drop uses original local paths without copying non-image files
     expect(writeFileAttachment).not.toHaveBeenCalled();
 

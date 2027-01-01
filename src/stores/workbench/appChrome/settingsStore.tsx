@@ -21,7 +21,6 @@ import {
 import { uiDebug } from "@/lib/uiLog";
 import { useLensRuntime } from "@/runtime";
 import { applyThemeAssets, useApplyPersistedTheme } from "./themeLoader";
-import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 
 type SettingsSection = string;
 
@@ -259,7 +258,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const closeSettings = useCallback(() => {
-    requestWorkbenchViewDeactivation("settings");
     applyAppearanceSettings(appearance);
     window.requestAnimationFrame(() => {
       applyAppearanceSettings(appearance);

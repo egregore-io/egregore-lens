@@ -122,6 +122,29 @@ afterEach(() => {
 
 const tab = () => screen.getByRole("button", { name: /^Inbox/ });
 
+it("a new message fades in, and the ones below glide to make room", () => {
+  const moves: { item?: string; from: Keyframe; duration: unknown }[] = [];
+  Element.prototype.animate = function (this: Element, frames: Keyframe[], timing: KeyframeAnimationOptions) {
+    moves.push({ item: (this as HTMLElement).dataset.item, from: frames[0], duration: timing.duration });
+    return { cancel: vi.fn(), pause: vi.fn(), play: vi.fn() } as unknown as Animation;
+  } as typeof Element.prototype.animate;
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const at = [...document.querySelectorAll(".nx-inbox-group > *")].indexOf(this);
+    return new DOMRect(0, Math.max(0, at) * 40, width, at < 0 ? 800 : 40);
+  });
+  try {
+    const { rerender } = render(<Harness />);
+    fireEvent.click(tab());
+    moves.length = 0;
+    rerender(<Harness items={[...ITEMS, message("m_newest", "Implementer", 61)]} />);
+    expect(moves.find(({ item }) => item === "m_newest")!.from).toEqual({ opacity: 0 });
+    expect(moves.find(({ item }) => item === "m_maintainer")).toMatchObject({ from: { translate: "0px -40px" }, duration: 240 });
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "animate");
+  }
+});
+
 describe("the tab", () => {
   it("shows new DMs, channel posts and notifications apart, and a red dot for a failed delivery", () => {
     render(<Harness />);

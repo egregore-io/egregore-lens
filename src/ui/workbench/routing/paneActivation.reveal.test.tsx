@@ -28,6 +28,8 @@ import {
   registerPaneContribution,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
+import { closeTopModalOverlay, peekTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import { openChatFileInRail } from "./openChatFile";
 import { requestPaneActivation, usePaneActivationEvents } from "./paneActivation";
 
 // Only session UI persistence is stubbed; activation, windows, layout reducers,
@@ -54,6 +56,8 @@ const snapshots = {
     expandedFolders: [],
     collapsedFolders: [],
     selectedFolder: null,
+    visited: [],
+    visitedAt: -1,
   },
   browser: {
     tabs: [
@@ -252,6 +256,19 @@ describe("pane activation reveal", () => {
     expect(surfaceIdsInTree(harness.layout.state.regions.main.tree ?? null)).toEqual(mainBefore);
     act(() => requestPaneActivation("files", { reveal: true }));
     expect(Object.values(harness.layout.state.surfaces).filter((s) => s.kind === "files")).toHaveLength(1);
+  });
+
+  it.each(["/repo/picture.png", "/repo/film.mp4"])("opens %s in the gallery and moves no pane", (path) => {
+    const harness = mountActivation();
+    act(() => openFileInApp("/repo/notes.md"));
+    const before = harness.layout.state;
+
+    for (const open of [() => openFileInApp(path), () => openChatFileInRail(path)]) {
+      act(() => { open(); });
+      expect(peekTopModalOverlay()?.ref).toMatchObject({ kind: "chat-image-gallery", index: 0, images: [{ localPath: path }] });
+      expect(harness.layout.state).toBe(before);
+      act(() => closeTopModalOverlay());
+    }
   });
 
   it("does not create another Files instance when the rail reopens beside the centered Editor", () => {

@@ -31,7 +31,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function makeBridgeTransport(opts?: { headedClaude?: boolean; mutate?: (request: Record<string, unknown>) => unknown; queue?: () => Record<string, unknown>; historyTurns?: readonly Record<string, unknown>[] }) {
+function makeBridgeTransport(opts?: { slowCompact?: boolean; headedClaude?: boolean; mutate?: (request: Record<string, unknown>) => unknown; queue?: () => Record<string, unknown>; historyTurns?: readonly Record<string, unknown>[] }) {
   let listener: Parameters<BridgeLiveTransport["onEvent"]>[0] | null = null;
   let currentStatus: {
     available: boolean;
@@ -57,6 +57,16 @@ function makeBridgeTransport(opts?: { headedClaude?: boolean; mutate?: (request:
     async request(method, params = {}) {
       const recParams = params as Record<string, unknown>;
       requests.push({ method, params: recParams });
+      if (opts?.slowCompact && method === "session.compact") {
+        return { ok: false as const, kind: "unknown", error: "Local Nexus did not answer" };
+      }
+      if (opts?.slowCompact && method === "live.command.status") {
+        const running = requests.filter(r => r.method === method).length < 2;
+        return { ok: true as const, result: { ok: true, callId: recParams.callId, found: true, outcome: {
+          callId: recParams.callId, ok: true, status: running ? "running" : "done",
+          ...(!running ? { result: { started: true } } : {}),
+        } } };
+      }
       if (method === "core.query") {
         if (recParams.method === "whoami") {
           return { ok: true as const, result: { name: "operator", project: "main", nodeId: "node_local_1" } };
@@ -127,6 +137,15 @@ function makeBridgeTransport(opts?: { headedClaude?: boolean; mutate?: (request:
   return {
     transport,
     requests,
+    emit(event: Parameters<Parameters<BridgeLiveTransport["onEvent"]>[0]>[0]) {
+      listener?.(event);
+    },
+    piece(liveSeq: number, pieceKind: string, payload: Record<string, unknown>, sessionId = "s_1", bootId = "boot_1", snapshotBackfill = false) {
+      listener?.({ type: "event", event: "live.piece", data: {
+        bootId, liveSeq, agentId: "a_1", sessionId, step: 1, snapshotBackfill,
+        data: { pieceKind, turnId: liveSeq <= 10 ? "first" : "next", payload },
+      } });
+    },
     input(clientMessageId: string) {
       listener?.({ type: "event", event: "live.piece", data: {
         bootId: "boot_1", liveSeq: 3, agentId: "a_1", sessionId: "s_1", step: 1,
@@ -367,6 +386,47 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
     }
   });
 
+  it("retires a provider warning on fresh answer text in the same live chat and ignores replay", async () => {
+    for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
+    const bridge = makeBridgeTransport({ headedClaude: true });
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const ui = new NexusUi(makeCtx(vi.fn(async () => ({ ok: true }))));
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.usesBridgeQueue(lane)).toBe(true));
+      const release = ui.retainSessionObserver("worker", lane.sessionId, lane);
+      const warning = () => ui.sessionStream.getSnapshot(ui.sessionLaneKey("worker", lane)).providerTurnFailure;
+      const failure = { kind: "proxy_error", stage: "failed", midStream: true, clientMessageId: "original" };
+      bridge.piece(10, "delivery_status", failure);
+      expect(warning()?.clientMessageId).toBe("original");
+      bridge.piece(9, "text", { text: "Old answer" });
+      bridge.piece(50, "text", { text: "Backfill" }, lane.sessionId, "boot_1", true);
+      bridge.piece(11, "turn_start", {});
+      bridge.piece(12, "tool_use", { text: "Work" });
+      bridge.piece(13, "assistant_text", { delta: " " });
+      bridge.piece(14, "text", { text: "Other chat" }, "other");
+      bridge.piece(15, "text", { text: "Old boot" }, lane.sessionId, "old");
+      expect(warning()?.clientMessageId).toBe("original");
+      bridge.piece(16, "assistant_text", { delta: "New answer" });
+      expect(warning()).toBeNull();
+      bridge.piece(10, "delivery_status", failure);
+      expect(warning()).toBeNull();
+      release();
+      await Promise.resolve();
+      const releaseAgain = ui.retainSessionObserver("worker", lane.sessionId, lane);
+      bridge.piece(10, "delivery_status", failure);
+      expect(warning()).toBeNull();
+      bridge.piece(51, "delivery_status", failure, lane.sessionId, "boot_1", true);
+      expect(warning()).toBeNull();
+      bridge.piece(17, "delivery_status", { ...failure, clientMessageId: "next" });
+      expect(warning()?.clientMessageId).toBe("next");
+      releaseAgain();
+    } finally {
+      ui.dispose();
+    }
+  });
+
   it("retires only the exact native queued input on a live or recorded turn or an observed tray departure", async () => {
     for (const feature of ["agents", "history", "send"]) localStorage.setItem("lens.bridge." + feature, "1");
     const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "bridge://local" };
@@ -470,7 +530,7 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
     localStorage.setItem("lens.bridge.agents", "1");
     localStorage.setItem("lens.bridge.history", "1");
     localStorage.setItem("lens.bridge.send", "1");
-    const bridge = makeBridgeTransport();
+    const bridge = makeBridgeTransport({ slowCompact: true });
     Object.defineProperty(window, "lensElectron", {
       configurable: true,
       value: { bridgeLive: bridge.transport },
@@ -513,9 +573,12 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
         { text: "/compact", draftKey: 1, draftRevision: 1 },
       );
       expect(outcome).toEqual({ kind: "requested" });
-      await waitFor(() => {
-        expect(bridge.requests.some((r) => r.method === "session.compact")).toBe(true);
-      });
+      const sends = bridge.requests.filter(r => r.method === "session.compact");
+      expect(sends).toHaveLength(1);
+      const id = sends[0]!.params.callId;
+      expect(id).toBeTruthy();
+      expect(bridge.requests.filter(r => r.method === "live.command.status").map(r => r.params.callId))
+        .toEqual([id, id]);
       expect(invoke.mock.calls.some(([verb]) => verb === "compact")).toBe(false);
 
       // Remote peer lane still refuses without auth.
@@ -655,6 +718,81 @@ describe("local bridge compact, ask-user, and signed-out banner without Gateway 
         });
       });
       expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("stops once on the exact local session after its linked Gateway disappears", async () => {
+    const bridge = makeBridgeTransport();
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const invoke = vi.fn(async (_verb: string) => ({ ok: true }));
+    const ui = new NexusUi(makeCtx(invoke));
+    const lane = { agentId: "a_1", sessionId: "s_1", gatewayUrl: "http://127.0.0.1:4100" };
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.store.getSnapshot().status?.gatewayUrl).toBe("bridge://local"));
+      forceStoreState(ui, { gatewayUrl: lane.gatewayUrl, recordingMode: "bridge", writeAuthenticated: true });
+      expect(ui.canUseBridgeSend("a_1", "other", { ...lane, sessionId: "other" })).toBe(false);
+      expect(ui.canUseBridgeSend("a_1", "s_1", { ...lane, node: "peer" })).toBe(false);
+      await expect(ui.interruptSession("worker", "stop-once", lane)).resolves.toMatchObject({ interrupted: true });
+      expect(bridge.requests.filter(r => r.params.method === "chat.stop")).toMatchObject([{
+        params: { callId: "stop-once", params: { agentId: "a_1", expectedSessionId: "s_1" } },
+      }]);
+      expect(invoke.mock.calls.some(([verb]) => verb === "interrupt")).toBe(false);
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it.each(["bridge://local", "http://127.0.0.1:4100"])("shows one recording interruption until the matching recovery on %s", async gatewayUrl => {
+    const bridge = makeBridgeTransport();
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: bridge.transport } });
+    const ui = new NexusUi(makeCtx(vi.fn(async () => ({ ok: true }))));
+    const notice = {
+      action: "recording_fallback_notice", sessionId: "s_1", agentId: null, createdAt: 100, startedAt: 100,
+      reason: "proxy_backup_write_failed", severity: "error", message: "private diagnostic s_1",
+    };
+    const push = (data: Record<string, unknown>) => bridge.emit({
+      type: "event", event: "live.unread", data: { bootId: "live-stream", data },
+    });
+    const resumed = { ...notice, severity: "info", reason: "proxy_backup_write_resumed", createdAt: 120 };
+    const warning = () => screen.queryByTestId("recording-warning-banner");
+    try {
+      bridge.connect();
+      await vi.waitFor(() => expect(ui.bridgeAgents.isActive()).toBe(true));
+      await vi.waitFor(() => expect(ui.store.getSnapshot().status?.gatewayUrl).toBe("bridge://local"));
+      vi.spyOn(ui.store, "refresh").mockResolvedValue(undefined);
+      vi.spyOn(ui.store, "refreshForMount").mockResolvedValue(undefined);
+      forceStoreState(ui, { gatewayUrl, recordingMode: gatewayUrl.startsWith("http") ? "gateway" : "bridge" });
+      const Conversation = makeConversation(ui);
+      render(<Conversation params={{ mode: "session", target: "worker", agentId: "a_1", sessionId: "s_1", gatewayUrl }}
+        active updateParams={() => {}} />);
+      act(() => push({ ...notice, sessionId: "another" }));
+      expect(warning()).toBeNull();
+      act(() => bridge.emit({ type: "subscribed", daemonBootId: "boot_1", replay: [],
+        snapshot: { bootId: "live-stream", data: { channelHeads: [notice] } } }));
+      expect(await screen.findByTestId("recording-warning-banner")).toBeTruthy();
+      act(() => {
+        bridge.emit({ type: "event", event: "live.unread", data: { bootId: "foreign", data: resumed } });
+        push(notice);
+        push({ ...resumed, startedAt: 90 });
+        push({ ...resumed, sessionId: "another" });
+      });
+      expect(screen.getAllByTestId("recording-warning-banner")).toHaveLength(1);
+      expect(warning()?.textContent).not.toMatch(/private diagnostic|s_1/);
+      const nativeFailure = { ...notice, reason: "native_recording_write_failed" };
+      const nativeRecovery = { ...resumed, reason: "native_recording_write_resumed" };
+      act(() => push(nativeFailure));
+      expect(screen.getAllByTestId("recording-warning-banner")).toHaveLength(1);
+      act(() => { push(resumed); push(notice); });
+      expect(warning()).toBeTruthy();
+      act(() => { push(nativeRecovery); push(nativeFailure); });
+      expect(warning()).toBeNull();
+      act(() => push({ ...notice, agentId: "a_1", startedAt: 150, createdAt: 150 }));
+      expect(warning()).toBeTruthy();
+      act(() => bridge.emit({ type: "status", status: { available: true, daemonBootId: "boot_2" } }));
+      expect(warning()).toBeNull();
     } finally {
       ui.dispose();
     }

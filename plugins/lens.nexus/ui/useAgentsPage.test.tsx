@@ -85,6 +85,7 @@ function makeHarness(options?: {
       refresh: vi.fn(async () => {}),
     },
     sessionStream: stream,
+    openConversation: vi.fn(),
     ctx: {
       nav: { openSurface: vi.fn() },
       ...(options?.backendInvoke ? { backend: { invoke: options.backendInvoke } } : {}),
@@ -264,7 +265,8 @@ describe("shared agent activity/RAM stores and useAgentsPage", () => {
     openAgentFromAgentsPage(harness.ui, result.current.rows[0]!.key);
     openNewAgentFromAgentsPage(harness.ui, "codex");
     openHarnessFromAgentsPage(harness.ui, "codex");
-    expect(openProfile).toHaveBeenCalledTimes(1);
+    expect(harness.ui.openConversation).toHaveBeenCalledWith("session", "Harbor", expect.objectContaining({ agentId: "agent-harbor" }));
+    expect(openProfile).not.toHaveBeenCalled();
     expect(harness.ui.ctx.nav.openSurface).toHaveBeenCalledTimes(2);
   });
 });

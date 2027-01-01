@@ -596,8 +596,10 @@
   .lens-header-side-tabs .lens-button[role="tab"]:not(.lens-header-brief-tab) {
     flex-shrink: 1;
     /* Keep room for the mark, a short title and Close. Further tabs
-       scroll within this strip, even when the text scale increases. */
-    min-inline-size: min(5em, 100%);
+       scroll within this strip, even when the text scale increases. A
+       percentage here would be left out when the strip measures itself,
+       and every title would lose its last letters. */
+    min-inline-size: 5em;
   }
 
   .lens-header-side-tabs .lens-button[data-whole-screen-tab="true"] {

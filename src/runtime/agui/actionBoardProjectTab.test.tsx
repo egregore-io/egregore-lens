@@ -48,7 +48,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabReplacing: () => withRail ? openRail : null,
   useNavigation: () => ({ to: navigateTo, record: vi.fn() }),
-  useLayoutPortOptional: () => ({ closeRegion }),
+  useLayoutPortOptional: () => ({ closeRegion }), useLayoutOnPress: () => ({ closeRegion }),
   useOpenExtensionSurface: () => currentOpener,
   useOpenTiledExtensionSurface: () => currentOpener,
   getMessages: async () => [],
@@ -431,14 +431,9 @@ it.each([true, false])("renders the Deco project lanes on phone=%s", async phone
   vi.spyOn(phoneBoard, "usePhoneBoard").mockReturnValue(phone);
   render(<Bridge><ThemeScope value={{ "data-pc-design": "deco", "data-pc-layout": "comfortable" }}><Tab /></ThemeScope></Bridge>);
   await flush();
-  if (phone) {
-    const lanes = await tab().findByRole("region", { name: "Status columns" });
-    expect(lanes.textContent).toContain("Wire it");
-    expect(lanes.textContent).not.toContain("Other project");
-    return;
-  }
   await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
   expect(tab().queryByText("Other project")).toBeNull();
+  if (phone) return;
   fireEvent.click(tab().getByRole("button", { name: "Kanban" }));
   const stages = await tab().findByRole("group", { name: "Stages" });
   expect(stages.textContent).not.toContain("Other project");

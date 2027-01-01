@@ -24,6 +24,8 @@ type HistoryArgs = { direction?: string; anchorRowId?: string };
 
 function harness() {
   const state = {
+    gateway: binding.gateway,
+    maySend: undefined as boolean | undefined,
     statusGeneration: "g1",
     observeGeneration: "g1",
     operator: "supervisor" as string | null,
@@ -54,7 +56,7 @@ function harness() {
       const gate = state.statusGates.shift();
       if (gate) await gate;
     }
-    if (verb === "status") return { configured: true, connected: true, gatewayUrl: binding.gateway, recordingMode: "gateway",
+    if (verb === "status") return { configured: true, connected: true, gatewayUrl: state.gateway, recordingMode: "gateway", writeAuthenticated: state.maySend,
       localOperatorName: state.operator, localOperatorProject: state.project, sourceGeneration: state.statusGeneration };
     if (verb === "members") return { members: [{ name: "one", agentId: binding.agentId, sessionId: binding.sessionId, presence: "online", agent: "claude" }] };
     if (verb === "threads") return { threads: [] };
@@ -177,6 +179,27 @@ it("observe g2 arrives while the g2 status (held back) names another viewer: A's
   state.statusGeneration = "g2";
   await ui.store.refresh();
   expect(rows(ui, key).filter((id) => HELD.includes(id) && id !== "live-aggregate")).toEqual([]);
+  release();
+});
+
+it("a Nexus of this computer that restarts keeps the open chat: the right to send goes and comes back, the person stays", async () => {
+  const { state, ui } = make();
+  state.gateway = "bridge://local";
+  state.maySend = true;
+  const { key, release } = await hydrate(ui);
+  const cleared = ui.keptSessionsClearVersion();
+  for (const maySend of [false, true]) {
+    state.maySend = maySend;
+    const epoch = ui.store.getSnapshot().sourceEpoch ?? 0;
+    await ui.store.refresh();
+    expect(ui.store.getSnapshot().sourceEpoch).toBeGreaterThan(epoch);
+    expect(ui.store.getSnapshot().status?.writeAuthenticated === true).toBe(maySend);
+    expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  }
+  expect(ui.keptSessionsClearVersion()).toBe(cleared);
+  state.operator = "someone-else";
+  await ui.store.refresh();
+  expect(rows(ui, key)).toEqual([]);
   release();
 });
 

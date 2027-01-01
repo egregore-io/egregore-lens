@@ -1,0 +1,51 @@
+/* Without a layer, as the look of the brief itself (agentBriefRail.css): what lies in a layer could not reach over it. */
+.nx-brief-rail:has(> .pp-beside) { display: block; }
+.pp-view.pp-beside {
+  display: flex; flex-direction: column; gap: 1.125rem; box-sizing: border-box; block-size: 100%; padding: 1.125rem 1rem 0; overflow: hidden auto; container: pp-beside / inline-size;
+  & > * { flex: none; }
+
+  /* The photograph, with room for the words under it. */
+  & > header {
+    padding: 10px 10px 12px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 9px 16px -7px var(--pp-near);
+    & > .lens-picture { display: block; inline-size: 100%; block-size: auto; aspect-ratio: 1.9; }
+    & > div { display: grid; gap: .375rem; padding: .75rem .375rem 0; & > * { min-inline-size: 0; } & > div:has(.nx-brief-name) { display: flex; align-items: center; gap: .75rem; & > div:last-child { min-inline-size: 0; } } }
+    & small { display: block; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+    & .nx-brief-name { font-size: 1.3125rem; }
+    /* A key is as wide as its word; what has no room stands on the next line. */
+    & .nx-brief-actions { display: flex; flex-wrap: wrap; padding: 0; }
+    & .nx-brief-action-btn:not(.is-icon) { flex: 1 0 auto; padding-inline: .75rem; }
+  }
+
+  /* One sheet in folds: each lies the other way than the one above it. */
+  & .pp-folds {
+    flex: 1 0 auto; display: flex; flex-direction: column; filter: drop-shadow(3px 7px 7px var(--pp-far));
+    & > section {
+      min-inline-size: 0; padding: .875rem 1.125rem 1rem 1rem; background: var(--pp-sheet); clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+      &:nth-child(even) { background: var(--pp-under); clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 100%, 0 100%); }
+      &:last-child { flex: 1; }
+      & > h3 { display: flex; justify-content: space-between; align-items: baseline; margin-block-end: .375rem; color: var(--lens-text-muted); font-size: var(--lens-text-note); font-weight: 400; letter-spacing: 0; & > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & small { flex: none; } }
+      & .nx-brief-headline { padding-block-start: 0; font-size: var(--lens-text-base); }
+      & .nx-brief-group-title { margin-block: .375rem .125rem; }
+      /* What stands on a tile is read whole. */
+      & .nx-brief-tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); }
+      & .nx-brief-tile-value > span { white-space: normal; overflow-wrap: anywhere; }
+      & .nx-brief-row { block-size: auto; padding-block: .5rem; }
+      & .nx-brief-row-meta { white-space: normal; overflow-wrap: anywhere; text-align: end; }
+    }
+  }
+  &[data-stale] .nx-brief-main > :not(.nx-brief-headline) { opacity: .65; }
+  & .pp-folds > .pp-beside-part { display: flex; clip-path: none; & > .nx-brief-subview { flex: 1; min-inline-size: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; } & .nx-brief-list { overflow: visible; } }
+
+  /* Every section has its key, and all of them are always in sight. */
+  & > nav {
+    position: sticky; inset-block-end: 0; z-index: 2; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: 0 -1rem; padding: .375rem .5rem .5rem; background: var(--lens-plate-center); border-block-start: 1px dashed var(--pp-line);
+    & > button {
+      position: relative; display: grid; justify-items: center; gap: .125rem; min-inline-size: 0; padding: .3125rem 0 .25rem; border: 0; border-radius: 4px; background: none; color: var(--lens-text-muted); font: inherit; font-size: var(--lens-text-micro); line-height: 1.2; cursor: pointer;
+      & > svg { inline-size: 1.0625rem; block-size: 1.0625rem; }
+      & > span { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      & > small { position: absolute; inset: .125rem auto auto calc(50% + .5625rem); color: var(--lens-text-primary); font-size: inherit; font-variant-numeric: tabular-nums; }
+      &:is(:hover, [aria-pressed="true"]) { background: var(--lens-surface-selected); color: var(--lens-text-primary); }
+      &[data-attention] > svg { color: var(--lens-warning); }
+    }
+  }
+}

@@ -1,0 +1,60 @@
+/* What the views of Paper have in common: sheets of coloured paper, the fold between two pages, and what is pinned, taped or torn off. */
+/* lens-style-allow: the papers of the book by lamplight, picked by hand */
+:root {
+  --pp-page: #1f1b19; --pp-under: #191615; --pp-sheet: #2b2522; --pp-desk: #0e0c0b; --pp-warm: #352c22; --pp-inset: #131010;
+  --pp-0: #5e4139; --pp-1: #354a44; --pp-2: #34424f; --pp-3: #4b413a; --pp-4: #5c3831;
+  --pp-noted: #3b3222; --pp-lamp: #463a34; --pp-hang: #8a6a52; --pp-cut: #ffffff24; --pp-edge: #ffe9cb1c; --pp-line: #ffe9cb3b; --pp-fold: #0000006b; --pp-fold-far: #00000029;
+  --pp-near: #000000b8; --pp-far: #00000080; --pp-pin: radial-gradient(circle at 35% 30%, #ffb59f, #d3563c 60%); --pp-peg: linear-gradient(90deg, #c99a6b 45%, #a87a4f 45%);
+}
+/* lens-style-allow: the same papers by day */
+:root[data-theme="light"] {
+  --pp-page: #fdf9f2; --pp-under: #f7f0e5; --pp-sheet: #fffefb; --pp-desk: #ddd0be; --pp-warm: #fffaf0; --pp-inset: #f3ebdf;
+  --pp-0: #f6d3b4; --pp-1: #c5d9cd; --pp-2: #bcd4dc; --pp-3: #e3d5c4; --pp-4: #efc0ad;
+  --pp-noted: #fdeec3; --pp-lamp: #fffefb; --pp-cut: #ffffff; --pp-edge: #4a33221f; --pp-line: #4a332242; --pp-fold: var(--pp-line); --pp-fold-far: var(--pp-edge);
+  --pp-near: #5b3a2a52; --pp-far: #5b3a2a2e;
+}
+/* On matte paper nothing casts a shadow. */
+:root[data-surface="matte"] { --pp-near: transparent; --pp-far: transparent; }
+@layer lens-features {
+  /* Keys are cut with straight edges. */
+  .pp-view { --lens-radius-full: 6px; }
+  /* On coloured paper the faintest ink would be lost. */
+  :is(.pp-view, .pp-peek) { --lens-text-faint: var(--lens-text-muted); }
+  .pp-view :is(h1, h2, h3, p, figure) { margin: 0; }
+  .pp-view :is(h1, h2, h3) { color: var(--lens-text-primary); font-weight: 560; letter-spacing: -.035em; line-height: 1.12; text-wrap: balance; }
+  .pp-view h1 { font-size: clamp(1.875rem, 3.5cqi, 2.875rem); letter-spacing: -.04em; }
+  .pp-view h2 { font-size: 1.3125rem; & small { margin-inline-start: .375rem; color: var(--lens-text-muted); font-size: var(--lens-text-note); font-weight: 400; letter-spacing: 0; } }
+  .pp-view em { font-style: normal; }
+
+  /* Two pages with the fold between them. A narrow pane shows them one below the other. */
+  .pp-spread { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-block-size: 100%; }
+  .pp-page { position: relative; display: flex; flex-direction: column; gap: .9375rem; box-sizing: border-box; min-inline-size: 0; padding: 1.75rem clamp(1.25rem, 2.7cqi, 2.625rem) 2.125rem; & > * { min-inline-size: 0; max-inline-size: 100%; } }
+  .pp-page[data-left] { background: linear-gradient(90deg, transparent 90%, var(--pp-fold)); }
+  .pp-page[data-right] { background: linear-gradient(90deg, var(--pp-fold), var(--pp-fold-far) 3%, transparent 9%); box-shadow: -1px 0 0 var(--pp-line); }
+  /* lens-style-allow: the fold by lamplight is only a shadow */
+  :root:not([data-theme="light"]) :is(.pp-page[data-left]) { background: linear-gradient(90deg, transparent 91%, #0005); }
+  /* lens-style-allow: as above */
+  :root:not([data-theme="light"]) :is(.pp-page[data-right]) { background: linear-gradient(90deg, #0006, transparent 8%); }
+
+  /* A picture is a photograph with a rim of paper. */
+  .pp-view .lens-picture.pp-photo { position: relative; inline-size: 100%; block-size: auto; aspect-ratio: 2.2; box-sizing: border-box; padding: 6px; overflow: hidden; border-radius: 2px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-edge), 0 5px 10px -3px var(--pp-near); }
+
+  /* Small things of paper: a pin, a strip of tape, the sign of a place. */
+  .pp-pin { position: absolute; inset: -8px auto auto 50%; z-index: 2; inline-size: 17px; block-size: 17px; border-radius: 50%; background: var(--pp-pin); box-shadow: 2px 6px 5px -1px var(--pp-near); }
+  .pp-sign { flex: none; display: inline-grid; place-items: center; inline-size: 42px; block-size: 42px; border-radius: 12px 15px 10px 14px; background: var(--pp-c, var(--pp-3)); box-shadow: 0 1px 2px var(--pp-far), inset 0 1px 0 var(--pp-cut); color: var(--lens-text-primary); & > svg { inline-size: 24px; block-size: 24px; } }
+
+  .pp-view .lens-view-more { padding: .4375rem 0; border-radius: 0; background: none; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--pp-line); text-underline-offset: 4px; &:hover { color: var(--lens-text-primary); } }
+  .pp-view .lens-view-find { inline-size: 100%; margin-block: 0 .5rem; padding-inline: .25rem; border-block-end: 1.5px solid var(--pp-line); border-radius: 0; background: none; box-shadow: none; &:focus-visible { border-color: var(--lens-accent); box-shadow: none; } }
+  .pp-key { display: inline-flex; align-items: center; gap: .4375rem; min-block-size: 2.25rem; padding: 0 .9375rem; border-radius: 5px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); color: var(--lens-text-primary); font-size: var(--lens-text-sm); cursor: pointer; &:hover { background: var(--lens-surface-selected); } &[data-main] { background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); font-weight: 540; } }
+
+  /* Rows on a strip of paper, each torn off along a dashed line. */
+  .pp-rows > button {
+    display: flex; align-items: center; gap: .625rem; inline-size: 100%; min-inline-size: 0; min-block-size: 2.375rem; padding: .375rem .75rem; color: var(--lens-text-primary); font-size: var(--lens-text-sm); text-align: start;
+    & + & { border-block-start: 1px dashed var(--pp-line); }
+    &:hover:not(:disabled) { background: var(--pp-sheet); }
+    & > svg { flex: none; inline-size: 1.25rem; block-size: 1.25rem; border-radius: 5px; }
+    & > span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & > b { flex: 0 1 auto; max-inline-size: 45%; overflow: hidden; font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
+    & > small { flex: 0 1 auto; max-inline-size: 40%; overflow: hidden; color: var(--lens-text-muted); font-size: var(--lens-text-note); text-overflow: ellipsis; white-space: nowrap; }
+  }
+}

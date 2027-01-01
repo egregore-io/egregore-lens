@@ -1,3 +1,5 @@
+import type { NexusUi } from "../runtime";
+import { LaunchModeChoices, useLaunchMode } from "../launchMode";
 import { missingHarnessHint } from "../harnesses";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -93,35 +95,8 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
   const [step, setStep] = useState<Step>("edit");
   const [name, setName] = useState("");
   const [kind, setKind] = useState<LaunchableHarness>("claude");
-  const [headless, setHeadless] = useState(false);
-  const [opencodeHeadedAllowed, setOpencodeHeadedAllowed] = useState<boolean>(true);
-  useLayoutEffect(() => {
-    if (kind !== "opencode") return;
-    let cancelled = false;
-    type AvailabilityPayload = {
-      harnesses?: Array<{ kind: string; launchable?: { headed?: boolean; headless?: boolean } }>;
-    };
-    const maybeReader = (ui as { readHarnessAvailability?: () => Promise<AvailabilityPayload> }).readHarnessAvailability;
-    const readAvail: Promise<AvailabilityPayload> | undefined =
-      typeof maybeReader === "function"
-        ? maybeReader.call(ui)
-        : source.gatewayUrl !== "bridge://local"
-          ? ui.ctx?.backend?.invoke<AvailabilityPayload>("harness_availability", {})
-          : undefined;
-    if (!readAvail) return;
-    void readAvail
-      .then((res: AvailabilityPayload) => {
-        if (cancelled) return;
-        const oc = res?.harnesses?.find((h) => h.kind === "opencode");
-        if (oc?.launchable?.headed === false) {
-          setOpencodeHeadedAllowed(false);
-        }
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [ui, kind, source.gatewayUrl]);
-  const opencodeHeadedBlocked = kind === "opencode" && !opencodeHeadedAllowed;
-  const effectiveHeadless = opencodeHeadedBlocked ? true : headless;
+  const mode = useLaunchMode(ui as NexusUi, kind);
+  const { headless } = mode;
   const [folder, setFolder] = useState<Project["folders"][number] | undefined>(project.folders[0]);
   const [prompt, setPrompt] = useState(source.initialPrompt);
   const [link, setLink] = useState(Boolean(actions));
@@ -227,10 +202,10 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       let receipt = result;
       if (!launched.current) {
         const returnWhenStarting =
-          effectiveHeadless &&
+          headless &&
           ui.store.getSnapshot().status?.returnWhenStartingAvailable === true;
         const body: NexusAgentLaunchArgs = {
-          kind, name: clean, headless: effectiveHeadless, project: source.projectName,
+          kind, name: clean, headless, project: source.projectName,
           ...(projectId ? { projectId } : {}),
           ...(folder && { cwd: folder.path }),
           initialPrompt: launchFirstPrompt(boot, prompt),
@@ -309,14 +284,9 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
     {step === "edit" ? <>
       <label>Name<Input autoFocus value={name} placeholder="e.g. Rowan" onChange={e => setName(e.target.value)} /></label>
       {clean && duplicate(snapshot) && <small role="alert">This name is in use. Link the existing agent or choose another name.</small>}
-      <HarnessChoices kind={kind} setKind={next => {
-        setKind(next);
-        if (next === "opencode" && !opencodeHeadedAllowed) setHeadless(true);
-      }} />
-      <label>Mode<select value={effectiveHeadless ? "headless" : "headed"} onChange={e => setHeadless(e.target.value === "headless")}>
-        <option value="headed" disabled={opencodeHeadedBlocked}>Headed</option><option value="headless">Headless</option>
-      </select></label>
-      {opencodeHeadedBlocked && (
+      <HarnessChoices kind={kind} setKind={setKind} />
+      <LaunchModeChoices {...mode} />
+      {kind === "opencode" && !mode.offers.headed && (
         <small role="status">OpenCode 2 cannot run in a terminal here yet. Start it without a terminal.</small>
       )}
       <label>Working folder<select value={folder?.id ?? ""} onChange={e => setFolder(project.folders.find(f => f.id === e.target.value))}>
@@ -335,7 +305,7 @@ function LaunchDialog(props: Props & { source: LaunchSource; close(): void }) {
       </fieldset>}
     </> : step === "review" ? <>
       <dl>
-        <dt>Harness</dt><dd>{kind} · {effectiveHeadless ? "Headless" : "Headed"}</dd>
+        <dt>Harness</dt><dd>{kind} · {headless ? "Headless" : "Headed"}</dd>
         <dt>Working folder</dt><dd>{folder?.path || "Agent home"}</dd>
         <dt>Project link</dt><dd>{link ? "Link after launch" : "Do not link"}</dd>
         <dt>Channels</dt><dd>{channels.map(c => "#" + c.name).join(", ") || "None"}</dd>

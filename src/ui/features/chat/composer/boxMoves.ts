@@ -2,6 +2,9 @@ import { moving } from "@/ui/design/motion/moving";
 import { canMove, COMES_MS, GOES, GOES_MS, LANDS } from "@/ui/design/motion/movement";
 
 const OPENS = 280;
+const SHUTS = 200;
+/** The card with a question only fades when it was answered. */
+const FADES = 120;
 const LIGHT = 900;
 /** So much of a bar is its line. */
 const LINE = 2;
@@ -58,7 +61,8 @@ function chatGlides(frame: HTMLElement): Animation | null {
 /** What comes and goes over the message box and in it. The frame has its new height at once; what is seen
  * of it opens from a line on top of the box, or closes into one. */
 export function watchBoxMoves(frame: HTMLElement): { changed(records: readonly MutationRecord[]): void; stop(): void } {
-  let stood = frame.offsetHeight;
+  // Read once the browser has laid the page out anyway. Asked for here, it would lay out a chat that is just being built.
+  let stood = typeof ResizeObserver === "undefined" ? frame.offsetHeight : null;
   let running: Animation[] = [];
   let ghost: HTMLElement | null = null;
   let edges: HTMLElement[] = [];
@@ -75,6 +79,15 @@ export function watchBoxMoves(frame: HTMLElement): { changed(records: readonly M
     running.push(move);
     return move;
   };
+  /** The line something opens from or closes into is bright. */
+  const lit = (box: HTMLElement, top: string, frames: Keyframe[], duration: number) => {
+    const line = document.createElement("i");
+    line.setAttribute("aria-hidden", "true");
+    Object.assign(line.style, { position: "absolute", insetInline: "0", top, height: `${LINE}px`, zIndex: "1", background: "var(--lens-text-secondary)", pointerEvents: "none" });
+    box.append(line);
+    edges.push(line);
+    play(line, frames, { duration, fill: "both" });
+  };
   /** Its upper edge comes from `by` further down, with the line around it: cut off, it would have none. */
   const uncover = (box: HTMLElement, by: number, round: number, line: boolean) => {
     const timing = { duration: line ? OPENS : COMES_MS, easing: line ? LANDS : GOES };
@@ -87,6 +100,7 @@ export function watchBoxMoves(frame: HTMLElement): { changed(records: readonly M
     Object.assign(edge.style, { position: "absolute", inset: "0", pointerEvents: "none", borderRadius: look.borderRadius, boxShadow: look.boxShadow, clipPath: `inset(-1px -1px ${above(by)} -1px)` });
     box.append(edge);
     edges.push(edge);
+    if (line) lit(box, `${start}px`, [{ opacity: 1 }, { opacity: 1, offset: 0.22 }, { opacity: 0, offset: 0.4 }, { opacity: 0 }], OPENS);
     play(edge, steps(stands), timing);
     play(box, steps(cut), timing).onfinish = settle;
   };
@@ -125,7 +139,13 @@ export function watchBoxMoves(frame: HTMLElement): { changed(records: readonly M
     ghost.style.height = `${by}px`;
     ghost.append(...picture(records));
     frame.append(ghost);
-    play(ghost, [{ clipPath: "inset(0 0 0 0)" }, { clipPath: `inset(calc(100% - ${LINE}px) 0 0 0)`, offset: 0.8 }, { clipPath: "inset(100% 0 0 0)" }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = settle;
+    if (found([...ghost.children] as HTMLElement[], CARD).length) {
+      play(ghost, [{ opacity: 1 }, { opacity: 0 }], { duration: FADES, easing: GOES, fill: "forwards" }).onfinish = () => ghost?.remove();
+      return;
+    }
+    const end = `calc(100% - ${LINE}px)`;
+    lit(ghost, end, [{ opacity: 0 }, { opacity: 0, offset: 0.2 }, { opacity: 1, offset: 0.4 }, { opacity: 1 }], SHUTS);
+    play(ghost, [{ clipPath: "inset(0 0 0 0)" }, { clipPath: `inset(${end} 0 0 0)`, offset: 0.8 }, { clipPath: `inset(${end} 50% 0 50%)` }], { duration: SHUTS, easing: GOES, fill: "forwards" }).onfinish = settle;
   };
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { stood = frame.offsetHeight; });
   sizes?.observe(frame);
@@ -139,7 +159,7 @@ export function watchBoxMoves(frame: HTMLElement): { changed(records: readonly M
       const shell = frame.querySelector<HTMLElement>(SHELL);
       if (!inBox && records.every(({ target }) => shell?.contains(target))) return;
       const now = frame.offsetHeight;
-      const by = now - stood;
+      const by = now - (stood ?? now);
       stood = now;
       if (!canMove(frame)) return;
       for (const card of cards) card.animate([{ opacity: 0 }, { opacity: 1 }], { duration: GOES_MS, easing: GOES });

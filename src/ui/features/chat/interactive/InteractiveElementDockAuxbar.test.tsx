@@ -15,8 +15,10 @@ import type { ControlRequestContract } from "@/ui/workbench/contracts";
 import { ChatContractProvider } from "../chatContractContext";
 import { AuxiliaryChatBar } from "../composer/AuxiliaryChatBar";
 import { useChatRowReveal } from "../lens-copilot/revealChatRow";
+import { useOwnWords, type OwnWords } from "./ownWords";
 import {
   InteractiveElementDock,
+  InteractiveElementFrame,
   InteractiveElementsProvider,
 } from "./InteractiveElementFrame";
 import {
@@ -33,7 +35,7 @@ import {
 import { askUserDraftKey, askUserDrafts } from "../askUser/askUserDrafts";
 import { readAskUserToolCall, type AskUserSet } from "../askUser/askUserModel";
 
-vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null, lensRuntimeVisit: () => 0 }));
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({
     listProviders: vi.fn().mockResolvedValue({ groups: [] }),
@@ -547,6 +549,40 @@ describe("InteractiveElementDock embedded inside AuxiliaryChatBar", () => {
       fireEvent.click(collapseB);
       expect(screen.getByTestId("interactive-element-frame").getAttribute("data-expanded")).toBe("false");
       view.unmount();
+    }
+  });
+
+  it("on the phone stands in the text and takes its answers from the message box, and sends them once all are given", async () => {
+    document.documentElement.setAttribute("data-lens-mobile", "");
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    let words = null as OwnWords | null;
+    const Box = () => { words = useOwnWords(); return null; };
+    const ask = makeAskElement("ask_0123456789aa", "triage");
+    try {
+      const view = render(
+        <InteractiveElementsProvider ownerKey="chat:triage" elements={[ask]}>
+          <InteractiveElementFrame instance={ask} />
+          <InteractiveElementDock />
+          <Box />
+        </InteractiveElementsProvider>,
+      );
+      expect(screen.queryByRole("region", { name: "Pinned interactive elements" })).toBeNull();
+      expect(words!.ready).toBe(false);
+      for (const answer of ["one", "two", "three"]) {
+        await act(async () => { expect(await words!.answer(answer)).toBe(true); });
+        expect(sendPrompt).not.toHaveBeenCalled();
+      }
+      expect(words!.label).toBe("Send answers");
+      sendPrompt.mockRejectedValueOnce(new Error("offline"));
+      await act(async () => { expect(await words!.answer("four")).toBe(false); });
+      await act(async () => { expect(await words!.answer("four")).toBe(true); });
+      expect(sendPrompt).toHaveBeenCalledTimes(2);
+      for (const answer of ["one", "two", "three", "four"]) expect(sendPrompt.mock.calls[1]![0]).toContain(answer);
+      expect(words).toBeNull();
+      view.unmount();
+    } finally {
+      document.documentElement.removeAttribute("data-lens-mobile");
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -207,6 +207,7 @@ const LIVE_EVENTS: &[&str] = &[
     "live.accounts",
     "live.approval_rules",
     "live.plugins",
+    "logs.settings.changed",
 ];
 
 #[cfg(test)]
@@ -1300,6 +1301,7 @@ fn is_unsupported_event_kind_error(err: &Value) -> bool {
         || msg.contains("live.accounts")
         || msg.contains("live.approval_rules")
         || msg.contains("live.plugins")
+        || msg.contains("logs.settings.changed")
         || msg.contains("live.agent_health")
         || msg.contains("live.message")
         || msg.contains("live.thread")
@@ -1371,6 +1373,9 @@ fn subscribe_live_ack_with_events<S: Read + Write>(
             }
             if msg.contains("live.plugins") && events.contains(&"live.plugins") {
                 return Ok(SubscribeOutcome::RetryWithoutEvent("live.plugins"));
+            }
+            if msg.contains("logs.settings.changed") && events.contains(&"logs.settings.changed") {
+                return Ok(SubscribeOutcome::RetryWithoutEvent("logs.settings.changed"));
             }
             return Ok(SubscribeOutcome::RetryBaseEvents);
         }
@@ -1704,6 +1709,10 @@ mod tests {
             "code": -32602,
             "message": "unsupported event kind for live.subscribe: live.plugins"
         })));
+        assert!(is_unsupported_event_kind_error(&json!({
+            "code": -32602,
+            "message": "unsupported event kind for live.subscribe: logs.settings.changed"
+        })));
     }
 
     #[test]
@@ -1735,11 +1744,13 @@ mod tests {
         assert!(live.supports_event("live.accounts"));
         assert!(live.supports_event("live.approval_rules"));
         assert!(live.supports_event("live.plugins"));
+        assert!(live.supports_event("logs.settings.changed"));
 
         live.set_subscribed_events(LIVE_EVENTS_WITH_ACCOUNTS);
         assert!(live.supports_event("live.accounts"));
         assert!(!live.supports_event("live.approval_rules"));
         assert!(!live.supports_event("live.plugins"));
+        assert!(!live.supports_event("logs.settings.changed"));
 
         live.set_status(CoreLiveStatus::Connecting);
         assert!(!live.supports_event("live.message"));

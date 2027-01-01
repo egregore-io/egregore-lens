@@ -1,3 +1,4 @@
+import { timeOfDay } from "@/ui/design/utils/dayClock";
 import { PageComing } from "@/ui/design/patterns/layout";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -74,7 +75,7 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
         <div><h1>Project statistics</h1>
           {snapshot && <p>{shortDate(snapshot.start_ms)} – {new Date(snapshot.end_ms).toLocaleString("en-GB", {
             day: "2-digit", month: "short", year: "numeric",
-          })} · {new Date(snapshot.end_ms).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"})} · Board snapshot</p>}</div>
+          })} · {timeOfDay(snapshot.end_ms)} · Board snapshot</p>}</div>
         <div className="range">{([7, 14] as const).map(n =>
           <button key={n} aria-pressed={days === n} onClick={() => select(n)}>{n} days</button>)}</div>
       </header>
@@ -92,7 +93,7 @@ function StatisticsPeriod({ projectId, name, onBack, days, timezone, select, own
       {snapshot && <footer><span>{snapshot.total} eligible {snapshot.total === 1 ? "ticket" : "tickets"} · {snapshot.missing} closed without a date excluded from trends</span>
         <span>{timezone} · Today is partial</span></footer>}
     </main>
-    {sheet && createPortal(<DialogFrame title={sheet.title} bodyClassName="project-statistics statistics-details" onClose={() => setSheet(undefined)}>
+    {sheet && createPortal(<DialogFrame title={sheet.title} kind="shows" bodyClassName="project-statistics statistics-details" onClose={() => setSheet(undefined)}>
       <div className="data">{sheet.content}</div>
     </DialogFrame>, document.body)}
   </div>;

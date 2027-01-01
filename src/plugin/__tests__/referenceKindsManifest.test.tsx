@@ -182,6 +182,7 @@ describe("declared reference kinds", () => {
       ]) {
         sideChat = invalid;
         expect(openScopedReference(ref, entry, scope)).toBe(false);
+        expect(openScopedReference(ref, entry, scope, "main")).toBe(false);
       }
       expect(open).not.toHaveBeenCalled();
       expect(opens).toEqual([]);

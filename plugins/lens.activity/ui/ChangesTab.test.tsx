@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseChangeUri, formatChangeUri } from "@/ui/features/projects/changeUri";
+import { wearShipped } from "@/ui/theme-views/wearForTests";
 import { ChangesTab } from "./ChangesTab";
 import { ticketTone } from "./changesParts";
 import {
@@ -253,6 +254,28 @@ it("shows a ring for each stage and the list of the open one, filters by maker, 
   await screen.findByText("queue.ts");
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
   await screen.findByText("Queue messages safely", { selector: "b" });
+});
+
+it.each(["obsidian-starlight", "deep-sea", "paper"])("%s draws the page itself: every change in its stage, what waits for the person first, and each one opens", async (theme) => {
+  const passed = { gateId: "tests", gateName: "Tests", stopped: false, stoppedBy: null, reason: "Waiting for tests", turn: "", passedGateIds: ["review"] };
+  const agents = ["b", "c", "d", "e"].map((id) => makeChange(id, { gate: { ...makeChange(id).gate!, turn: "Reader", reason: "Waiting for Reader" } }));
+  const { store } = createHarness(() => makeResponse({ merges: [...agents, makeChange("a"), makeChange("f", { gate: passed })] }));
+  const opened = vi.fn();
+  await wearShipped(theme);
+  try {
+    render(<ChangesTab store={store} projectId="proj-1" onOpenChange={opened} />);
+    expect(await screen.findByRole("heading", { level: 1, name: "6 changes on the way" })).toBeTruthy();
+    expect(document.querySelector(".changes-rings")).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Change / })[0]!.textContent).toBe("Change a");
+    expect(screen.getByText("You review it")).toBeTruthy();
+    expect(screen.getByText("Waiting for tests")).toBeTruthy();
+    // Only a stage that it has been through is stamped.
+    expect(screen.queryAllByText("passed")).toHaveLength(theme === "paper" ? 1 : 0);
+    fireEvent.click(screen.getByRole("button", { name: "Change f" }));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ title: "Change f" }));
+    fireEvent.click(screen.getByRole("button", { name: /^History/ }));
+    expect(await screen.findByRole("button", { name: "Changes" })).toBeTruthy();
+  } finally { await wearShipped(null); }
 });
 
 it("coalesces bursts of ref events while a read is in flight into at most one follow-up read", async () => {

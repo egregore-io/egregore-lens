@@ -5,6 +5,8 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { getRailShellState, resetRailShellForTests, setRailShellMode, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout/viewSlotLocks";
 import { getPhoneFilesDrawer, closePhoneFilesDrawer, reopenPhoneFilesDrawer } from "@/stores/workbench/layout/phoneFilesDrawer";
@@ -177,7 +179,8 @@ it("a chat file redirects into the right Files drawer, while the Files tab fills
   expect(files.querySelector(".lens-tile-slot")).toBe(editor);
   act(() => revealPhoneFiles(harness.layout));
   expect(files.hasAttribute("data-phone-files-drawer")).toBe(false);
-  expect(files.querySelector(".lens-surface-frame-row")).not.toBeNull();
+  // A page has neither the head of the drawer nor a row of its own: its name stands in the head of the phone.
+  expect(files.querySelector(".lens-files-drawer-head, .lens-surface-frame-row")).toBeNull();
   expect(chat.hidden).toBe(true);
   expect(files.hidden).toBe(false);
   expect(harness.layout.state.regions.right.activeSurfaceId).toBe(id);
@@ -551,4 +554,34 @@ it("keeps settings_nav in-flow from 900px up and hides the rail under 900px so t
   );
   expect(under900.container.querySelector(".lens-tiled-rail")).toBeNull();
   expect(under900.container.querySelector(".lens-tiled-rail-spacer")).toBeNull();
+});
+
+it("Settings has the centre alone, opens a rail of its own, and gives the other tabs theirs back", () => {
+  const harness = mount();
+  const chat = harness.layout.state.regions.main.activeSurfaceId!;
+  const logs = harness.layout.state.regions.right.activeSurfaceId!;
+  const openSettings = () => act(() => { harness.layout.openTab!({ kind: "settings", title: "Settings", regionAffinity: "main", navProvenance: markNavDriven("to") }, { target: "main", asTab: true }); });
+  const openPicker = () => act(() => {
+    harness.layout.openSurface({ kind: "picker", title: "New pane", regionAffinity: "right", placement: "tab" });
+    notifySurfaceOpenRequested({ regionId: "right" });
+  });
+  openSettings();
+  expect(harness.side()).toBeNull();
+  expect(harness.layout.state.regions.right.mode).toBe("open");
+  openPicker();
+  expect(harness.side()?.textContent).toContain("New pane");
+  act(() => requestNarrowRightRailHide());
+  expect(harness.side()).toBeNull();
+  openPicker();
+  act(() => harness.layout.focusSurface(chat));
+  expect(harness.side()?.textContent).toContain("Logs A");
+  expect(harness.layout.state.regions.right.activeSurfaceId).toBe(logs);
+  expect(Object.values(harness.layout.state.surfaces).some(({ kind }) => kind === "picker")).toBe(false);
+  // A rail that was shut is shut again.
+  act(() => harness.layout.closeRegion("right"));
+  openSettings();
+  openPicker();
+  expect(harness.side()?.textContent).toContain("New pane");
+  act(() => harness.layout.focusSurface(chat));
+  expect(harness.layout.state.regions.right.mode).toBe("closed");
 });

@@ -180,13 +180,14 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
                         let resp = match method {
                             "local.operator.proof.verify" => {
                                 let sig = call["params"]["operatorProof"]["sig"].as_str().unwrap_or("");
-                                if sig == "valid-ed25519-sig" {
+                                if matches!(sig, "valid-ed25519-sig" | "other-peer") {
                                     json!({
                                         "result": {
                                             "ok": true,
                                             "valid": true,
                                             "daemonBootId": "boot-proof-1",
-                                            "action": "bridge.connect"
+                                            "action": "bridge.connect",
+                                            "pid": if sig == "other-peer" { 0 } else { std::process::id() }
                                         }
                                     })
                                 } else {
@@ -248,6 +249,15 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
     );
     drop(bad);
 
+    for auth in [
+        json!({"kind":"operator","token":"nx_op_old"}),
+        json!({"kind":"operator","operatorProof":{"sig":"other-peer"}}),
+    ] {
+        let mut denied = UnixStream::connect(&server.socket_path).unwrap();
+        send(&mut denied, &json!({"type":"hello","version":1,"auth":auth}));
+        assert_eq!(read_frame(&mut denied).unwrap().unwrap()["error"]["kind"], "unauthorized");
+    }
+
     // 2. Valid signed operatorProof opens the connection with zero shared token!
     let mut ok = UnixStream::connect(&server.socket_path).unwrap();
     send(
@@ -266,11 +276,16 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
     assert_eq!(ok_ack["identity"], "operator", "{ok_ack}");
     assert_eq!(ok_ack["daemonBootId"], "boot-proof-1");
 
+    for proof in [Value::Null, json!({"sig":"other-peer"})] {
+        send(&mut ok, &json!({"id":9,"method":"live.subscribe","params":{},"operatorProof":proof}));
+        assert_eq!(read_frame(&mut ok).unwrap().unwrap()["error"]["kind"], "unauthorized");
+    }
+
     // 3. live.command + live.command.status pass through unchanged.
     send(
         &mut ok,
         &json!({
-            "id": 10,
+            "operatorProof":{"sig":"valid-ed25519-sig"}, "id": 10,
             "method": "live.command",
             "params": {
                 "callId": "call-1",
@@ -287,7 +302,7 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
     send(
         &mut ok,
         &json!({
-            "id": 11,
+            "operatorProof":{"sig":"valid-ed25519-sig"}, "id": 11,
             "method": "live.command.status",
             "params": {"callId": "call-1", "operatorProof": {"sig": "cmd-sig-1"}}
         }),
@@ -299,7 +314,7 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
     send(
         &mut ok,
         &json!({
-            "id": 12,
+            "operatorProof":{"sig":"valid-ed25519-sig"}, "id": 12,
             "method": "session.compact",
             "params": {
                 "callId": "call-compact-1",
@@ -321,7 +336,7 @@ fn signed_operator_proof_hello_live_command_and_session_compact_passthrough() {
     );
     send(
         &mut ok,
-        &json!({"id": 13, "method": "sql.open", "params": {"plugin": "lens.test", "store": "x"}}),
+        &json!({"operatorProof":{"sig":"valid-ed25519-sig"}, "id": 13, "method": "sql.open", "params": {"plugin": "lens.test", "store": "x"}}),
     );
     let sql_refused = read_frame(&mut ok).unwrap().unwrap();
     assert_eq!(sql_refused["error"]["kind"], "disabled", "{sql_refused}");

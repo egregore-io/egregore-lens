@@ -6,7 +6,6 @@ import json
 import math
 import os
 import stat
-import struct
 import time
 import uuid
 from contextlib import contextmanager
@@ -15,11 +14,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CHUNK = 96 * 1024
-LIMIT = 128 * 1024 * 1024
+from .media_file import HEAD_SIZE, abandoned, pack_head, require_room, unpack_head
+
+CHUNK = 1536 * 1024
 # Expanded state ceiling so multi-project libraries with captions/keyframes/queue history stay safe.
 STATE_LIMIT = 1024 * 1024
-HEADER = struct.Struct(">I24s")
 
 
 class Request(BaseModel):
@@ -39,7 +38,7 @@ class Save(Request):
 
 
 class Begin(Request):
-    size: int = Field(gt=0, le=LIMIT)
+    size: int = Field(gt=0)
     mime: Literal[
         "video/webm", "video/mp4", "video/ogg", "video/quicktime",
         "audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4", "audio/x-wav",
@@ -51,7 +50,7 @@ class Media(Request):
 
 
 class Read(Media):
-    offset: int = Field(ge=0, lt=LIMIT)
+    offset: int = Field(ge=0)
 
 
 class Append(Read):
@@ -168,8 +167,8 @@ class RenderSoundClip(BaseModel):
 class RenderStart(RenderJobRef):
     mediaId: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     basePictureHidden: bool = False
-    width: int = Field(ge=16, le=4096)
-    height: int = Field(ge=16, le=4096)
+    width: int = Field(ge=16, le=16384)
+    height: int = Field(ge=16, le=16384)
     fps: int = Field(default=30, ge=1, le=120)
     start: int = Field(ge=0)
     end: int = Field(gt=0)
@@ -187,8 +186,8 @@ class RenderStart(RenderJobRef):
     saturation: int = Field(default=100, ge=0, le=200)
     brightness: int = Field(default=100, ge=0, le=200)
     volume: int = Field(default=100, ge=0, le=100)
-    fadeIn: int = Field(default=0, ge=0, le=108000)
-    fadeOut: int = Field(default=0, ge=0, le=108000)
+    fadeIn: int = Field(default=0, ge=0)
+    fadeOut: int = Field(default=0, ge=0)
     captionsMode: Literal["Burn in", "Sidecar", "None"] = "Burn in"
     subtitlesVtt: str | None = Field(default=None, max_length=256 * 1024)
     stems: dict[Literal["Voice", "Music", "Effects"], RenderStem] | None = None
@@ -285,9 +284,12 @@ def _save(root, body):
 
 
 def _begin(root, body):
+    for path in abandoned(root, "*.part"):
+        path.unlink(missing_ok=True)
+    require_room(root, body.size)
     key = uuid.uuid4().hex
     with _file(root / (key + ".part"), "xb") as stream:
-        stream.write(HEADER.pack(body.size, body.mime.encode()))
+        stream.write(pack_head(body.size, body.mime))
     return {"id": key}
 
 
@@ -298,17 +300,17 @@ def _transfer(root, body, operation):
         part.unlink(missing_ok=True)
         return {}
     with _file(media if operation == "read" else part, "rb") as stream:
-        size, mime = HEADER.unpack(stream.read(HEADER.size))
-        actual = os.fstat(stream.fileno()).st_size - HEADER.size
-        if not 0 < size <= LIMIT or not 0 <= actual <= size:
+        size, mime = unpack_head(stream.read(HEAD_SIZE))
+        actual = os.fstat(stream.fileno()).st_size - HEAD_SIZE
+        if size <= 0 or not 0 <= actual <= size:
             raise ValueError("Invalid video length")
         if operation == "read":
             if actual != size or body.offset >= size:
                 raise ValueError("Incomplete video")
-            stream.seek(HEADER.size + body.offset)
+            stream.seek(HEAD_SIZE + body.offset)
             return {
                 "size": size,
-                "mime": mime.rstrip(b"\0").decode(),
+                "mime": mime,
                 "data": base64.b64encode(stream.read(CHUNK)).decode(),
             }
     if operation == "append":
@@ -324,11 +326,6 @@ def _transfer(root, body, operation):
             os.fsync(out.fileno())
         _replace_file(part, media)
     return {}
-
-
-def _write_media(root, body, operation):
-    with _file(root / ".lock", "lock"):
-        return _transfer(root, body, operation)
 
 
 def register(host):
@@ -361,13 +358,13 @@ def register(host):
         return await asyncio.to_thread(_begin, space(body), body)
 
     async def media_append(body: Append):
-        return await asyncio.to_thread(_write_media, space(body), body, "append")
+        return await asyncio.to_thread(_transfer, space(body), body, "append")
 
     async def media_commit(body: Media):
-        return await asyncio.to_thread(_write_media, space(body), body, "commit")
+        return await asyncio.to_thread(_transfer, space(body), body, "commit")
 
     async def media_abort(body: Media):
-        return await asyncio.to_thread(_write_media, space(body), body, "abort")
+        return await asyncio.to_thread(_transfer, space(body), body, "abort")
 
     async def media_read(body: Read):
         return await asyncio.to_thread(_transfer, space(body), body, "read")

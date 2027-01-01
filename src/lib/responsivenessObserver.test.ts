@@ -333,6 +333,35 @@ describe("responsivenessObserver", () => {
     expect(JSON.stringify(marks)).not.toContain("secret");
   });
 
+  it("writes down a slow page switch with both pages, and nothing for a quick one", () => {
+    let clock = 1000;
+    let frames: FrameRequestCallback[] = [];
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    const frame = (ms: number) => { clock += ms; const now = frames; frames = []; for (const cb of now) cb(clock); };
+    installResponsivenessObserver();
+    document.body.innerHTML = `<div data-region="main"><div data-surface-kind="projects-dashboard"><div id="project-dashboard-panel" aria-labelledby="project-dashboard-tab-tickets"></div></div></div><button role="tab">Private title</button>`;
+    const panel = document.getElementById("project-dashboard-panel")!;
+    const open = (page: string, ms: number) => {
+      const click = new Event("click", { bubbles: true });
+      Object.defineProperty(click, "timeStamp", { value: clock });
+      document.querySelector("button")!.dispatchEvent(click);
+      panel.setAttribute("aria-labelledby", `project-dashboard-tab-${page}`);
+      frame(ms);
+      for (let i = 0; i < 4; i += 1) frame(8);
+    };
+    open("overview", 8);
+    expect(getLensPerfMarks().filter((m) => m.kind === "pane_first_paint")).toHaveLength(0);
+    open("mockups", 180);
+    document.body.innerHTML = "";
+    const marks = getLensPerfMarks().filter((m) => m.kind === "pane_first_paint");
+    expect(marks).toHaveLength(1);
+    expect(marks[0]!.details).toMatchObject({
+      pane: "projects-dashboard/mockups", from: "projects-dashboard/overview", press: "tab", changed_ms: 180, longest_frame_ms: 180,
+    });
+    expect(JSON.stringify(marks)).not.toContain("Private");
+  });
+
   it("records pane_first_paint, history_load, and lifecycle_ready marks with trace_id", () => {
     recordPaneFirstPaint("board", 120, { trace_id: "tr_pane_1" });
     recordHistoryLoad(210, { trace_id: "tr_hist_1", session_id: "s_1", rows: 50 });

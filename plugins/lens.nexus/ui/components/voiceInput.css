@@ -1,13 +1,4 @@
 @layer lens-features {
-  @keyframes nx-voice-swap {
-    from { opacity: 0; transform: scale(.76); }
-    to { opacity: 1; transform: scale(1); }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    [data-phone-composer] .lens-composer-send-slot .lens-composer-send svg {
-      animation: nx-voice-swap 140ms ease-out;
-    }
-  }
   .nx-voice-input {
     display: inline-flex;
     position: relative;
@@ -23,20 +14,20 @@
   }
   [data-phone-composer] .nx-voice-input .lens-icon-button svg { width: 22px; height: 22px; }
 
-  /* The phone composer is inside a clipped scrollport. Reserve space inside
-     it for feedback rather than painting the label above the viewport, and
-     pin the label into that band: anchored to the button, it would ride up
-     over a draft that grows past one line. */
-  html[data-lens-phone] .lens-composer-chrome[data-phone-composer]:has(.nx-voice-status) {
-    position: relative;
-    padding-top: 36px;
+  /* While one speaks on the phone, this stands in the box in place of its words, up to the round key. */
+  .nx-speaking {
+    position: absolute;
+    inset: 0 var(--phone-press) 0 0;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-inline-start: 2px;
+    color: var(--lens-text-primary);
+    & > :first-child:not(.lens-phone-sign) { margin-inline-start: 14px; }
   }
-  html[data-lens-phone] .lens-composer-chrome[data-phone-composer] .nx-voice-input {
-    position: static;
-  }
-  html[data-lens-phone] .lens-composer-chrome[data-phone-composer] .nx-voice-status {
-    top: 0;
-    bottom: auto;
+  .nx-speaking-words { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--lens-text-secondary);
+    /* The last words stay in sight. */
+    &[data-heard] { display: flex; justify-content: flex-end; }
   }
   .nx-voice-status {
     position: absolute;
@@ -53,7 +44,8 @@
   }
 
   /* In the framed composer the words stand in the box, never over the bar on top of it. */
-  .lens-composer-line:has(.nx-voice-status) { position: relative; padding-top: 34px; }
+  .lens-composer-line:has(.nx-voice-status),
+  .lens-composer-frame[data-small] .lens-composer-line:has(.nx-voice-status) { position: relative; padding-top: 34px; }
   .lens-composer-line .nx-voice-input { position: static; }
   .lens-composer-line .nx-voice-status {
     inset: 10px auto auto 18px;

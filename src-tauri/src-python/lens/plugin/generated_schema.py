@@ -63,12 +63,14 @@ AGENT_TOOL_TIMEOUT_MIN = 100
 AGENT_TOOL_TIMEOUT_MAX = 60000
 AGENT_TOOL_TIMEOUT_DEFAULT = 15000
 AGENT_TOOLS_MAX_ITEMS = 64
-PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
+PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "order", "atFirst", "hue", "drawing", "live", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
+PANE_PICKER_HUES = frozenset(("blue", "violet", "amber", "indigo", "green", "orange", "rose"))
+PANE_PICKER_DRAWINGS = frozenset(("waves", "hexagons", "sheets", "globe", "steps", "ribbons", "layers", "rings", "rays", "dial", "strands", "frames"))
 REFERENCE_KIND_FIELDS = frozenset(("id", "title", "grammar", "prefix", "surface"))
 REFERENCE_KIND_GRAMMARS = frozenset(("at-name", "hash-name", "prefixed-hex"))
 REFERENCE_KIND_ID_PATTERN = re.compile("^[a-z][a-z0-9-]{0,31}$")
 REFERENCE_KIND_PREFIX_PATTERN = re.compile("^[a-z]{1,8}_$")
-FILE_EDITOR_FIELDS = frozenset(("id", "title", "extensions", "binaryCapable", "maxEditBytes", "wholeScreen"))
+FILE_EDITOR_FIELDS = frozenset(("id", "title", "extensions", "binaryCapable", "maxEditBytes", "surface", "wholeScreen"))
 FILE_EDITOR_EXTENSION_PATTERN = re.compile("^\\.[a-z0-9][a-z0-9._-]{0,31}$")
 FILE_EDITOR_MAX_EDIT_BYTES_MAX = 1073741824
 PEEK_FIELDS = frozenset(("id", "version", "mode", "referenceKind"))
@@ -299,7 +301,7 @@ GATE_FIXES = {
   },
   "fileEditorObject": {
     "violation": "file editor contribution must be an object",
-    "fix": "Declare { id, title, extensions, binaryCapable, maxEditBytes }"
+    "fix": "Declare { id, title, extensions, binaryCapable } with maxEditBytes or surface"
   },
   "fileEditorIdMissing": {
     "violation": "file editor without an id",
@@ -312,6 +314,10 @@ GATE_FIXES = {
   "fileEditorTitleMissing": {
     "violation": "file editor without a title",
     "fix": "Add a title"
+  },
+  "fileEditorSurfaceUnknown": {
+    "violation": "file editor names a surface the plugin does not declare",
+    "fix": "Name one of contributes.surfaces, or leave surface out for an editor that takes the place of the viewer"
   },
   "fileEditorExtensionsInvalid": {
     "violation": "file editor extensions must be a non-empty array of dotted lowercase file extensions",
@@ -352,6 +358,10 @@ GATE_FIXES = {
   "panePickerParamsInvalid": {
     "violation": "params must be an object",
     "fix": "Use a durable JSON object for params"
+  },
+  "panePickerLookInvalid": {
+    "violation": "order, atFirst, live, hue or drawing has an unknown value",
+    "fix": "Use an integer order, true or false, and a hue and drawing named in the schema"
   },
   "panePickerCapabilitiesInvalid": {
     "violation": "capabilities must be an array of strings",
@@ -929,6 +939,11 @@ class PanePickerContribution(_Model):
     description: str | None = None
     icon: str | None = None
     category: str | None = None
+    order: int | None = None
+    at_first: bool = Field(default=True, alias="atFirst")
+    hue: Literal["blue", "violet", "amber", "indigo", "green", "orange", "rose"] | None = None
+    drawing: Literal["waves", "hexagons", "sheets", "globe", "steps", "ribbons", "layers", "rings", "rays", "dial", "strands", "frames"] | None = None
+    live: bool = False
     capabilities: list[str] = Field(default_factory=list)
     surface_id: str = Field(alias="surfaceId")
     default_region: Literal["main", "right", "floating"] | None = Field(
@@ -955,7 +970,8 @@ class FileEditorContribution(_Model):
     title: str = Field(min_length=1)
     extensions: list[str] = Field(min_length=1)
     binary_capable: bool = Field(alias="binaryCapable")
-    max_edit_bytes: int = Field(ge=1, le=1073741824, alias="maxEditBytes")
+    max_edit_bytes: int | None = Field(default=None, ge=1, le=1073741824, alias="maxEditBytes")
+    surface: str | None = None
 
 
 class PeekContribution(_Model):
@@ -1371,6 +1387,17 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             default_placement = pane_picker_record.get("defaultPlacement")
             if default_placement is not None and default_placement not in ("tab", "split"):
                 return _gate(folder, f"{locus}.defaultPlacement", "panePickerPlacementInvalid")
+            order = pane_picker_record.get("order")
+            if (
+                (order is not None and (isinstance(order, bool) or not isinstance(order, int)))
+                or any(
+                    key in pane_picker_record and not isinstance(pane_picker_record[key], bool)
+                    for key in ("atFirst", "live")
+                )
+                or ("hue" in pane_picker_record and pane_picker_record["hue"] not in PANE_PICKER_HUES)
+                or ("drawing" in pane_picker_record and pane_picker_record["drawing"] not in PANE_PICKER_DRAWINGS)
+            ):
+                return _gate(folder, locus, "panePickerLookInvalid")
             params = pane_picker_record.get("params")
             if params is not None and not isinstance(params, dict):
                 return _gate(folder, f"{locus}.params", "panePickerParamsInvalid")
@@ -1464,13 +1491,20 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             if not isinstance(editor_record.get("binaryCapable"), bool):
                 return _gate(folder, f"{locus}.binaryCapable", "fileEditorBinaryCapableInvalid")
             max_edit_bytes = editor_record.get("maxEditBytes")
-            if (
+            if ("surface" not in editor_record or "maxEditBytes" in editor_record) and (
                 not isinstance(max_edit_bytes, int)
                 or isinstance(max_edit_bytes, bool)
                 or max_edit_bytes < 1
                 or max_edit_bytes > FILE_EDITOR_MAX_EDIT_BYTES_MAX
             ):
                 return _gate(folder, f"{locus}.maxEditBytes", "fileEditorMaxEditBytesInvalid")
+            if "surface" in editor_record and _string(editor_record.get("surface")) not in seen_surface_ids:
+                return _gate(
+                    folder,
+                    f"{locus}.surface",
+                    "fileEditorSurfaceUnknown",
+                    f'unknown surface "{editor_record.get("surface")}"',
+                )
             editor_ws = editor_record.get("wholeScreen")
             if editor_ws is not None:
                 ws_rec = _record(editor_ws)

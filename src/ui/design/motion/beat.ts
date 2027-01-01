@@ -6,13 +6,6 @@ const STEPS = [["", 600], ["mid", 260], ["low", 600], ["mid", 260]] as const;
 /** The same steps in little more than half the time, where Lens draws on a card of its own. */
 const LIVELY = 0.55;
 
-const listeners = new Set<() => void>();
-/** Told each time the beat begins anew, for something that happens only now and then. */
-export function onBeat(run: () => void): () => void {
-  listeners.add(run);
-  return () => { listeners.delete(run); };
-}
-
 /** The one beat that every mark of something at work goes by. The marks read it from the root (`data-beat`) and
  * change with it. An endless animation on each of them, however small, has the window put together anew for
  * every picture the screen can show: a dozen dots took a third of a small graphics card.
@@ -28,7 +21,6 @@ export function startBeat(root: HTMLElement = document.documentElement): () => v
       const [name] = STEPS[at];
       if (name) root.dataset.beat = name;
       else delete root.dataset.beat;
-      if (!at) for (const run of listeners) run();
     }
     timer = setTimeout(next, STEPS[at][1] * pace);
   };

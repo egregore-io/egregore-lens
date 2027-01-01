@@ -5,6 +5,7 @@ import { createElement, useMemo, useSyncExternalStore } from "react";
 import { LookedAtContext, type AgentNotice, type AgentReach, type DockedChatProps, type ReachableAgent } from "@/stores/workbench/agentReach";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { resolveAgentActivity } from "./agentActivity";
+import { isBridgeOnlyAuthority, isLocalGatewayAuthority } from "./bridgeAgents";
 import { makeConversation } from "./components/Conversation";
 import { switcherOrder } from "./components/PhoneAgentSwitcher";
 import { useNexusSnapshot } from "./hooks";
@@ -26,6 +27,11 @@ const keyOf = (member: Pick<NexusMember, "agentId" | "name" | "node" | "remote">
   const node = remoteNodeOf(member);
   return node ? `${id}@${node}` : id;
 };
+const same = (url: string) => url.trim().replace(/\/+$/, "");
+/** Without a Gateway Lens reads this computer's agents over the bridge: a local address then names the same agents. */
+const leadsHere = (asked: string, here: string | null) => here && !isBridgeOnlyAuthority(asked) && !isBridgeOnlyAuthority(here)
+  ? same(asked) === same(here)
+  : isLocalGatewayAuthority(asked) && isLocalGatewayAuthority(here);
 const gatewayOf = ({ status }: NexusSnapshot) => status?.connected === true ? status.gatewayUrl?.trim() || null : null;
 
 function reachable(member: NexusMember, snapshot: NexusSnapshot): ReachableAgent {
@@ -38,7 +44,7 @@ function reachable(member: NexusMember, snapshot: NexusSnapshot): ReachableAgent
     seed: avatarForMember(member, avatars).seed, working: activity.working, offline: away,
     state: gatewayOffline ? "Offline" : isUnreachablePresence(member.presence) ? "Unreachable"
       : isSignInRequiredPresence(member.presence) ? SIGN_IN_REQUIRED_LABEL
-      : away ? "Offline" : activity.working ? "Working" : activity.laneState.id === "waiting" ? "Waiting on you" : "Idle",
+      : away ? "Offline" : activity.working ? "Working" : activity.laneState.id === "waiting" ? "Waiting on you" : "Quiet",
   };
 }
 
@@ -66,6 +72,11 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
     for (const listener of [...listeners]) listener();
   };
   const memberOf = (snapshot: NexusSnapshot, key: string) => snapshot.members.find((member) => keyOf(member) === key) ?? null;
+  const openMember = (member: NexusMember | null, gatewayUrl?: string | null) => {
+    const snapshot = ui.store.getSnapshot();
+    if (!member?.agentId || !member.sessionId || (gatewayUrl && !leadsHere(gatewayUrl, gatewayOf(snapshot)))) return false;
+    return openRosterAgent(ui, member, { gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline) });
+  };
   const Conversation = makeConversation(ui);
   function resolveDock(snapshot: NexusSnapshot, agentKey: string, gatewayUrl: string | null, sourceEpoch: number) {
     const member = memberOf(snapshot, agentKey);
@@ -167,13 +178,8 @@ export function createAgentReach(ui: NexusUi): AgentReach & { dispose(): void } 
       const recent = useMemo(() => writtenToLast(agents, written, spoken), [agents, spoken, written]);
       return useMemo(() => ({ agents, recent }), [agents, recent]);
     },
-    openChat(key, gatewayUrl) {
-      const snapshot = ui.store.getSnapshot();
-      const member = memberOf(snapshot, key);
-      const same = (url: string | null | undefined) => url?.trim().replace(/\/+$/, "");
-      if (!member?.agentId || !member.sessionId || (gatewayUrl && same(gatewayUrl) !== same(gatewayOf(snapshot)))) return false;
-      return openRosterAgent(ui, member, { gatewayUrl: gatewayOf(snapshot), sourceEpoch: snapshot.sourceEpoch ?? 0, offline: Boolean(snapshot.gatewayOffline) });
-    },
+    openChat: (key, gatewayUrl) => openMember(memberOf(ui.store.getSnapshot(), key), gatewayUrl),
+    openChatNamed: (name, gatewayUrl) => openMember(ui.memberForAgent(name), gatewayUrl),
     dockChat(key) {
       const snapshot = ui.store.getSnapshot();
       const member = memberOf(snapshot, key);

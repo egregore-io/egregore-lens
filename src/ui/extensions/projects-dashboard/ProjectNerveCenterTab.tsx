@@ -35,13 +35,14 @@ import {
   type ProjectWikiKind,
 } from "../project-wiki/projectWikiModel";
 import { nerveSectionLabel } from "../project-wiki/sections";
-import { guidesOf, isKnowledgePlace, knowledgeSection } from "../project-wiki/knowledge/guides";
+import { guidesOf, hasDocumentation, isKnowledgePlace, knowledgeSection } from "../project-wiki/knowledge/guides";
 import { NerveHalves } from "../project-wiki/knowledge/NerveHalves";
 import type { ProjectTracker } from "./overviewTrackers";
 import "./control-center-tabs.css";
 
 /** Read only when somebody opens it: the guides carry the whole list of tokens. */
 const KnowledgeBase = lazy(() => import("../project-wiki/knowledge/KnowledgeBase").then(({ KnowledgeBase: component }) => ({ default: component })));
+const Documentation = lazy(() => import("../project-wiki/documentation/Documentation").then(({ Documentation: component }) => ({ default: component })));
 
 export type NerveCenterPage = Readonly<{ kind: ProjectWikiKind; slug: string; title?: string }>;
 
@@ -118,9 +119,10 @@ function NerveCenterTab({
   const api = useNerveHomeApi();
   const [indexRevision, setIndexRevision] = useState(0);
   const guides = useMemo(() => guidesOf(projectName), [projectName]);
+  const documented = hasDocumentation(projectName), canRead = documented || guides.length > 0;
   const asksGuides = isKnowledgePlace(target.section);
   // Until the project's name is there nobody knows whether it has guides.
-  const knowledge = asksGuides && (guides.length > 0 || projectName === undefined) ? target.section! : null;
+  const knowledge = asksGuides && (canRead || projectName === undefined) ? target.section! : null;
   const section = asksGuides ? null : target.section ?? null;
   const browsing = !knowledge && !page && !normalizeWikiTarget(target.slug ?? "") ? projectId : null;
   const [catalogueRevision, setCatalogueRevision] = useState(0);
@@ -298,7 +300,8 @@ function NerveCenterTab({
     return (
       <div className="lens-nerve-tab lens-nerve-knowledge">
         <Suspense fallback={null}>
-          {guides.length > 0 && <KnowledgeBase guides={guides} place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />}
+          {documented ? <Documentation place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />
+            : guides.length > 0 && <KnowledgeBase guides={guides} place={knowledge} onPlace={(place) => onTarget({ section: place })} onRecords={() => openSection(null)} />}
         </Suspense>
       </div>
     );
@@ -379,7 +382,7 @@ function NerveCenterTab({
     );
   }
 
-  const halves = guides.length > 0 && <NerveHalves value="records" onChange={() => openSection(knowledgeSection())} />;
+  const halves = canRead && <NerveHalves value="records" onChange={() => openSection(knowledgeSection())} />;
   return (
     <div className="lens-nerve-tab lens-nerve-shell">
       <ProjectNerveHome

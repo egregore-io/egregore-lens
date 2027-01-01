@@ -40,12 +40,25 @@ export function tree(entries: StorageEntry[]): Item[] {
     const rows = entries.filter(e => e.kind === kind);
     if (!rows.length) continue;
     const items: Item[] = [], former: Item[] = [];
+    const histories = new Map<string, Item[]>();
     for (const e of rows) {
       const detail = [e.files == null ? null : e.files + (e.files === 1 ? " file" : " files"),
         e.modifiedAt ? new Date(e.modifiedAt).toLocaleString() : null].filter(Boolean).join(" · ");
-      (e.former ? former : items).push({ id: e.key, name: ["recording","search"].includes(kind) && (e.label === e.owner || e.label.startsWith("nexus_"))
+      const children = e.details?.map(file => ({ id: file.key, name: file.label, group, size: file.bytes,
+        note: file.modifiedAt ? new Date(file.modifiedAt).toLocaleString() : "File details unavailable" })).sort(sort);
+      if (kind === "harness" && e.owner && e.files === 1) {
+        const files = histories.get(e.label) ?? [];
+        files.push({id:e.key, group, size:e.bytes, note: detail,
+          name: e.modifiedAt ? new Date(e.modifiedAt).toLocaleString() : e.label });
+        histories.set(e.label, files);
+        continue;
+      }
+      (e.former ? former : items).push({ id: e.key, children, name: ["recording","search"].includes(kind) && (e.label === e.owner || e.label.startsWith("nexus_"))
         ? (e.former ? "Former agent" : "Agent") : e.label, size: e.bytes, note: detail, group,
         status: e.inUse ? "Running" : kind === "versions" || kind === "projects" ? "Kept" : undefined });
+    }
+    for (const [label, files] of histories) {
+      items.push(branch("history:" + label, label, group, "Files by last change", files));
     }
     if (former.length) items.push(branch(kind + "-former", "Former agents", group, "No longer in your list", former));
     parts.push(branch(kind, name, group, note, items));

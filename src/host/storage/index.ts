@@ -1,5 +1,6 @@
 import { lstat, opendir, readFile, statfs } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { basename, dirname, join, relative } from "node:path";
 import type { StorageEntry, StorageSnapshot } from "../../runtime/storage";
 
 interface Roots {
@@ -50,6 +51,8 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   let localBytes = 0;
   let visits = 0;
   async function add(kind: string, key: string, label: string, paths: string[], owner: string | null = null) {
+    const details: StorageEntry[] = [];
+    const showFiles = ["files", "downloads", "backups"].includes(kind) || key.startsWith("projects:");
     const pending = new Set<string>();
     let onDevice = 0, bytes = 0, files = 0, modifiedAt: number | null = null;
     const walk = async (path: string, depth: number): Promise<void> => {
@@ -65,6 +68,12 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
         bytes += Number(stat.size);
         if (stat.dev === device) onDevice += Number(stat.size);
         files++;
+        if (showFiles && details.length < 2000 && visits < 30000) {
+          const digest = createHash("sha256").update(relative(paths[0], path)).digest("hex");
+          const name = basename(path).replace(/^[a-f0-9-]{24,}(?=\.|$)/i, "File");
+          details.push({ key: "lens:" + key + ":" + digest, kind, label: name, owner, bytes: Number(stat.size),
+            files: 1, modifiedAt: Number(stat.mtimeMs), inUse: null, former: false });
+        }
         modifiedAt = Math.max(modifiedAt ?? 0, Number(stat.mtimeMs));
       }
     };
@@ -85,7 +94,12 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
       localBytes += onDevice;
       for (const identity of pending) seen.add(identity);
     } else modifiedAt = null;
-    entries.push({ key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
+    if (known && showFiles && files > details.length) {
+      details.push({ key: "lens:" + key + ":remaining", kind, label: "More files", owner,
+        bytes: bytes - details.reduce((sum, row) => sum + (row.bytes ?? 0), 0),
+        files: files - details.length, modifiedAt: null, inUse: null, former: false });
+    }
+    entries.push({ ...(known && details.length ? { details } : {}), key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
       files: known ? files : null, modifiedAt, inUse: null, former: false });
   }
   for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);

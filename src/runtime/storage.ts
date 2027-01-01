@@ -10,6 +10,7 @@ export interface StorageEntry {
   modifiedAt: number | null;
   inUse: boolean | null;
   former: boolean;
+  details?: StorageEntry[];
 }
 export interface StorageSnapshot {
   entries: StorageEntry[];

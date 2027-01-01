@@ -27,6 +27,7 @@ it("measures only declared roots once, caches until refresh and leaves unavailab
     const read = vi.fn(async () => { throw new Error("offline"); });
     const [first, same] = await Promise.all([service.read(read,false),service.read(read,false)]);
     expect(first).toBe(same);
+    expect(first.entries[0].details).toMatchObject([{label:"one",bytes:5}]);
     expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(20);
     expect(first.entries.find(e=>e.label==="Example · notes")).toMatchObject({bytes:12,files:2});
     expect(first.entries.find(e=>e.kind==="recording")?.bytes).toBeNull();

@@ -4323,9 +4323,10 @@ export class NexusUi {
     }
     let localBridgeModeReady: Promise<void> | null = null;
     if (isBridgeFeatureEnabled("agents")) {
+      localBridgeModeReady = this.syncBackendLocalBridgeMode(true);
+      if (desktop) this.store.waitForInitialSource(localBridgeModeReady);
       this.bridgeAgents.start();
       this.bridgeAccounts.start();
-      localBridgeModeReady = this.syncBackendLocalBridgeMode(true);
     }
     if (isBridgeFeatureEnabled("history")) {
       this.bridgeHistory.start();

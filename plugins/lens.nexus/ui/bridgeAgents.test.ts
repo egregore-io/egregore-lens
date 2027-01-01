@@ -1741,3 +1741,43 @@ it("re-reads status and publishes bridge sourceGeneration after a pre-bridge rea
     else localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, prevAgents);
   }
 });
+
+it("holds an early pane status read until desktop bridge mode has settled", async () => {
+  const previous = window.lensElectron;
+  const saved = localStorage.getItem(BRIDGE_SWITCH_KEYS.agents);
+  localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, "1");
+  const mock = createMockTransport({ capabilities: ["agents"], onRequest: async () => ({}) });
+  Object.defineProperty(window, "lensElectron", { configurable: true, value: {
+    bridgeLive: mock.transport, on: () => () => {}, invoke: vi.fn(async () => ({})),
+  } });
+  let allow!: () => void;
+  const pending = new Promise<void>(resolve => { allow = resolve; });
+  const events: string[] = [];
+  const ui = new NexusUi(makeCtx(vi.fn(async (verb: string) => {
+    if (verb === "set_local_bridge_mode") {
+      events.push("begin");
+      await pending;
+      events.push("selected");
+      return { ok: true };
+    }
+    if (verb === "status") {
+      events.push("status");
+      return { connected: true, recordingMode: "bridge", gatewayUrl: LOCAL_BRIDGE_AUTHORITY };
+    }
+    return {};
+  })));
+  try {
+    const mount = ui.store.refreshForMount();
+    await vi.waitFor(() => expect(events).toContain("begin"));
+    expect(events).toEqual(["begin"]);
+    allow();
+    await mount;
+    expect(events.indexOf("status")).toBeGreaterThan(events.indexOf("selected"));
+  } finally {
+    allow();
+    ui.dispose();
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: previous });
+    if (saved === null) localStorage.removeItem(BRIDGE_SWITCH_KEYS.agents);
+    else localStorage.setItem(BRIDGE_SWITCH_KEYS.agents, saved);
+  }
+});

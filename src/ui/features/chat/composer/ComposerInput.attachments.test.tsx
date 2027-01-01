@@ -2581,6 +2581,7 @@ describeDesigns("ComposerInput steer fork", (design) => {
       // Only the confirmed-failed row gets a Retry button; the unconfirmed row never does.
       const retryButtons = screen.getAllByRole("button", { name: "Retry" });
       expect(retryButtons).toHaveLength(1);
+      expect(retryButtons[0]?.getAttribute("title")).toBe("Retry sending this message");
 
       // Must NOT auto-dismiss after 5s when Retry is available.
       await act(async () => {

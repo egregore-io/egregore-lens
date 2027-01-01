@@ -1681,7 +1681,7 @@ function DurableQueueRow({
                   size="xs"
                   title={isClientQueue
                     ? "Queue this message again; it is sent in order once the agent is free"
-                    : "Retry sending this message with the same client message id"}
+                    : "Retry sending this message"}
                 >
                   Retry
                 </Button>

@@ -127,8 +127,14 @@ for lock in "${LOCKFILES[@]}"; do
         continue
       fi
       echo "::group::npm audit $dir"
+      # KaTeX GHSA-238p-pmpm-9mq7 requires existing prototype pollution. Keep it visible below the moderate threshold.
       npm --prefix "$dir" audit --package-lock-only --audit-level=moderate --json > "$report" 2> "$err_file"
       rc=$?
+      if [[ "$lock" == mobile/package-lock.json && "$rc" == 1 ]] &&
+        jq -e --slurpfile lock "$lock" -f .github/scripts/mobile-audit.jq "$report" >/dev/null; then
+        echo "::notice::Only known mobile build-tool advisories remain (see full npm report)"
+        rc=0
+      fi
       echo "::endgroup::"
       ;;
     *)

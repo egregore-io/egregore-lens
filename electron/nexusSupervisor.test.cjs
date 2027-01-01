@@ -2589,3 +2589,32 @@ test("mobile Gateway stays bound to the adopted daemon and its IPC endpoint", {
   replace = true;
   assert.equal(await sup.identifyGatewayPeer(worker.pid, false), null);
 });
+
+test("Windows service warns once when Gateway storage is refused and keeps local chat available", async (t) => {
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), "gateway-notice-"));
+  t.after(() => fsp.rm(home, { recursive: true, force: true }));
+  const ipc = { ok: true, daemonBootId: "boot", socketPath: "C:\\gateway.pipe" };
+  await fsp.writeFile(path.join(home, "daemon-ipc-endpoint.json"),
+    JSON.stringify({ daemonBootId: "boot", path: ipc.socketPath, token: "fixture" }));
+  const warnings = [];
+  const sup = createNexusSupervisor({
+    nexusHome: home, platform: "win32", env: {}, healthIntervalMs: 60_000,
+    gatewayNoticeMs: 25, writeStderr: null,
+    resolveRuntime: () => ({ ok: true, bundleDir: home, binaryPath: process.execPath }),
+    windowsServiceController: { installOrUpdate: async () => ({ ok: true, probe: ipc }) },
+    probeIpc: async () => ipc,
+    askGatewayStatus: async () => ({ result: {
+      supervised: true, state: "degraded", lastError: "Nexus refused Gateway access to plugin storage",
+    } }),
+    onGatewayUnavailable: reason => warnings.push(reason),
+  });
+  t.after(() => sup.stop());
+  await sup.start();
+  await sup.checkHealth();
+  assert.deepEqual(warnings, []);
+  await new Promise(resolve => setTimeout(resolve, 40));
+  await sup.checkHealth();
+  await sup.checkHealth();
+  assert.deepEqual(warnings, ["storage_refused"]);
+  assert.equal(sup.getStatus().state, "healthy");
+});

@@ -656,6 +656,18 @@ const pluginRegistryHost = createCoreBridgeHost({
   },
 });
 const nexusSupervisor = createNexusSupervisor({
+  onGatewayUnavailable(reason) {
+    const detail = {
+      storage_refused: "Nexus refused the Gateway access to storage.",
+      crash_loop: "The Gateway repeatedly stopped.",
+      migrating: "The Gateway is still preparing its storage.",
+      starting: "The Gateway is still starting.",
+    }[reason] ?? "The Gateway is not responding.";
+    void dialog.showMessageBox({
+      type: "warning", title: "Egregore Lens", message: "Remote connections are unavailable",
+      detail: detail + " You can keep chatting on this computer.", buttons: ["OK"],
+    }).catch(() => {});
+  },
   rootDir,
   dataHome: resolveLensDataHome(),
   env: stripManagedGraphicsEnv(dataHomeOf(process.env).env),

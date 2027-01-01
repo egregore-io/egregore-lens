@@ -673,7 +673,9 @@ function probeGatewayHttpHealth(gatewayUrl, healthPath = DEFAULT_HEALTH_PATH, ti
         });
         res.on("end", () => {
           if (statusCode >= 200 && statusCode < 300) {
-            if (!truncated && isOurGatewayHealthPayload(body)) {
+            if (res.headers["x-nexus-gateway-state"] === "migrating") {
+              finish({ ok: false, reason: "gateway_migrating", statusCode });
+            } else if (!truncated && isOurGatewayHealthPayload(body)) {
               finish({ ok: true, statusCode });
             } else {
               finish({ ok: false, reason: "gateway_not_ours", statusCode });
@@ -1367,7 +1369,7 @@ function createNexusSupervisor(options = {}) {
     const worker = gatewayChild;
     const url = gatewayUrl || gatewayRecord()?.url;
     const gatewayOptional = await gatewayOptionalFor(ipc);
-    const httpProbe = !url && (gatewayChild || !requireGateway || daemonOwnsGateway(ipc))
+    const httpProbe = !url && (ownership === "service" || gatewayChild || !requireGateway || daemonOwnsGateway(ipc))
       ? { ok: false, reason: "gateway_not_published", ...(!gatewayChild && !requireGateway ? { skipped: true } : {}) }
       : await probeHttpFn(url || "", healthPathForRuntime(), healthTimeoutMs);
     const ok = ownership === "service" || gatewayOptional
@@ -1525,6 +1527,39 @@ function createNexusSupervisor(options = {}) {
     if (typeof healthTimer.unref === "function") healthTimer.unref();
   }
 
+  let gatewayWait = null;
+  async function checkServiceGateway(probe, gen) {
+    if (platform !== "win32" || ownership !== "service" || !probe.ipc?.ok ||
+        !probe.gatewayDegraded || gatewayUrl || !requireGateway) {
+      gatewayWait = null;
+      return;
+    }
+    const boot = probe.ipc.daemonBootId;
+    if (!gatewayWait || gatewayWait.boot !== boot) {
+      gatewayWait = { boot, since: Date.now(), warned: false };
+    }
+    const wait = gatewayWait;
+    if (wait.warned || Date.now() - wait.since < (options.gatewayNoticeMs ?? 60_000)) return;
+    let reason = probe.http?.reason === "gateway_migrating" ? "migrating" : "unreachable";
+    try {
+      const info = readJsonFileSync(path.join(nexusHome, "daemon-ipc-endpoint.json"));
+      if (boot && info?.daemonBootId === boot && info.token && info.path === probe.ipc.socketPath &&
+          isValidIpcEndpointPath(info.path, platform)) {
+        const ask = options.askGatewayStatus ?? require("./sharedDiscussionsHost.bundle.cjs").askNexus;
+        const { result } = await ask(info,
+          { mode: "query", method: "local.daemon.gatewayStatus", params: {} }, undefined, 1500);
+        if (result?.supervised === false) return;
+        if (result?.lastError === "Nexus refused Gateway access to plugin storage") reason = "storage_refused";
+        else if (result?.state === "crash_loop") reason = "crash_loop";
+        else if (result?.state === "starting") reason = "starting";
+      }
+    } catch { /* The failed health probe is enough to warn. */ }
+    if (stopping || gen !== generation || wait !== gatewayWait) return;
+    wait.warned = true;
+    emitLog("lens.nexus.supervisor.gateway_unavailable", { reason });
+    options.onGatewayUnavailable?.(reason);
+  }
+
   async function checkHealthInternal(gen = generation) {
     if (stopping || gen !== generation) return statusSnapshot();
     if (healthCheckInFlight) return healthCheckInFlight;
@@ -1534,6 +1569,7 @@ function createNexusSupervisor(options = {}) {
       const prevBootId = daemonBootId;
       const previousNotice = statusSnapshot().ownerNotice;
       const probe = await runHealthProbe();
+      if (!stopping && gen === generation) await checkServiceGateway(probe, gen);
       if (stopping || gen !== generation || child !== daemon || gateway !== gatewayChild) return statusSnapshot();
 
       if (!daemon && gateway && probe.ipc?.ok && !matchesBundledDaemon(probe.ipc)) {
@@ -2347,6 +2383,7 @@ function createNexusSupervisor(options = {}) {
       lastError = outcome.autostartWarning || null;
       lastFailureDetail = null;
       healthySinceMs = Date.now();
+      gatewayWait = { boot: daemonBootId, since: Date.now(), warned: false };
       setState("healthy", "lens.nexus.supervisor.service_healthy", {
         action: outcome.action,
         version: outcome.version,

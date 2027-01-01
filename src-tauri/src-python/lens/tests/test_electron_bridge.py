@@ -632,3 +632,37 @@ runpy.run_module("lens.electron_bridge", run_name="__main__")
     assert ended.returncode == 0, ended.stderr[-2000:]
     steps = [line for line in ended.stderr.splitlines() if line in ("board began", "board ended", "saved")]
     assert steps == ["board began", "saved", "board ended"]
+
+
+def test_desktop_mode_filters_bridge_before_json_and_spool(monkeypatch, tmp_path):
+    import logging
+    from unittest.mock import Mock
+    from lens import trace_context as trace
+
+    def receive(mode):
+        lines = iter(['{"type":"logMode","mode":"' + mode + '"}', ""])
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(readline=lambda *_: next(lines)))
+        _run(electron_bridge.read_stdin(electron_bridge.ElectronAppHandle()))
+
+    enqueue = Mock()
+    monkeypatch.setattr(trace._NEXUS_LOGS_FORWARDER, "enqueue", enqueue)
+    target = tmp_path / trace.LENS_NEXUS_LOG_FILE
+    previous = logging.root.manager.disable
+    try:
+        receive("errors")
+        receive("invalid")
+        for event in ("lens.bridge.invoke", "lens.memory.hygiene_tick"):
+            trace.emit_lens_nexus_event(event=event, summary="probe", logs_root=tmp_path, nexus_home=tmp_path)
+        assert not target.exists()
+        enqueue.assert_not_called()
+        assert not electron_bridge.logger.isEnabledFor(logging.INFO)
+        trace.emit_lens_nexus_event(event="error.probe", summary="probe", level="error",
+                                    logs_root=tmp_path, nexus_home=tmp_path)
+        assert enqueue.call_count == 1
+        receive("everything")
+        trace.emit_lens_nexus_event(event="info.probe", summary="probe", logs_root=tmp_path, nexus_home=tmp_path)
+        assert enqueue.call_count == 2
+        assert len(target.read_text().splitlines()) == 2
+    finally:
+        trace.set_bridge_log_mode("everything")
+        logging.disable(previous)

@@ -230,6 +230,7 @@ class PythonBridge {
       delete env.PYTHONHOME;
       delete env.VIRTUAL_ENV;
     }
+    env.LENS_BRIDGE_LOG_MODE = logModeController.getMode();
     const child = spawn(
       python,
       ["-m", "lens.electron_bridge"],
@@ -483,6 +484,11 @@ const logSettingsHost = createLogSettingsHost({
 logModeController.subscribe((snap) => {
   for (const win of BrowserWindow.getAllWindows()) {
     sendToWindow(win, "lens:log-mode-changed", snap);
+  }
+  // Internal bridge control, never a renderer-invokable command.
+  const input = bridge.child?.stdin;
+  if (input?.writable && !bridge.shuttingDown) {
+    input.write(JSON.stringify({ type: "logMode", mode: snap.mode }) + "\n");
   }
 });
 ipcMain.handle("lens:log-mode-get", () => logModeController.getState());

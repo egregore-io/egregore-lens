@@ -663,8 +663,8 @@ const pluginRegistryHost = createCoreBridgeHost({
   },
 });
 const nexusSupervisor = createNexusSupervisor({
-  logModeController,
   rootDir,
+  logModeController,
   dataHome: resolveLensDataHome(),
   env: stripManagedGraphicsEnv(dataHomeOf(process.env).env),
   async confirmUpgradeWithActiveAgents({ workingAgents = [], unknownActivity = false }) {

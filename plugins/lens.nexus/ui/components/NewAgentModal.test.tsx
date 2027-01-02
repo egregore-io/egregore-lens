@@ -327,4 +327,33 @@ describe("NewAgentModal — scenarios", () => {
     expect(onClose).toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("moves harness selection with arrow keys and exposes pressed state on channels and launch modes", () => {
+    const { ui } = makeUi();
+    renderModal(ui);
+
+    const claude = screen.getByRole("radio", { name: "claude" });
+    const codex = screen.getByRole("radio", { name: "codex" });
+    const hermes = screen.getByRole("radio", { name: "hermes" });
+    expect(claude.tabIndex).toBe(0);
+    expect(codex.tabIndex).toBe(-1);
+
+    claude.focus();
+    fireEvent.keyDown(claude, { key: "ArrowRight" });
+    expect(codex.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(codex);
+
+    fireEvent.keyDown(codex, { key: "End" });
+    expect(hermes.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(hermes);
+
+    fireEvent.click(screen.getByRole("button", { name: "+ Join channels on boot" }));
+    const channelBtn = screen.getByRole("button", { name: "#egregore-lens" });
+    expect(channelBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(channelBtn);
+    expect(channelBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const headlessBtn = screen.getByRole("button", { name: /Headless/ });
+    expect(headlessBtn.getAttribute("aria-pressed")).toBe("true");
+  });
 });

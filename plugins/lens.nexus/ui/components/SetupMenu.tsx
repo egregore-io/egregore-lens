@@ -103,7 +103,13 @@ export function Findable<T>({ items, find, words, none, children }: {
   const found = items.filter(item => words(item).toLowerCase().includes(wanted));
   return <>
     <input data-find="" className="agent-setup-find" placeholder={find} aria-label={find} value={query} autoComplete="off"
-      spellCheck={false} onChange={event => setQuery(event.target.value)} />
+      spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.key === "Escape" && query) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery("");
+        }
+      }} />
     <div className="agent-setup-list">{found.length ? found.map(children) : <p>{none}</p>}</div>
   </>;
 }

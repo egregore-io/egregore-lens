@@ -205,3 +205,18 @@ it("opens the new-chat page from an empty workspace only where the page asks for
   fireEvent.click(screen.getByText("Launch an agent"));
   expect(screen.getByRole("button", { name: "Launch agent" })).toBeTruthy();
 });
+
+it("clears popover search on Escape before closing the menu", async () => {
+  await open();
+  fireEvent.click(tile("Channels"));
+  const search = screen.getByRole("textbox", { name: "Search channels" }) as HTMLInputElement;
+  fireEvent.change(search, { target: { value: "news" } });
+  expect(search.value).toBe("news");
+
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
+  expect(screen.getByRole("textbox", { name: "Search channels" })).toBeTruthy();
+
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: "Search channels" })).toBeNull();
+});

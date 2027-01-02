@@ -983,10 +983,19 @@ export function LaneInbox({
       const next = Math.max(0, Math.min(flat.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
       setState((previous) => ({ ...previous, selectedId: flat[next]!.id }));
       window.requestAnimationFrame(() => rowRefs.current.get(flat[next]!.id)?.focus());
-    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    } else if (event.key === "ArrowRight" || event.key === "ArrowLeft" || event.key === "Home" || event.key === "End") {
       event.preventDefault();
       const at = INBOX_CATEGORIES.indexOf(tab);
-      switchTab(INBOX_CATEGORIES[Math.max(0, Math.min(INBOX_CATEGORIES.length - 1, at + (event.key === "ArrowRight" ? 1 : -1)))]!);
+      const next =
+        event.key === "Home"
+          ? INBOX_CATEGORIES[0]!
+          : event.key === "End"
+            ? INBOX_CATEGORIES[INBOX_CATEGORIES.length - 1]!
+            : INBOX_CATEGORIES[Math.max(0, Math.min(INBOX_CATEGORIES.length - 1, at + (event.key === "ArrowRight" ? 1 : -1)))]!;
+      switchTab(next);
+      if (target.closest('[role="tab"]')) {
+        panelRef.current?.querySelector<HTMLButtonElement>(`[role="tab"][data-inbox-tab="${next}"]`)?.focus();
+      }
     } else if ((event.key === "r" || event.key === "R") && selected && isPersonMessage(selected)) {
       event.preventDefault();
       onReply(selected);
@@ -1203,6 +1212,7 @@ export function LaneInbox({
                     key={name}
                     type="button"
                     role="tab"
+                    data-inbox-tab={name}
                     className="nx-inbox-ptab"
                     aria-selected={tab === name}
                     tabIndex={tab === name ? 0 : -1}

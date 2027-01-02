@@ -46,16 +46,16 @@ export function readSetupTools(
   const skills = new Set((launch?.skills ?? []).map(skill => skill.name));
   const everyone = "Every agent has this";
   return [
-    ...library.skills.map((skill): SetupTool => ({
+    ...(library.skills ?? []).map((skill): SetupTool => ({
       id: toolId("skill", skill.name), kind: "skill", name: skill.name, note: skill.description,
       given: skill.locked || skills.has(skill.name), ...(skill.locked && { fixed: everyone }),
     })),
-    ...library.customMcpServers.filter(server => !server.locked).map((server): SetupTool => ({
+    ...(library.customMcpServers ?? []).filter(server => !server.locked).map((server): SetupTool => ({
       id: toolId("server", server.name), kind: "server", name: server.name, note: "A tool of its own",
       given: Object.hasOwn(launch?.mcpServers ?? {}, server.name),
     })),
     // The bus itself is among the skills already, and no one can take it away.
-    ...(hub?.providers ?? []).filter(row => !library.hubProviders.some(known => known.id === row.providerId && known.locked))
+    ...(hub?.providers ?? []).filter(row => !(library.hubProviders ?? []).some(known => known.id === row.providerId && known.locked))
       .map((row): SetupTool => ({
         id: toolId("hub", row.providerId), kind: "hub", name: humanProviderName(row.displayName, row.providerId),
         note: row.online ? "Shared by your agents" : "Shared by your agents, not running now",

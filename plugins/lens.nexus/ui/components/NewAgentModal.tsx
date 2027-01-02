@@ -38,13 +38,37 @@ export function HarnessChoices({ kind, setKind, choices = HARNESSES }: {
   setKind(kind: LaunchableHarness): void;
 }) {
   return (
-    <div className="nx-newagent-chips" role="radiogroup" aria-label="Harness">
+    <div
+      className="nx-newagent-chips"
+      role="radiogroup"
+      aria-label="Harness"
+      onKeyDown={(event) => {
+        if (!choices.length) return;
+        const currentIndex = Math.max(0, choices.indexOf(kind));
+        let nextIndex = -1;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          nextIndex = (currentIndex + 1) % choices.length;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          nextIndex = (currentIndex - 1 + choices.length) % choices.length;
+        } else if (event.key === "Home") {
+          nextIndex = 0;
+        } else if (event.key === "End") {
+          nextIndex = choices.length - 1;
+        }
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        setKind(choices[nextIndex]!);
+        const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+        radios[nextIndex]?.focus();
+      }}
+    >
       {choices.map((harness) => (
         <button
           key={harness}
           type="button"
           role="radio"
           aria-checked={kind === harness}
+          tabIndex={kind === harness ? 0 : -1}
           className="nx-newagent-chip"
           data-on={kind === harness}
           onClick={() => setKind(harness)}
@@ -265,7 +289,7 @@ export function NewAgentModal({
           </label>
           <div
             className="nx-newagent-channels"
-            role="listbox"
+            role="group"
             aria-label="Channels"
           >
             {channels.map((channel) => (
@@ -273,6 +297,7 @@ export function NewAgentModal({
                 key={channel}
                 type="button"
                 className="nx-newagent-channel"
+                aria-pressed={joined.has(channel)}
                 data-on={joined.has(channel)}
                 onClick={() =>
                   setJoined((previous) => {
@@ -329,10 +354,11 @@ export function NewAgentModal({
       )}
 
       <label className="nx-field-label">Mode</label>
-      <div className="nx-newagent-modes">
+      <div className="nx-newagent-modes" role="group" aria-label="Mode">
         {offers.headed && <button
           type="button"
           className="nx-newagent-mode"
+          aria-pressed={!headless}
           data-on={!headless}
           onClick={() => setTerminal(true)}
         >
@@ -345,6 +371,7 @@ export function NewAgentModal({
         {offers.headless && <button
           type="button"
           className="nx-newagent-mode"
+          aria-pressed={headless}
           data-on={headless}
           onClick={() => setTerminal(false)}
         >

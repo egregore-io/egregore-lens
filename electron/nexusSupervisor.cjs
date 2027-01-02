@@ -758,10 +758,12 @@ function createJsonlLogger(logFilePath, writeStderr) {
 
 /**
  * Detect whether `nexusHome` belongs to an externally managed systemd Nexus install
- * (e.g. `~/.config/systemd/user/nexus-daemon.service` or `~/.local/state/nexus/current`).
+ * (a user systemd service unit or drop-in directory for `nexus-daemon` or `nexus-gateway`).
  *
  * Scoped to the home directory that owns `nexusHome` (so isolated tests with a temporary
  * `nexusHome` under `/tmp/...` are not affected unless their own `HOME` has systemd markers).
+ * A leftover `~/.local/state/nexus/current` runtime symlink without any service unit or drop-in
+ * is not treated as an externally managed service.
  */
 function detectExternalSystemdInstall({ env = process.env, nexusHome } = {}) {
   const candidateHome =
@@ -772,21 +774,26 @@ function detectExternalSystemdInstall({ env = process.env, nexusHome } = {}) {
   if (!nexusHome || path.resolve(nexusHome) !== defaultHomeNexus) {
     return { detected: false, marker: null };
   }
-  const unitDir = path.join(env.XDG_CONFIG_HOME || path.join(candidateHome, ".config"), "systemd", "user");
-  const markers = [
-    path.join(unitDir, "nexus-daemon.service"),
-    path.join(unitDir, "nexus-gateway.service"),
-    path.join(unitDir, "nexus-daemon.service.d"),
-    path.join(unitDir, "nexus-gateway.service.d"),
-    path.join(candidateHome, ".local", "state", "nexus", "current"),
+  const unitDirs = [
+    path.join(env.XDG_CONFIG_HOME || path.join(candidateHome, ".config"), "systemd", "user"),
+    path.join(env.XDG_DATA_HOME || path.join(candidateHome, ".local", "share"), "systemd", "user"),
   ];
-  for (const marker of markers) {
-    try {
-      if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
-        return { detected: true, marker };
+  const unitMarkers = [
+    "nexus-daemon.service",
+    "nexus-gateway.service",
+    "nexus-daemon.service.d",
+    "nexus-gateway.service.d",
+  ];
+  for (const unitDir of unitDirs) {
+    for (const name of unitMarkers) {
+      const marker = path.join(unitDir, name);
+      try {
+        if (fs.lstatSync(marker, { throwIfNoEntry: false })) {
+          return { detected: true, marker };
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
   return { detected: false, marker: null };

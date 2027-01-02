@@ -207,6 +207,23 @@ it("says that it was sent back, and goes to the review", async () => {
   expect(document.activeElement).toBe(review.closest("article"));
 });
 
+it("a review proven by a commit says its verdict once and offers no document that does not exist", async () => {
+  const commit = "3f".repeat(20);
+  const round = { linkId: "l", roundRef: "pier:r1", round: 1, reviewerId: "checker", verdict: "PASS", pin: null, repro: null, state: "active", body: "Holds the load", createdAt: 2, updatedAt: 2 };
+  const proof = (id: string, toRef: string) => ({ id, fromId: pier.id, kind: "documented_by", toType: "document", toRef, toVersion: "pier:r1", state: "active",
+    metadata: { docType: "review_receipt", roundRef: "pier:r1" }, createdAt: 1, updatedAt: 1 });
+  await show({
+    listReviewRounds: async () => ({ rounds: [{ ...round, receipt: commit }] }),
+    listUpdates: async () => ({ updates: [{ id: "u", itemId: pier.id, kind: "note", body: "Done-check pass [pier:r1] Holds the load", findings: [], author: "checker", source: "cli", auto: false, createdAt: 2001 }] }),
+    listBoardLinks: async () => ({ links: [proof("b1", commit), proof("b2", "/work/load-test.md")] }),
+  } as never);
+  await waitFor(() => expect(document.querySelector('a[href="/work/load-test.md"]')).not.toBeNull());
+  expect(screen.queryByText(/3f3f3f/)).toBeNull();
+  expect(await screen.findAllByText("Holds the load")).toHaveLength(1);
+  expect(screen.queryByText(/pier:r1/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "The full review" })).toBeNull();
+});
+
 it("says why a ticket cannot be started", async () => {
   const startBoardItem = vi.fn();
   await show({ startBoardItem } as never, { ...pier, status: "todo" });

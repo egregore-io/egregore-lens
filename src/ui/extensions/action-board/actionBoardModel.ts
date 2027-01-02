@@ -466,6 +466,18 @@ export function ownerChangeText(
 const SHA40_RE = /^[0-9a-fA-F]{40}$/;
 
 /** Shorten a full 40-char git SHA to 8 chars; leave other text unchanged. */
+/** A commit, which names a state of the code and is no file that can be opened. */
+export const isCommitHash = (value: string) => /^[0-9a-f]{7,64}$/i.test(value.trim());
+
+type LinkTarget = { toRef: string; toVersion?: string | null; metadata?: Record<string, unknown> };
+
+/** A review proven by a commit alone: there is no document to open, and the verdict stands with the review. */
+export const isCommitReceipt = (link: LinkTarget) => link.metadata?.docType === "review_receipt" && isCommitHash(link.toRef);
+
+/** The version of a linked thing in words for a person. The round a proof came from is no version of it. */
+export const linkVersion = (link: LinkTarget) =>
+  link.toVersion && link.toVersion !== link.metadata?.roundRef ? shortSha(link.toVersion) : "";
+
 export function shortSha(value: string): string {
   const trimmed = value.trim();
   return SHA40_RE.test(trimmed) ? trimmed.slice(0, 8) : trimmed;

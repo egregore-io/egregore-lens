@@ -1,6 +1,7 @@
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { formatSupportDetails } from "@/lib/humanLabels";
 import { useThemeScopeProps } from "@/ui/design/ThemeScope";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { boardTags } from "./actionBoardListModel";
 import { FileFollowUp } from "./FileFollowUp";
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
@@ -776,7 +777,18 @@ export function ActionDetail({
           {form ? (
             <>
               <TabStrip className="lens-board-detail-tabs" ariaLabel={said(stored.egregoreProjectId, "Edit ticket")} activeId={tab} items={editTabs} onSelect={setTab} />
-              <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
+              <section
+                className="lens-board-detail-section"
+                role="tabpanel"
+                aria-label={tab}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !pendingSave && !event.defaultPrevented && !isImeComposing(event)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    escape();
+                  }
+                }}
+              >
                 {tab === "Details" && (
                   <div className="u-stack u-gap-3">
                     <Field label="Title">

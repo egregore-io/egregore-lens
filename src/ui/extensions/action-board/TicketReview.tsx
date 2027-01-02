@@ -1,7 +1,7 @@
 import { FileChip, MarkdownPathLink, PersonChip, ReferenceText } from "@/ui/extensions/host";
 import { humanVerdictLabel } from "@/lib/humanLabels";
 import type { BoardReviewRound } from "@/runtime/types/projects";
-import type { ActionItem, ActionItemActiveReview } from "./actionBoardModel";
+import { isCommitHash, type ActionItem, type ActionItemActiveReview } from "./actionBoardModel";
 import { useActionItemUpdates } from "./actionBoardStore";
 import { useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { useReviewRounds } from "./ticketHistory";
@@ -16,6 +16,7 @@ function ReviewRound({ round, projectId }: { round: Review; projectId: string })
     round.state === "superseded" ? "Superseded" : "Awaiting review";
   const reviewerName = round.reviewerId ? ownerDisplay(projectId, round.reviewerId).name || round.reviewerId : "";
   const shortPin = round.pin && /^[0-9a-f]{7,64}$/i.test(round.pin) ? round.pin.slice(0, 8) : round.pin;
+  const receipt = round.receipt && !isCommitHash(round.receipt) ? round.receipt : null;
   return <article className="lens-ticket-event">
     <h3 data-verdict={verdict}>{state} · Round {round.round}</h3>
     <div className="lens-ticket-event-meta">
@@ -24,10 +25,10 @@ function ReviewRound({ round, projectId }: { round: Review; projectId: string })
       {shortPin && <code title={round.pin ?? undefined}>{shortPin}</code>}
     </div>
     {round.body && <div><ReferenceText text={round.body} projectId={projectId || null} /></div>}
-    {(round.receipt || round.repro) && <div className="lens-ticket-event-meta">
-      {round.receipt && (/^https?:\/\//i.test(round.receipt)
-        ? <MarkdownPathLink href={round.receipt}>Review receipt</MarkdownPathLink>
-        : <FileChip path={round.receipt} written={round.receipt} documentKind="review" verdict={verdict}
+    {(receipt || round.repro) && <div className="lens-ticket-event-meta">
+      {receipt && (/^https?:\/\//i.test(receipt)
+        ? <MarkdownPathLink href={receipt}>Review receipt</MarkdownPathLink>
+        : <FileChip path={receipt} written={receipt} documentKind="review" verdict={verdict}
             reviewer={round.reviewerId ?? undefined} round={round.round} />)}
       {round.repro && (/^https?:\/\//i.test(round.repro)
         ? <MarkdownPathLink href={round.repro}>Repro</MarkdownPathLink>

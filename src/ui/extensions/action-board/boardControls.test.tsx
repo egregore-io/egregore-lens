@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 // Reviewer's round-two display controls (reviewer-witnesses-round2), kept verbatim as the required behaviour.
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { __actionColumnsTest, builtInColumns, columnsFor, columnsState, useActionColumns } from "./actionBoardColumns";
 import { refreshActionColumns } from "@/ui/extensions/host";
+import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
+import { TaskSubtasks } from "./ActionBoardTaskOpen";
 import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { parseAssistantJsonActions } from "./actionBoardAssistant";
@@ -65,4 +68,39 @@ it("a rejected write leaves the authoritative cache unchanged",async()=>{
 it("missing assistant status while cold is not an explicit guess of todo", ()=>{
  const [patch]=parseAssistantJsonActions(JSON.stringify({actions:[{title:"Capture",egregoreProjectId:"p1"}]}),[]);
  expect(patch.status ?? "").toBe("");
+});
+
+it("closes New ticket with Escape only when the key is pressed in it", () => {
+  function Board() {
+    const [mode, setMode] = useState<"idle" | "chooser" | "aided">("idle");
+    return <>
+      <input aria-label="Message" />
+      <ActionBoardAssistantBar projectId="p1" assistantMessages={[]} assistantSessionId={null} error={null} mode={mode}
+        onManual={vi.fn()} onModeChange={setMode} onRefreshHistory={vi.fn()} onSubmit={vi.fn()} running={false} />
+    </>;
+  }
+  render(<Board />);
+  fireEvent.click(screen.getByRole("button", { name: "New ticket" }));
+  const manual = screen.getByRole("button", { name: "Manual" });
+  expect(document.activeElement).toBe(manual);
+  const message = screen.getByRole("textbox", { name: "Message" });
+  message.focus();
+  fireEvent.keyDown(message, { key: "Escape" });
+  expect(document.activeElement).toBe(message);
+  expect(screen.getByRole("button", { name: "Manual" })).toBe(manual);
+  fireEvent.keyDown(manual, { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "New ticket" }));
+});
+
+it("neither adds nor drops a subtask while its title is still being composed", () => {
+  const onAdd = vi.fn(() => Promise.resolve());
+  render(<TaskSubtasks story={story} subtasks={[slice]} depth={0} renderOpen={() => null} onOpenOwn={null} onAdd={onAdd} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add subtask to Story" }));
+  const title = screen.getByRole("textbox", { name: "Subtask title" });
+  fireEvent.change(title, { target: { value: "Paint" } });
+  fireEvent.keyDown(title, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(title, { key: "Escape", isComposing: true });
+  expect(onAdd).not.toHaveBeenCalled();
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Subtask title" }), { key: "Enter" });
+  expect(onAdd).toHaveBeenCalledOnce();
 });

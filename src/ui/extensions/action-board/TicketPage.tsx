@@ -10,6 +10,8 @@ import {
   assigneeLabel,
   humanAttributionRuleLabel,
   humanUiPartLabel,
+  isCommitReceipt,
+  linkVersion,
   shortSha,
   taskType,
   type ActionItem,
@@ -178,7 +180,7 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
       setPending(undefined);
     }
   }
-  const links = rows.filter(row => row.state !== "pruned" && row.state !== "removed" &&
+  const links = rows.filter(row => row.state !== "pruned" && row.state !== "removed" && !isCommitReceipt(row) &&
     (row.fromId === item.id || row.kind === "decides" || (row.toType === "item" && row.toRef === item.id)));
   const decisions = links.filter(row => row.kind === "decides" || row.toType === "decision");
   const associations = related ? links.filter(row => !decisions.includes(row) &&
@@ -205,7 +207,7 @@ function LinkedWork({ item, related }: {item: ActionItem; related: ReactNode}) {
     const provenance = kind === "implemented_in" ? formatWorkProvenance(meta) : "";
     const canMove = Boolean(reattribute && outgoing && kind === "implemented_in");
     const displayRef = shortSha(ref);
-    const displayVersion = row.toVersion ? shortSha(row.toVersion) : null;
+    const displayVersion = linkVersion(row);
     return <div className="ticket-link" key={row.id}>
       <span>{linkName(typeof docKind === "string" ? docKind : kind === "implemented_in" ? row.toType : kind)}</span>
       {/^D-\d+$/.test(ref) ? <DecisionChip alias={ref}/> :

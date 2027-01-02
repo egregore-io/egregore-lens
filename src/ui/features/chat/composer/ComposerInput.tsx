@@ -3866,10 +3866,17 @@ function TelemetryUsageRing() {
   const setOpen = limits?.setOpen ?? setOwnOpen;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const { context, usage, usageVendor } = telemetry;
+  const usageExhausted = usage.exhausted === true;
   const percent = context.remainingPercent;
-  const title = `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
-  const level =
-    percent === undefined
+  const ringPercent = usageExhausted ? 0 : percent;
+  const title = usageExhausted
+    ? usage.resetHint
+      ? `Usage limit exhausted · resets ${usage.resetHint}`
+      : "Usage limit exhausted"
+    : `Context remaining${percent === undefined ? "" : ` · ${percent}%`} · ${context.state}`;
+  const level = usageExhausted
+    ? "danger"
+    : percent === undefined
       ? undefined
       : percent <= 10
         ? "danger"
@@ -3877,9 +3884,10 @@ function TelemetryUsageRing() {
           ? "warn"
           : "ok";
   const hasCanonicalWindows = usage.windows.length > 0;
-  const vendorAccounts = hasCanonicalWindows
-    ? []
-    : matchingVendorAccounts(usageStore.accounts, usageVendor);
+  const vendorAccounts =
+    hasCanonicalWindows || usageExhausted
+      ? []
+      : matchingVendorAccounts(usageStore.accounts, usageVendor);
   const fallbackActive = vendorAccounts.length > 0;
   const age = quotaAge(usage.observedAtMs, nowMs);
   const trackAge = hasCanonicalWindows
@@ -3936,17 +3944,21 @@ function TelemetryUsageRing() {
     : fallbackActive
       ? "Account-wide"
       : usage.scopeLabel;
-  const usageStateLabel = hasCanonicalWindows
-    ? usage.state === "Live"
-      ? "Remaining"
-      : usage.state
-    : fallbackActive
-      ? allFallbackStale
-        ? "Last known"
-        : "Remaining"
-      : usage.state === "Live"
+  const usageStateLabel = usageExhausted
+    ? usage.resetHint
+      ? `Exhausted · resets ${usage.resetHint}`
+      : "Exhausted"
+    : hasCanonicalWindows
+      ? usage.state === "Live"
         ? "Remaining"
-        : usage.state;
+        : usage.state
+      : fallbackActive
+        ? allFallbackStale
+          ? "Last known"
+          : "Remaining"
+        : usage.state === "Live"
+          ? "Remaining"
+          : usage.state;
   const usagePlanTitle =
     usage.scope ??
     (fallbackActive
@@ -3970,18 +3982,25 @@ function TelemetryUsageRing() {
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      {limits ? <FramedLimitsTrigger percent={percent} /> : <PopoverTrigger asChild>
-        <IconButton
-          type="button"
-          title={title}
-          variant="ghost"
-          size="icon-sm"
-          className="lens-composer-usage-ring"
-          data-level={level}
-        >
-          <UsageRingGlyph percent={percent} />
-        </IconButton>
-      </PopoverTrigger>}
+      {limits ? (
+        <FramedLimitsTrigger
+          percent={ringPercent}
+          of={usageExhausted ? "Limit" : "Context"}
+        />
+      ) : (
+        <PopoverTrigger asChild>
+          <IconButton
+            type="button"
+            title={title}
+            variant="ghost"
+            size="icon-sm"
+            className="lens-composer-usage-ring"
+            data-level={level}
+          >
+            <UsageRingGlyph percent={ringPercent} />
+          </IconButton>
+        </PopoverTrigger>
+      )}
       <PopoverContent
         align="end"
         aria-label="Usage limits and context"
@@ -4028,11 +4047,21 @@ function TelemetryUsageRing() {
             )}
             <div className="lens-composer-usage-buckets u-stack">
               {usage.windows.map((window) => {
+                const winExhausted =
+                  (window.remainingPercent !== undefined && window.remainingPercent <= 0) ||
+                  (window.usedPercent !== undefined && window.usedPercent >= 100);
                 const expired = window.resetsAt != null && Date.parse(window.resetsAt) <= nowMs;
-                const valueLabel = expired ? "Awaiting update"
-                  : window.remainingPercent !== undefined ? `${Math.round(window.remainingPercent)}%`
-                  : window.usedPercent !== undefined ? `${Math.round(window.usedPercent)}% used`
-                  : window.summary;
+                const valueLabel = expired
+                  ? "Awaiting update"
+                  : winExhausted
+                    ? !window.resetsAt && usage.resetHint
+                      ? `Exhausted · resets ${usage.resetHint}`
+                      : "Exhausted"
+                    : window.remainingPercent !== undefined
+                      ? `${Math.round(window.remainingPercent)}%`
+                      : window.usedPercent !== undefined
+                        ? `${Math.round(window.usedPercent)}% used`
+                        : window.summary;
                 return (
                   <UsageBar
                     key={window.id}

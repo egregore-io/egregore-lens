@@ -2196,14 +2196,6 @@ function makeLiveConversation(ui: NexusUi) {
       sessionAuthority,
       telemetryFleetRuntime,
     ]);
-    const telemetry = useMemo(() => mode === "session"
-      ? buildComposerTelemetry(telemetrySnapshot, status?.connected === true,
-          runtimeAuthorityValid && !isRemoteSession && !sessionUnretained &&
-          telemetrySnapshot?.report.binding.gatewayUrl === expectedRuntimeGateway &&
-          telemetrySnapshot?.runtime?.agentId === sessionAuthority?.agentId &&
-          telemetrySnapshot?.runtime?.runtimeId === sessionAuthority?.sessionId ? snapshot.runtimes : undefined)
-      : undefined, [mode, telemetrySnapshot, status?.connected, runtimeAuthorityValid, isRemoteSession,
-        sessionUnretained, expectedRuntimeGateway, sessionAuthority, snapshot.runtimes]);
     const accountRuntime = runtimeAuthorityValid && !sessionUnretained && status?.connected === true
       && telemetrySnapshot?.phase === "ready" && !telemetrySnapshot.report.invalid
       && telemetrySnapshot.runtime?.active && telemetrySnapshot.runtime.stoppedAt == null
@@ -2223,8 +2215,6 @@ function makeLiveConversation(ui: NexusUi) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [ui, accountRuntime?.agentId, accountRuntime?.harness, accountLogin, accountRuntime?.runtimeId, isRemoteSession, expectedRuntimeGateway, snapshot.sourceEpoch],
     );
-    const composerTelemetry = useMemo(() => telemetry && subscribeAccountLabel
-      ? { ...telemetry, subscribeAccountLabel } : telemetry, [telemetry, subscribeAccountLabel]);
     const laneTerminalDoor = useLaneTerminalDoor();
     const composerWorkingDirectory = useMemo(() => {
       if (mode !== "session") return undefined;
@@ -2435,6 +2425,37 @@ function makeLiveConversation(ui: NexusUi) {
     // to urgent keystrokes instead of committing synchronously from useSyncExternalStore.
     const deferredStreamSnapshot = useDeferredValue(liveStreamSnapshot);
     const streamSnapshot = liveStreamSnapshot;
+    const activeQuotaResetHint = useMemo(() => {
+      for (let i = streamSnapshot.deliveryEvents.length - 1; i >= 0; i -= 1) {
+        const event = streamSnapshot.deliveryEvents[i];
+        if (!event || event.quotaExhausted !== true) continue;
+        if (typeof event.resetAt === "string" && event.resetAt.trim()) {
+          return event.resetAt.trim();
+        }
+        if (typeof event.retryAfterMs === "number" && Number.isFinite(event.retryAfterMs) && event.retryAfterMs > 0) {
+          const totalSec = Math.max(1, Math.round(event.retryAfterMs / 1000));
+          const mins = Math.floor(totalSec / 60);
+          const secs = totalSec % 60;
+          return mins > 0 ? (secs > 0 ? `in ${mins}m ${secs}s` : `in ${mins}m`) : `in ${secs}s`;
+        }
+        break;
+      }
+      return null;
+    }, [streamSnapshot.deliveryEvents]);
+    const telemetry = useMemo(() => mode === "session"
+      ? buildComposerTelemetry(
+          telemetrySnapshot,
+          status?.connected === true,
+          runtimeAuthorityValid && !isRemoteSession && !sessionUnretained &&
+          telemetrySnapshot?.report.binding.gatewayUrl === expectedRuntimeGateway &&
+          telemetrySnapshot?.runtime?.agentId === sessionAuthority?.agentId &&
+          telemetrySnapshot?.runtime?.runtimeId === sessionAuthority?.sessionId ? snapshot.runtimes : undefined,
+          { quotaResetAt: activeQuotaResetHint },
+        )
+      : undefined, [mode, telemetrySnapshot, status?.connected, runtimeAuthorityValid, isRemoteSession,
+        sessionUnretained, expectedRuntimeGateway, sessionAuthority, snapshot.runtimes, activeQuotaResetHint]);
+    const composerTelemetry = useMemo(() => telemetry && subscribeAccountLabel
+      ? { ...telemetry, subscribeAccountLabel } : telemetry, [telemetry, subscribeAccountLabel]);
     const projectionEpochRef = useRef<{
       key: string;
       staleDeferred: typeof liveStreamSnapshot | null;

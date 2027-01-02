@@ -95,25 +95,219 @@ function contextRow(value: ContextObservation) {
   detail(details, "Reset", value.resetId);
   return { summary, details, meter };
 }
+const ANONYMOUS_SUFFIX_WINDOW_RE = /^(?:5h|7d|weekly|daily|primary|secondary|quota)-\d+$/i;
+
+function normalizeModelTokenString(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:us\.anthropic\.|eu\.anthropic\.|anthropic\/|anthropic:|google\/|google:|openai\/|openai:|models\/|vertex\/|bedrock\/)/, "")
+    .replace(/(?:@\d{8}|-\d{8})$/, "")
+    .replace(/-(?:xhigh|high|medium|low|max|minimal)$/, "");
+}
+
+function alphaTokens(raw: string): string[] {
+  return raw
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function scopeMatchesActiveModel(scopeText: string, activeModel: string): boolean {
+  const normScope = normalizeModelTokenString(scopeText);
+  const normModel = normalizeModelTokenString(activeModel);
+  if (!normScope || !normModel) return false;
+  if (normScope === normModel) return true;
+  const scopeToks = alphaTokens(normScope);
+  const modelToks = alphaTokens(normModel);
+  for (const qualifier of [
+    "flash",
+    "pro",
+    "ultra",
+    "lite",
+    "opus",
+    "sonnet",
+    "haiku",
+    "mini",
+    "nano",
+    "codex",
+    "neon",
+    "carbon",
+    "helium",
+    "hydrogen",
+  ]) {
+    if (scopeToks.includes(qualifier) && !modelToks.includes(qualifier)) {
+      return false;
+    }
+  }
+  for (const family of ["gemini", "claude", "gpt", "o1", "o3", "o4", "opus", "sonnet", "haiku"]) {
+    if (scopeToks.includes(family) && modelToks.includes(family)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isGenericVendorPrefix(prefix: string): boolean {
+  const lower = prefix.trim().toLowerCase();
+  return (
+    lower === "claude" ||
+    lower === "codex" ||
+    lower === "google" ||
+    lower === "antigravity" ||
+    lower === "agy" ||
+    lower === "openai" ||
+    lower === "anthropic"
+  );
+}
+
+function formatWindowPeriodLabel(rawPeriod: string, windowSeconds?: number): string {
+  if (windowSeconds === 604800) return "Weekly";
+  if (windowSeconds === 86400) return "Daily";
+  if (windowSeconds === 18000) return "5-hour";
+  const lower = rawPeriod.trim().toLowerCase();
+  if (lower === "5h" || lower === "five_hour" || lower === "five-hour" || lower === "5-hour") return "5-hour";
+  if (lower === "7d" || lower === "weekly" || lower === "seven_day" || lower === "week") return "Weekly";
+  if (lower === "daily" || lower === "1d" || lower === "24h" || lower === "day") return "Daily";
+  if (lower === "extra_usage") return "Extra usage";
+  if (lower === "primary") return "Primary";
+  if (lower === "secondary") return "Secondary";
+  if (windowSeconds != null) {
+    if (windowSeconds % 86400 === 0) return `${windowSeconds / 86400}-day`;
+    if (windowSeconds % 3600 === 0) return `${windowSeconds / 3600}-hour`;
+    if (windowSeconds % 60 === 0) return `${windowSeconds / 60}-minute`;
+    return `${windowSeconds}-second`;
+  }
+  return rawPeriod.trim();
+}
+
+function titleCaseSegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  return cleaned
+    .split(" ")
+    .map((word) => (word.length > 0 && /^[a-z]/.test(word) ? word[0]!.toUpperCase() + word.slice(1) : word))
+    .join(" ");
+}
+
+export function formatQuotaWindowLabel(windowId: string, windowSeconds?: number): string {
+  const trimmed = windowId.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "extra_usage") return "Extra usage";
+  if (lower === "7d_oauth_apps") return "Weekly · OAuth apps";
+
+  const prefixed = /^(5h|7d)_(.+)$/i.exec(trimmed);
+  if (prefixed) {
+    const period = formatWindowPeriodLabel(prefixed[1]!, windowSeconds);
+    const modelLabel = titleCaseSegment(prefixed[2]!);
+    return modelLabel ? `${period} · ${modelLabel}` : period;
+  }
+
+  const dotIdx = trimmed.indexOf(" · ");
+  if (dotIdx > 0) {
+    const prefix = trimmed.slice(0, dotIdx).trim();
+    const rest = trimmed.slice(dotIdx + 3).trim();
+    const period = formatWindowPeriodLabel(rest, windowSeconds);
+    return isGenericVendorPrefix(prefix) ? period : `${prefix} · ${period}`;
+  }
+
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx > 0) {
+    const prefix = trimmed.slice(0, slashIdx).trim();
+    const rest = trimmed.slice(slashIdx + 1).trim();
+    const period = formatWindowPeriodLabel(rest, windowSeconds);
+    return isGenericVendorPrefix(prefix) ? period : `${prefix} · ${period}`;
+  }
+
+  const legacyMatch = /^(5h|7d|weekly|daily|primary|secondary|quota)-\d+$/i.exec(trimmed);
+  if (legacyMatch) {
+    return formatWindowPeriodLabel(legacyMatch[1]!, windowSeconds);
+  }
+
+  return formatWindowPeriodLabel(trimmed, windowSeconds);
+}
+
+function windowModelScope(windowId: string): string | null {
+  const trimmed = windowId.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "7d_oauth_apps" || lower === "extra_usage") return null;
+  const prefixed = /^(?:5h|7d)_(.+)$/i.exec(trimmed);
+  if (prefixed) return prefixed[1]!.trim();
+  const dotIdx = trimmed.indexOf(" · ");
+  if (dotIdx > 0) {
+    const prefix = trimmed.slice(0, dotIdx).trim();
+    return isGenericVendorPrefix(prefix) ? null : prefix;
+  }
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx > 0) {
+    const prefix = trimmed.slice(0, slashIdx).trim();
+    return isGenericVendorPrefix(prefix) ? null : prefix;
+  }
+  return null;
+}
+
+function selectGatingQuotaWindows(
+  windows: AccountQuotaObservation["windows"],
+  activeModel: string | undefined,
+): AccountQuotaObservation["windows"] {
+  const hasNamed = windows.some((w) => !ANONYMOUS_SUFFIX_WINDOW_RE.test(w.windowId.trim()));
+  const withoutUnnamedDuplicates = hasNamed
+    ? windows.filter((w) => !ANONYMOUS_SUFFIX_WINDOW_RE.test(w.windowId.trim()))
+    : windows;
+
+  if (!activeModel) return withoutUnnamedDuplicates;
+  return withoutUnnamedDuplicates.filter((w) => {
+    const scope = windowModelScope(w.windowId);
+    if (!scope) return true;
+    return scopeMatchesActiveModel(scope, activeModel);
+  });
+}
+
+function activeModelIdFromReport(
+  report: NonNullable<RuntimeSnapshotState["runtime"]>["modelReport"] | undefined,
+): string | undefined {
+  if (!report) return undefined;
+  for (const slot of [report.responseReported, report.turnSelected, report.configured]) {
+    if (slot?.status === "observed" && slot.observation?.modelId?.trim()) {
+      return slot.observation.modelId.trim();
+    }
+  }
+  return undefined;
+}
+
+function normalizeResetHint(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/^resets?\s+/i, "").trim() || trimmed;
+}
+
 function quotaRow(value: AccountQuotaObservation) {
   const details = evidence(value);
   detail(details, "Provider", value.providerId);
   detail(details, "Account", value.accountId ?? "Not reported · no cross-session aggregation");
+  const visibleWindows = selectGatingQuotaWindows(value.windows, undefined);
   const summaries: string[] = [];
-  for (const window of value.windows) {
-    const summary = window.remainingPercent != null ? `${count(window.remainingPercent)}% remaining`
+  for (const window of visibleWindows) {
+    const label = formatQuotaWindowLabel(window.windowId, window.windowSeconds);
+    const exhausted =
+      (window.remainingPercent != null && window.remainingPercent <= 0) ||
+      (window.usedPercent != null && window.usedPercent >= 100);
+    const summary = exhausted
+      ? "Exhausted"
+      : window.remainingPercent != null ? `${count(window.remainingPercent)}% remaining`
       : window.usedPercent != null ? `${count(window.usedPercent)}% used`
       : window.remaining != null ? `${count(window.remaining)} ${window.units} remaining`
       : window.used != null ? `${count(window.used)} ${window.units} used`
       : window.limit != null ? `${count(window.limit)} ${window.units} limit`
-      : window.windowId;
-    summaries.push(`${window.windowId}: ${summary}`);
-    for (const [key, label, unit] of [["used", "Used", ` ${window.units}`], ["remaining", "Remaining", ` ${window.units}`],
+      : label;
+    summaries.push(`${label}: ${summary}`);
+    for (const [key, metricLabel, unit] of [["used", "Used", ` ${window.units}`], ["remaining", "Remaining", ` ${window.units}`],
       ["limit", "Limit", ` ${window.units}`], ["usedPercent", "Used percentage", "%"], ["remainingPercent", "Remaining percentage", "%"]] as const) {
-      if (window[key] != null) detail(details, `${window.windowId} · ${label}`, `${count(window[key])}${unit}`);
+      if (window[key] != null) detail(details, `${label} · ${metricLabel}`, `${count(window[key])}${unit}`);
     }
-    if (window.resetsAt != null) detail(details, `${window.windowId} · Resets`, telemetryTimestamp(window.resetsAt));
-    if (window.windowSeconds != null) detail(details, `${window.windowId} · Window`, `${count(window.windowSeconds)} seconds`);
+    if (window.resetsAt != null) detail(details, `${label} · Resets`, telemetryTimestamp(window.resetsAt));
+    if (window.windowSeconds != null) detail(details, `${label} · Window`, `${count(window.windowSeconds)} seconds`);
   }
   return { summary: `${summaries[0]}${summaries.length > 1 ? ` · +${summaries.length - 1} window${summaries.length > 2 ? "s" : ""}` : ""}`, details };
 }
@@ -169,6 +363,7 @@ export function buildComposerTelemetry(
   snapshot: RuntimeSnapshotState | undefined,
   connected: boolean,
   localRuntimes?: readonly NexusRuntime[],
+  options?: { quotaResetAt?: string | null },
 ): ChatTelemetryAddOnCapability {
   const unavailable = (state: string): ChatTelemetryAddOnCapability => ({
     context: { state }, usage: { state, windows: [] },
@@ -221,35 +416,98 @@ export function buildComposerTelemetry(
   } else if (context?.status === "invalid") result.context.state = "Unavailable";
   else if (context?.capability === "unsupported") result.context.state = "Not supported";
   const quota = newestProxyQuota(telemetry?.quota, localRuntimes);
+  const activeModel = activeModelIdFromReport(report);
+  const runtimeExhausted = runtime.presence === "quota_exhausted";
+  const explicitResetHint = normalizeResetHint(options?.quotaResetAt);
   if (quota?.status === "observed" && quota.observation != null) {
     const value = quota.observation;
+    const gatingRaw = selectGatingQuotaWindows(value.windows, activeModel);
+    const projectedWindows = gatingRaw.map((window) => {
+      const remainingPercent =
+        window.remainingPercent ??
+        (window.usedPercent != null && window.usedPercent <= 100
+          ? Math.max(0, Math.round((100 - window.usedPercent) * 100) / 100)
+          : undefined);
+      const isExhausted =
+        (remainingPercent != null && remainingPercent <= 0) ||
+        (window.usedPercent != null && window.usedPercent >= 100);
+      const label = formatQuotaWindowLabel(window.windowId, window.windowSeconds);
+      const summary = isExhausted
+        ? explicitResetHint
+          ? `Exhausted · resets ${explicitResetHint}`
+          : "Exhausted"
+        : remainingPercent != null
+          ? `${Math.round(remainingPercent)}% remaining`
+          : window.usedPercent != null
+            ? `${Math.round(window.usedPercent)}% used`
+            : window.remaining != null
+              ? `${count(window.remaining)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} remaining`
+              : window.used != null
+                ? `${count(window.used)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} used`
+                : window.limit != null
+                  ? `${count(window.limit)} ${window.units} limit`
+                  : label;
+      return {
+        id: window.windowId,
+        label,
+        summary,
+        ...(remainingPercent != null ? { remainingPercent } : {}),
+        ...(window.usedPercent != null ? { usedPercent: window.usedPercent } : {}),
+        ...(window.resetsAt != null ? { resetsAt: telemetryTimestamp(window.resetsAt) } : {}),
+      };
+    });
+    const exhaustedWindows = projectedWindows.filter(
+      (w) =>
+        (w.remainingPercent != null && w.remainingPercent <= 0) ||
+        (w.usedPercent != null && w.usedPercent >= 100),
+    );
+    const isExhausted = runtimeExhausted || exhaustedWindows.length > 0;
+    const finalWindows = isExhausted
+      ? exhaustedWindows.length > 0
+        ? exhaustedWindows
+        : [
+            {
+              id: "quota_exhausted",
+              label: activeModel ? `${activeModel} · Quota` : "Active model quota",
+              remainingPercent: 0,
+              usedPercent: 100,
+              summary: explicitResetHint
+                ? `Exhausted · resets ${explicitResetHint}`
+                : "Exhausted",
+            },
+          ]
+      : projectedWindows;
     result.usage = {
-      state: "Live",
-      scopeLabel: "Account",
+      state: isExhausted ? "Exhausted" : "Live",
+      ...(isExhausted ? { exhausted: true } : {}),
+      ...(isExhausted && explicitResetHint ? { resetHint: explicitResetHint } : {}),
+      ...(activeModel ? { activeModel } : {}),
+      scopeLabel: activeModel ? activeModel : "Account",
       observedAtMs: value.metadata.nativeReportedAt ?? value.metadata.observedAt,
       scope: `Account limits · ${value.providerId} · ${value.accountId ?? "identity not reported"}`,
       note: `${value.metadata.source} · Reported ${telemetryTimestamp(value.metadata.observedAt)}`,
-      windows: value.windows.map(window => {
-        const remainingPercent = window.remainingPercent ?? (window.usedPercent != null && window.usedPercent <= 100 ? 100 - window.usedPercent : undefined);
-        const duration = window.windowSeconds;
-        const durationLabel = duration == null ? undefined : duration % 86400 === 0 ? `${duration / 86400}-day`
-          : duration % 3600 === 0 ? `${duration / 3600}-hour` : duration % 60 === 0 ? `${duration / 60}-minute` : `${duration}-second`;
-        const summary = remainingPercent != null ? `${Math.round(remainingPercent)}% remaining`
-          : window.usedPercent != null ? `${Math.round(window.usedPercent)}% used`
-          : window.remaining != null ? `${count(window.remaining)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} remaining`
-          : window.used != null ? `${count(window.used)}${window.limit != null ? ` of ${count(window.limit)}` : ""} ${window.units} used`
-          : window.limit != null ? `${count(window.limit)} ${window.units} limit`
-          : window.windowId;
-        return {
-          id: window.windowId,
-          label: window.windowId.includes(" · ") ? window.windowId
-            : duration === 604800 ? "Weekly" : duration === 86400 ? "Daily" : durationLabel ?? window.windowId,
-          summary,
-          ...(remainingPercent != null ? { remainingPercent } : {}),
-          ...(window.usedPercent != null ? { usedPercent: window.usedPercent } : {}),
-          ...(window.resetsAt != null ? { resetsAt: telemetryTimestamp(window.resetsAt) } : {}),
-        };
-      }),
+      windows: finalWindows,
+    };
+  } else if (runtimeExhausted) {
+    result.usage = {
+      state: "Exhausted",
+      exhausted: true,
+      ...(explicitResetHint ? { resetHint: explicitResetHint } : {}),
+      ...(activeModel ? { activeModel } : {}),
+      scopeLabel: activeModel ? activeModel : "Account",
+      scope: activeModel ? `Active model · ${activeModel}` : "Active model quota",
+      note: "quota_exhausted attribution",
+      windows: [
+        {
+          id: "quota_exhausted",
+          label: activeModel ? `${activeModel} · Quota` : "Active model quota",
+          remainingPercent: 0,
+          usedPercent: 100,
+          summary: explicitResetHint
+            ? `Exhausted · resets ${explicitResetHint}`
+            : "Exhausted",
+        },
+      ],
     };
   } else if (quota?.status === "invalid") result.usage.state = "Unavailable";
   else if (quota?.capability === "unsupported") result.usage.state = "Not supported";

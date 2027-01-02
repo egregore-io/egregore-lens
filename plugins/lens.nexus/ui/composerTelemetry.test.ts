@@ -254,7 +254,7 @@ describe("composer context and usage-limit projection", () => {
     expect(display.usage.windows).toEqual([
       {
         id: "5h-3",
-        label: "5h-3",
+        label: "5-hour",
         summary: "100% remaining",
         remainingPercent: 100,
         usedPercent: 0,
@@ -266,7 +266,7 @@ describe("composer context and usage-limit projection", () => {
       "connected",
     );
     expect(summary.rows.find((r) => r.id === "context")?.summary).toBe("468,910 tokens used · estimated");
-    expect(summary.rows.find((r) => r.id === "quota")?.summary).toBe("5h-3: 100% remaining");
+    expect(summary.rows.find((r) => r.id === "quota")?.summary).toBe("5-hour: 100% remaining");
   });
 
   it("normalizeFleetModelReport preserves partial fleet telemetry while stripping JSON nulls", () => {
@@ -296,5 +296,143 @@ describe("composer context and usage-limit projection", () => {
     // An observed slot with null observation is downgraded safely instead of crashing consumers.
     expect(partial?.telemetry?.usage.status).toBe("unknown");
     expect(normalizeFleetModelReport(null)).toBeUndefined();
+  });
+
+  it("shows Exhausted with reset hint and hides unused or unnamed buckets when quota_exhausted", () => {
+    const row = structuredClone(fixture);
+    row.harness = "agy";
+    row.presence = "quota_exhausted";
+    row.modelReport.responseReported = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        modelId: "gemini-3.1-pro-high",
+        providerId: "google",
+        source: "nexus.proxy.usage",
+        observedAt: 1797528006374,
+      },
+    };
+    row.modelReport.telemetry.quota = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        metadata: {
+          nativeSessionId: "s_agent",
+          source: "nexus.proxy.quota",
+          observedAt: 1797528006374,
+        },
+        providerId: "google",
+        accountId: "acc_work",
+        windows: [
+          { windowId: "weekly", units: "percent", usedPercent: 51.03, remainingPercent: 48.97 },
+          { windowId: "5h", units: "percent", usedPercent: 47.94, remainingPercent: 52.06 },
+          { windowId: "weekly-2", units: "percent", usedPercent: 0, remainingPercent: 100 },
+          { windowId: "5h-3", units: "percent", usedPercent: 0, remainingPercent: 100 },
+        ],
+      },
+    };
+
+    const display = buildComposerTelemetry(ready(row), true, undefined, { quotaResetAt: "in 11m 9s" });
+    expect(display.usage.state).toBe("Exhausted");
+    expect(display.usage.exhausted).toBe(true);
+    expect(display.usage.resetHint).toBe("in 11m 9s");
+    expect(display.usage.windows).toHaveLength(1);
+    expect(display.usage.windows[0]).toMatchObject({
+      id: "quota_exhausted",
+      label: "gemini-3.1-pro-high · Quota",
+      remainingPercent: 0,
+      usedPercent: 100,
+      summary: "Exhausted · resets in 11m 9s",
+    });
+  });
+
+  it("filters pool and model-scoped quota windows to the active model and labels every bucket", () => {
+    const agyRow = structuredClone(fixture);
+    agyRow.harness = "agy";
+    agyRow.modelReport.responseReported = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        modelId: "gemini-3.1-pro-high",
+        providerId: "google",
+        source: "nexus.proxy.usage",
+        observedAt: 1797528006374,
+      },
+    };
+    agyRow.modelReport.telemetry.quota = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        metadata: {
+          nativeSessionId: "s_pro",
+          source: "nexus.proxy.quota",
+          observedAt: 1797528006374,
+        },
+        providerId: "google",
+        accountId: "acc_work",
+        windows: [
+          { windowId: "Gemini 3 Pro · weekly", units: "percent", usedPercent: 51.03, remainingPercent: 48.97, windowSeconds: 604800 },
+          { windowId: "Gemini 3 Pro · 5h", units: "percent", usedPercent: 47.94, remainingPercent: 52.06, windowSeconds: 18000 },
+          { windowId: "Gemini 3 Flash · weekly", units: "percent", usedPercent: 0, remainingPercent: 100, windowSeconds: 604800 },
+          { windowId: "Gemini 3 Flash · 5h", units: "percent", usedPercent: 0, remainingPercent: 100, windowSeconds: 18000 },
+        ],
+      },
+    };
+
+    const agyDisplay = buildComposerTelemetry(ready(agyRow), true);
+    expect(agyDisplay.usage.state).toBe("Live");
+    expect(agyDisplay.usage.windows.map((w) => w.label)).toEqual([
+      "Gemini 3 Pro · Weekly",
+      "Gemini 3 Pro · 5-hour",
+    ]);
+
+    agyRow.modelReport.telemetry.quota.observation.windows[1] = {
+      windowId: "Gemini 3 Pro · 5h",
+      units: "percent",
+      usedPercent: 100,
+      remainingPercent: 0,
+      windowSeconds: 18000,
+      resetsAt: 1800000669000,
+    };
+    const agyExhausted = buildComposerTelemetry(ready(agyRow), true);
+    expect(agyExhausted.usage.state).toBe("Exhausted");
+    expect(agyExhausted.usage.exhausted).toBe(true);
+    expect(agyExhausted.usage.windows.map((w) => [w.label, w.remainingPercent])).toEqual([
+      ["Gemini 3 Pro · 5-hour", 0],
+    ]);
+
+    const claudeRow = structuredClone(fixture);
+    claudeRow.harness = "claude";
+    claudeRow.modelReport.responseReported = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        modelId: "claude-opus-4-6",
+        providerId: "anthropic",
+        source: "nexus.proxy.usage",
+        observedAt: 1797528006374,
+      },
+    };
+    claudeRow.modelReport.telemetry.quota = {
+      status: "observed",
+      capability: "supported",
+      observation: {
+        metadata: { nativeSessionId: "s_claude", source: "nexus.proxy.quota", observedAt: 1797528006374 },
+        providerId: "anthropic",
+        accountId: "acc_claude",
+        windows: [
+          { windowId: "5h", units: "percent", usedPercent: 30, remainingPercent: 70, windowSeconds: 18000 },
+          { windowId: "7d", units: "percent", usedPercent: 50, remainingPercent: 50, windowSeconds: 604800 },
+          { windowId: "7d_opus", units: "percent", usedPercent: 80, remainingPercent: 20, windowSeconds: 604800 },
+          { windowId: "7d_sonnet", units: "percent", usedPercent: 0, remainingPercent: 100, windowSeconds: 604800 },
+        ],
+      },
+    };
+    const claudeDisplay = buildComposerTelemetry(ready(claudeRow), true);
+    expect(claudeDisplay.usage.windows.map((w) => w.label)).toEqual([
+      "5-hour",
+      "Weekly",
+      "Weekly · Opus",
+    ]);
   });
 });

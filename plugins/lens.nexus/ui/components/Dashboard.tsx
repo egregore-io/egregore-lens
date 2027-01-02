@@ -230,6 +230,9 @@ export function makeDashboard(ui: NexusUi) {
       params.reSignInRequest,
       params.harness,
       params.node,
+      params.agentId,
+      params.tab,
+      params.provider,
     ]);
     const members = visibleMembers(snapshot.members);
     const agents = agentMembers(snapshot.members, snapshot.runtimes);

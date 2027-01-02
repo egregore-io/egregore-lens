@@ -39,7 +39,7 @@ import {
   sameHarness,
   signInHostFromUi,
 } from "./accountSignIn";
-import { harnessKind, isHumanMember, isRemoteMember, visibleMembers } from "./model";
+import { isHumanMember, isRemoteMember, visibleMembers } from "./model";
 import { getAgentAccountStore } from "./agentAccountStore";
 import { AgentForAccount } from "./AgentForAccount";
 import { AccountSignInDialog, type SignInTarget } from "./components/AccountSignIn";
@@ -253,6 +253,19 @@ function AgentFaceCluster({
   );
 }
 
+function proxyHasPassword(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    return Boolean(new URL(url).password);
+  } catch {
+    return false;
+  }
+}
+
+function containsMaskedPassword(raw: string): boolean {
+  return raw.includes("•••") || /%E2%80%A2%E2%80%A2%E2%80%A2/i.test(raw);
+}
+
 function AccountDetailContent({
   ui,
   account,
@@ -275,11 +288,13 @@ function AccountDetailContent({
   showTraffic: boolean;
 }) {
   const savedProxy = displayProxyUrl(account.proxyUrl);
+  const hasSavedProxyPassword = proxyHasPassword(account.proxyUrl);
+  const initialProxyDraft = hasSavedProxyPassword ? "" : account.proxyUrl ?? "";
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(account.label);
   const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false);
   const [proxyOpen, setProxyOpen] = useState(false);
-  const [proxyDraft, setProxyDraft] = useState(savedProxy);
+  const [proxyDraft, setProxyDraft] = useState(initialProxyDraft);
   const [proxyError, setProxyError] = useState<string | null>(null);
   const [moveAgentOpen, setMoveAgentOpen] = useState<string | null>(null);
   const [giveAgentOpen, setGiveAgentOpen] = useState(false);
@@ -291,12 +306,12 @@ function AccountDetailContent({
     setRenameDraft(account.label);
     setPauseConfirmOpen(false);
     setProxyOpen(false);
-    setProxyDraft(savedProxy);
+    setProxyDraft(initialProxyDraft);
     setProxyError(null);
     setMoveAgentOpen(null);
     setGiveAgentOpen(false);
     setFolderNotice(null);
-  }, [account.id, account.label, savedProxy]);
+  }, [account.id, account.label, initialProxyDraft]);
 
   const otherActiveSameHarness = useMemo(
     () =>
@@ -341,7 +356,7 @@ function AccountDetailContent({
         isHumanMember(m) ||
         isRemoteMember(m) ||
         attachedIds.has(m.agentId) ||
-        !sameHarness(harnessKind(m.agent), account.raw.harness)
+        !sameHarness(m.agent, account.raw.harness)
       ) {
         continue;
       }
@@ -742,7 +757,7 @@ function AccountDetailContent({
               disabled={busyKey !== null}
               aria-expanded={proxyOpen}
               onClick={() => {
-                setProxyDraft(savedProxy);
+                setProxyDraft(initialProxyDraft);
                 setProxyError(null);
                 setProxyOpen((v) => !v);
               }}
@@ -756,7 +771,11 @@ function AccountDetailContent({
                   <input
                     type="url"
                     className="nx-pm-input"
-                    placeholder="http://address:port"
+                    placeholder={
+                      hasSavedProxyPassword
+                        ? "Enter full proxy URL to replace"
+                        : "http://address:port"
+                    }
                     aria-label="Address"
                     value={proxyDraft}
                     onChange={(e) => {
@@ -771,9 +790,16 @@ function AccountDetailContent({
                     data-size="sm"
                     disabled={busyKey !== null}
                     onClick={() => {
-                      if (proxyDraft.trim() === savedProxy) {
+                      const trimmed = proxyDraft.trim();
+                      if (trimmed === initialProxyDraft.trim()) {
                         setProxyError(null);
                         setProxyOpen(false);
+                        return;
+                      }
+                      if (containsMaskedPassword(trimmed)) {
+                        setProxyError(
+                          "Re-enter the full proxy URL with its password to update it.",
+                        );
                         return;
                       }
                       const parsed = parseProxyUrl(proxyDraft);

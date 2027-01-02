@@ -181,6 +181,24 @@ export function McpAccessView({
     };
   }, []);
 
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    const nextAgent = initialAgentId?.trim() || "";
+    if (!nextAgent) return;
+    setSelectedAgentId(nextAgent);
+    setCheckAgentId(nextAgent);
+  }, [initialAgentId]);
+
+  useEffect(() => {
+    const nextProvider = initialProvider?.trim() || "";
+    if (!nextProvider) return;
+    setCheckProviderId(nextProvider);
+    setToolProviderId(nextProvider);
+  }, [initialProvider]);
+
   const agents = useMemo<readonly AgentOption[]>(() => {
     const map = new Map<string, AgentOption>();
     for (const member of visibleMembers(snapshot.members)) {

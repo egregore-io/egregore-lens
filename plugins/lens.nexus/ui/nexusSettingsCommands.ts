@@ -196,20 +196,35 @@ export type McpAccessSettingsIntent = Readonly<{
   tab?: "global" | "by-agent" | "by-tool" | "history";
   provider?: string;
   gatewayUrl?: string;
+  requestKey?: number;
 }>;
 
 let pendingMcpAccessIntent: McpAccessSettingsIntent | null = null;
+let mcpAccessIntentSeq = 0;
+const mcpAccessIntentListeners = new Set<() => void>();
 
 export function setPendingMcpAccessIntent(
   intent: McpAccessSettingsIntent | null,
 ): void {
-  pendingMcpAccessIntent = intent;
+  pendingMcpAccessIntent = intent
+    ? { ...intent, requestKey: ++mcpAccessIntentSeq }
+    : null;
+  if (pendingMcpAccessIntent) {
+    for (const listener of mcpAccessIntentListeners) listener();
+  }
 }
 
 export function consumePendingMcpAccessIntent(): McpAccessSettingsIntent | null {
   const current = pendingMcpAccessIntent;
   pendingMcpAccessIntent = null;
   return current;
+}
+
+export function subscribePendingMcpAccessIntent(listener: () => void): () => void {
+  mcpAccessIntentListeners.add(listener);
+  return () => {
+    mcpAccessIntentListeners.delete(listener);
+  };
 }
 
 export function openMcpAccessSettings(

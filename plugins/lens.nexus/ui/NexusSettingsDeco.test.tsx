@@ -611,3 +611,94 @@ describe("NexusSettingsDeco", () => {
     }
   });
 });
+
+describe("More in Nexus settings routing and reactive MCP targeting", () => {
+  it("declares every More in Nexus section in lens-plugin.json so resolveSettingsTarget never drops them", async () => {
+    const manifest = (await import("../lens-plugin.json")).default;
+    const { registerSettingsContribution, unregisterSettingsContribution } = await import(
+      "@/ui/features/app-pages/settings/settingsContribution"
+    );
+    const { resolveSettingsTarget } = await import(
+      "@/ui/features/app-pages/settings/settingsNavigation"
+    );
+    const settingsContribution = manifest.contributes.settings[0]!;
+    const pageId = "plugin:lens.nexus:settings";
+    unregisterSettingsContribution(pageId);
+    registerSettingsContribution({
+      id: pageId,
+      owner: "plugin:lens.nexus",
+      title: settingsContribution.title,
+      description: settingsContribution.description,
+      category: "Plugins",
+      route: { pageId },
+      rail: { label: "Nexus", icon: "plugin", group: "Plugins", order: 15 },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: "extension:lens.nexus:nexus-settings" },
+      sections: settingsContribution.sections,
+    });
+    try {
+      const expected = [
+        "mcp-access",
+        "sessions",
+        "activity",
+        "archived-threads",
+        "voice",
+        "memory-limits",
+        "secrets",
+        "opencode-keys",
+      ];
+      for (const section of expected) {
+        const resolved = resolveSettingsTarget({ pageId, section });
+        expect(resolved?.section, section).toBe(section);
+      }
+    } finally {
+      unregisterSettingsContribution(pageId);
+    }
+  });
+
+  it("renders McpAccessView in classic mode and updates target reactively while mounted (A -> B)", async () => {
+    const { makeNexusSettings } = await import("./components/NexusSettingsSurface");
+    const { setPendingMcpAccessIntent } = await import("./nexusSettingsCommands");
+    const { ui } = makeMockUi();
+    installStores(ui);
+    (ui.store.getSnapshot() as { members: unknown[] }).members = [
+      { agentId: "a_one", name: "Alpha", sessionId: "s_1", agent: "codex", presence: "online" },
+      { agentId: "a_two", name: "Beta", sessionId: "s_2", agent: "claude", presence: "online" },
+    ];
+    const origInvoke = ui.ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    origInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_grants_list") {
+        return { revision: 1, defaultPolicy: "allow", enforceDenyAll: false, grants: [], providers: [] };
+      }
+      if (cmd === "mcp_grants_global") {
+        return { revision: 1, defaultPolicy: "allow", enforceDenyAll: false, switches: [] };
+      }
+      if (cmd === "mcp_grants_effective") {
+        return { revision: 1, allowed: true, reason: "default", overrides: [] };
+      }
+      if (cmd === "mcp_grants_audit") return { entries: [] };
+      return {};
+    });
+
+    const Surface = makeNexusSettings(ui);
+    setPendingMcpAccessIntent({ agentId: "a_one", tab: "by-agent", provider: "prov_a" });
+    await act(async () => {
+      render(
+        <Surface
+          params={{ pageId: "plugin:lens.nexus:settings", sectionId: "mcp-access" }}
+          updateParams={vi.fn()}
+          active
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("nexus-mcp-access-view")).toBeTruthy();
+
+    await act(async () => {
+      setPendingMcpAccessIntent({ agentId: "a_two", tab: "by-tool", provider: "prov_b" });
+      await Promise.resolve();
+    });
+    const byToolTab = screen.getByRole("tab", { name: "By tool" });
+    expect(byToolTab.getAttribute("aria-selected")).toBe("true");
+  });
+});

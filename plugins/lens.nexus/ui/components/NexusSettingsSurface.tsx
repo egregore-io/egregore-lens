@@ -34,6 +34,8 @@ import {
   NEXUS_SETTINGS_PAGE_ID,
   setPendingProviderSettingsIntent,
   subscribePendingMachinesSettingsIntent,
+  subscribePendingMcpAccessIntent,
+  type McpAccessSettingsIntent,
 } from "../nexusSettingsCommands";
 import type { NexusSettingsTabId } from "../nexusSettingsModel";
 import { NexusManagerView } from "./NexusManagerView";
@@ -204,6 +206,52 @@ function OpenCodeKeysSettings({ ui }: { ui: NexusUi }) {
   );
 }
 
+function HostedMcpAccessSettings({
+  ui,
+  params,
+}: {
+  ui: NexusUi;
+  params: SurfaceRenderProps["params"];
+}) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const [intent, setIntent] = useState<McpAccessSettingsIntent | null>(null);
+
+  useEffect(() => {
+    const take = () => {
+      const next = consumePendingMcpAccessIntent();
+      if (next) setIntent(next);
+    };
+    take();
+    return subscribePendingMcpAccessIntent(take);
+  }, []);
+
+  return (
+    <McpAccessView
+      ui={ui}
+      snapshot={snapshot}
+      initialAgentId={
+        intent?.agentId ??
+        (typeof params.agentId === "string" ? params.agentId : undefined)
+      }
+      initialTab={normalizeMcpAccessTab(intent?.tab ?? params.tab)}
+      initialProvider={
+        intent?.provider ??
+        (typeof params.provider === "string" ? params.provider : undefined)
+      }
+      onBack={() => {
+        if (
+          !openSettingsLink({
+            pageId: NEXUS_SETTINGS_PAGE_ID,
+            section: "general",
+          })
+        ) {
+          ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+        }
+      }}
+    />
+  );
+}
+
 export function makeNexusSettings(ui: NexusUi) {
   return function NexusSettingsSurface({ params, updateParams }: SurfaceRenderProps) {
     const deco = useQuietLayout();
@@ -284,33 +332,8 @@ export function makeNexusSettings(ui: NexusUi) {
       );
     }
 
-    if (deco && params.sectionId === "mcp-access") {
-      const intent = consumePendingMcpAccessIntent();
-      return (
-        <McpAccessView
-          ui={ui}
-          snapshot={snapshot}
-          initialAgentId={
-            intent?.agentId ??
-            (typeof params.agentId === "string" ? params.agentId : undefined)
-          }
-          initialTab={normalizeMcpAccessTab(intent?.tab ?? params.tab)}
-          initialProvider={
-            intent?.provider ??
-            (typeof params.provider === "string" ? params.provider : undefined)
-          }
-          onBack={() => {
-            if (
-              !openSettingsLink({
-                pageId: NEXUS_SETTINGS_PAGE_ID,
-                section: "general",
-              })
-            ) {
-              ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
-            }
-          }}
-        />
-      );
+    if (params.sectionId === "mcp-access") {
+      return <HostedMcpAccessSettings ui={ui} params={params} />;
     }
 
     if (deco && (params.sectionId === "sessions" || params.sectionId === "activity")) {
@@ -321,10 +344,6 @@ export function makeNexusSettings(ui: NexusUi) {
           params={{ view: params.sectionId }}
         />
       );
-    }
-
-    if (deco && params.sectionId === "archived-threads") {
-      return <ArchivedThreads params={params} updateParams={updateParams} active />;
     }
 
     if (deco && params.sectionId === "archived-threads") {

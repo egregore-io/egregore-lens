@@ -1120,7 +1120,7 @@ code .lens-refchip .lens-refchip-avatar {
   border-radius: var(--lens-radius-xs);
 }
 
-.lens-peek-stack svg + svg {
+.lens-peek-stack > svg:not(:first-child) {
   margin-left: -4px;
   box-shadow: -1px 0 0 var(--lens-bg-tertiary);
 }

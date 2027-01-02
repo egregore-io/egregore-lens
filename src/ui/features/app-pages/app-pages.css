@@ -1467,10 +1467,6 @@
     border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent);
   }
 
-  .lens-settings-page .divide-y > :not([hidden]) ~ :not([hidden]) {
-    border-color: color-mix(in srgb, var(--lens-border-subtle) 66%, transparent);
-  }
-
   .lens-settings-page section.rounded-lg {
     border-radius: var(--lens-radius-md);
     box-shadow:

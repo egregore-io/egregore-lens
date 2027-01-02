@@ -235,7 +235,7 @@
   .lens-lr-two > button { padding-inline: 0.125rem; }
   .lens-lr-two > button > svg { display: none; }
   .lens-lr-own:not([data-compact]) button:not(:only-of-type) { padding-inline: 0.25rem; }
-  .lens-lr-own:not([data-compact]) button:not(:only-of-type) svg { display: none; }
+  .lens-lr-own[data-several]:not([data-compact]) button svg { display: none; }
 }
 
 /* With 3 or 4 own tabs, every tab shows its icon and only the active tab expands to show its word. */

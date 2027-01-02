@@ -38,7 +38,7 @@
   .pc-source-options { margin-block-start: 0.75rem; }
   .pc-source-options svg { inline-size: 1.0625rem; block-size: 1.0625rem; }
   .pc-source-options button > :is(span, svg:last-child:not(:first-child)) { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-  .pc-source-options button > span + svg:last-child:not(:first-child) { margin-inline-start: 0; }
+  .pc-source-options button > svg:last-child:nth-child(3) { margin-inline-start: 0; }
   .pc-thread-filters { margin: 1.15em 0; flex-wrap: wrap; }
   .pc-thread-status { background: var(--thread-paper); padding: .24em; border-radius: var(--lens-radius-xl); gap: .2em; }
   .pc-thread-status button { color: var(--lens-text-secondary); padding-inline: .95em; font-size: .95em; }

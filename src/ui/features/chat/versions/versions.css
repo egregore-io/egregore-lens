@@ -446,7 +446,7 @@
     &[data-tone="error"] { --tag-tint: var(--lens-danger); }
     &[data-tone="quiet"] { color: var(--lens-text-muted); }
     > :not(header) { margin-inline-end: 8px; }
-    .lens-chat-tag-text > * > :first-child > :first-child { margin-block-start: 0; }
+    .lens-chat-tag-text > * > :first-child > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, pre, blockquote, table):first-child { margin-block-start: 0; }
     .markdown-body { font-size: inherit; color: inherit; }
   }
   .lens-chat-tag-head {

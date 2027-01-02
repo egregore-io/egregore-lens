@@ -285,6 +285,7 @@ export function LeftRail({
               } as CSSProperties
             }
             data-compact={compactOwnTabs ? "true" : undefined}
+            data-several={ownTabs.length > 1 ? "" : undefined}
             data-none={activeOwnIndex < 0 ? "true" : undefined}
           >
             <i aria-hidden="true" />

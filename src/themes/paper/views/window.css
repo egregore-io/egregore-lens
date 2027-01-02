@@ -110,7 +110,7 @@
     &::before { content: ""; position: absolute; inset: calc(50% - 11.5px) auto auto 0; z-index: -1; inline-size: 23px; block-size: 23px; border-radius: 7px 9px 6px 8px; background: var(--pp-c); box-shadow: 0 1px 2px var(--pp-far), inset 0 1px 0 var(--pp-cut); }
     .lens-tab-hand:not([data-open]) .lens-tab-card[data-side="after"] &::before { inset-inline: auto 0; }
   }
-  & .lens-tab-sign:not(:empty) { display: block; & > svg { display: block; inline-size: 100%; block-size: 100%; } & ~ :is(svg, .lens-tab-glyph):not(.lens-pane-tab-avatar) { display: none; } }
+  & .lens-tab-sign:not(:empty) { display: block; & > svg { display: block; inline-size: 100%; block-size: 100%; } & ~ :is(.lens-surface-frame-mark-icon, .lens-tab-glyph) { display: none; } }
   & :is(.lens-header-pane-tab-label, .lens-tab-sign-of) > .lens-pane-tab-avatar { inline-size: 21px; block-size: 21px; border-radius: 6px; }
 }
 

@@ -53,7 +53,7 @@
     & .ds-ground { margin-block-start: 1rem; padding: 1.375rem clamp(1.25rem, 3cqi, 2.875rem) 1.5rem; border-radius: 50% 50% 0 0 / 1.625rem 1.625rem 0 0; background: linear-gradient(var(--ds-far), transparent); box-shadow: inset 0 1px 0 var(--ds-edge); & h3 { margin-block-end: .25rem; font-size: var(--lens-text-base); text-align: center; & small { margin-inline-start: .375rem; font-weight: 400; } } & .lens-view-few { display: grid; justify-items: center; } & .ds-rows { inline-size: min(46rem, 100%); } }
 
     /* One project. */
-    & .ds-one { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 2.5rem; min-block-size: 100cqb; box-sizing: border-box; padding: 1.5rem clamp(1.25rem, 3cqi, 2.875rem) 2rem; & > section { min-inline-size: 0; } & > section:first-child { display: flex; flex-direction: column; gap: .875rem; & > canvas { flex: none; inline-size: 100%; block-size: clamp(14rem, 48cqb, 28rem); margin-block: -1rem -2rem; } & > * { min-inline-size: 0; max-inline-size: 100%; } } }
+    & .ds-one { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 2.5rem; min-block-size: 100cqb; box-sizing: border-box; padding: 1.5rem clamp(1.25rem, 3cqi, 2.875rem) 2rem; & > section { min-inline-size: 0; } & > .ds-one-project { display: flex; flex-direction: column; gap: .875rem; & > canvas { flex: none; inline-size: 100%; block-size: clamp(14rem, 48cqb, 28rem); margin-block: -1rem -2rem; } & > * { min-inline-size: 0; max-inline-size: 100%; } } }
     & .projects-now { margin-block-start: 0 !important; } /* lens-style-allow: over the same in projectsRoom.css */
     & .ds-holds {
       display: flex; flex-direction: column; & > * { flex: none; }

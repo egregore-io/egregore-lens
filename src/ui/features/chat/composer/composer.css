@@ -131,7 +131,7 @@
   }
 
   .lens-composer-input::placeholder {
-    color: var(--lens-text-muted);
+    color: var(--composer-placeholder, var(--lens-text-muted));
   }
 
   .lens-composer-chrome {

@@ -31,7 +31,7 @@
     & > i { grid-row: 1 / 3; display: grid; place-items: center; inline-size: 3.375rem; block-size: 3.375rem; border-radius: 50%; background: var(--ds-1); box-shadow: inset 0 2px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 22px 30px -18px var(--ds-drop); color: var(--lens-text-primary); font-size: 1.5rem; font-weight: 540; letter-spacing: -.03em; & > svg { inline-size: 1.875rem; block-size: 1.875rem; border-radius: 7px; } }
     & > b { align-self: end; padding-block-start: .1875rem; overflow: hidden; color: var(--lens-text-primary); font-size: var(--lens-text-base); font-weight: 540; text-overflow: ellipsis; white-space: nowrap; }
     & > span { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-    & > i + span { grid-row: 1 / 3; align-self: center; }
+    & > span:nth-child(2) { grid-row: 1 / 3; align-self: center; }
     &[data-state="waiting"] { & > i { box-shadow: inset 0 0 0 2px var(--ds-wait), 0 22px 30px -18px var(--ds-drop); } & > span { color: var(--lens-warning-ink); } }
     &:hover { & > i { box-shadow: inset 0 0 0 2px var(--lens-accent); } & > b { text-decoration: underline; text-underline-offset: 3px; } }
     &:focus-visible { outline: 2px solid var(--lens-accent); outline-offset: 3px; border-radius: 14px; }

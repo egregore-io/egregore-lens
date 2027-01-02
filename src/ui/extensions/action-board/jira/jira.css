@@ -72,7 +72,7 @@
   display: grid; grid-template-columns: minmax(8em, 1fr) minmax(0, 2fr); gap: var(--lens-space-3); align-items: center;
   padding: var(--lens-space-3) var(--lens-space-5); min-height: 2.75rem;
 }
-.lens-jira-pairs > div + div { border-top: var(--lens-border-width, 1px) solid var(--lens-border-subtle); }
+.lens-jira-pairs > div:not(:first-child) { border-top: var(--lens-border-width, 1px) solid var(--lens-border-subtle); }
 .lens-jira-pairs dt { color: var(--lens-text-muted); }
 .lens-jira-pairs dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--lens-text-readable, var(--lens-text-primary)); }
 .lens-jira-token { display: inline-flex; align-items: center; gap: var(--lens-space-2); flex-wrap: wrap; }

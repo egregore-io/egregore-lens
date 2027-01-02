@@ -412,8 +412,8 @@
       .lens-composer-status > b { overflow: hidden; color: var(--lens-text-muted); font-weight: 400; text-overflow: ellipsis; }
     }
     .lens-composer-line-says[hidden] { display: none; }
-    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-input::placeholder,
-    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-command-input .lens-composer-input::placeholder { color: transparent; }
+    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-input,
+    .lens-composer-line-says:not(:empty, [hidden]) ~ .lens-composer-command-input .lens-composer-input { --composer-placeholder: transparent; }
 
     .lens-composer-send-slot { position: relative; display: grid; place-items: center; width: 40px; height: 36px; }
     .lens-composer-send { width: 30px; height: 30px; min-width: 0; }

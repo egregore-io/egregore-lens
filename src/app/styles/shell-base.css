@@ -58,6 +58,13 @@
     overflow: hidden;
   }
 
+  /* A menu or a dialog takes the pointer from the page and puts it on the body, where every element would inherit it and be
+     styled anew, when it opens and when it shuts. Here the window keeps it, and a pane over the window catches the clicks. */
+  /* The scroll lock of a dialog sets this. The page never scrolls, so it is always the same, and nothing below hears of it. */
+  body { --removed-body-scroll-bar-size: 0px; }
+  #root { isolation: isolate; pointer-events: auto; }
+  body[style*="pointer-events: none"] > #root::after { content: ""; position: fixed; inset: 0; z-index: 2147483647; }
+
   .lens-app-shell {
     font-size: var(--lens-font-ui-size);
     background: var(--lens-bg-primary);

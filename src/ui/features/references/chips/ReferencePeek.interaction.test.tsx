@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { closeOverlay, openOverlay } from "@/stores/workbench/overlays/overlayStore";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { ReferencePeek, usePeekDiscussion } from "./ReferencePeek";
 
 vi.mock("./peekCards", () => ({
@@ -63,6 +65,21 @@ it("previews a phone row in a sheet, preserves its controls, opens once on doubl
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 const pause = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 430)); });
+
+it("shows no preview of a ticket that has just closed until the pointer moves", async () => {
+  registerOverlay("command-palette", () => null);
+  render(<ReferencePeek anchor="text" label="T-1" target={{ kind: "ticket", alias: "T-1" }} actions={{}}><button>T-1</button></ReferencePeek>);
+  const chip = screen.getByText("T-1");
+  closeOverlay(openOverlay({ kind: "command-palette" }));
+  act(() => chip.focus());
+  fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+  await pause();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.pointerLeave(chip, { pointerType: "mouse" });
+  fireEvent.pointerMove(document.body);
+  fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+  expect(await screen.findByRole("dialog", { name: "T-1" })).toBeTruthy();
+});
 
 it("retains an active discussion across scroll, mouse-out and competing chip hovers", async () => {
   render(<div data-testid="feed" style={{ overflowY: "auto" }}>

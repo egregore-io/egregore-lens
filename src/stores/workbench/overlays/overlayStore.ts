@@ -169,6 +169,29 @@ export function openOverlay(ref: OverlayRef, options?: OpenOverlayOptions): stri
   return id;
 }
 
+let uncovered = false;
+
+function uncover(closed: readonly OverlayInstance[]): void {
+  if (uncovered || typeof window === "undefined" || !closed.some((inst) => inst.band === "modal")) return;
+  uncovered = true;
+  const goOn = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Tab") return;
+    uncovered = false;
+    window.removeEventListener("pointermove", goOn, true);
+    window.removeEventListener("keydown", goOn, true);
+  };
+  window.addEventListener("pointermove", goOn, true);
+  window.addEventListener("keydown", goOn, true);
+}
+
+/**
+ * True from the closing of a modal until the pointer moves or Tab is pressed. What gets the pointer or the focus in
+ * between was not gone to: it only lay under the modal, or had opened it.
+ */
+export function isJustUncovered(): boolean {
+  return uncovered;
+}
+
 /** Remove the overlay with the given id. No-op if absent. */
 export function closeOverlay(id: string, options?: CloseOverlayOptions): void {
   const removed = stack.find((inst) => inst.id === id);
@@ -177,6 +200,7 @@ export function closeOverlay(id: string, options?: CloseOverlayOptions): void {
     skipFocusRestoreIds.add(removed.id);
   }
   stack = stack.filter((inst) => inst.id !== id);
+  uncover([removed]);
   emit();
   if (!options?.skipOnClose) {
     removed.onClose?.();
@@ -194,6 +218,7 @@ export function closeOverlayKind(
     for (const inst of removed) skipFocusRestoreIds.add(inst.id);
   }
   stack = stack.filter((inst) => inst.ref.kind !== kind);
+  uncover(removed);
   emit();
   if (!options?.skipOnClose) {
     for (const inst of removed) inst.onClose?.();
@@ -252,6 +277,7 @@ export function getOverlayIdByKind(kind: OverlayRef["kind"]): string | null {
 export function __resetOverlaysForTest(): void {
   stack = [];
   nextId = 0;
+  uncovered = false;
   listeners.clear();
   skipFocusRestoreIds.clear();
 }

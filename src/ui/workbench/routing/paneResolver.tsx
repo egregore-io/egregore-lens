@@ -104,9 +104,13 @@ function UnknownPane({
   pane: WorkbenchPane;
   paneContributionId: string;
 }) {
+  const reason = pane.extensionId
+    ? `Extension "${pane.extensionId}" (${pane.extensionSurfaceId ?? paneContributionId}) is not loaded.`
+    : `No registered view for "${paneContributionId}".`;
   return (
     <div className="lens-pane-unknown" data-pane-id={paneContributionId} title={pane.title}>
-      This view isn&apos;t available right now.
+      <div>This view isn&apos;t available right now.</div>
+      <div className="lens-surface-missing-reason">{reason}</div>
     </div>
   );
 }

@@ -167,6 +167,16 @@ const compared = new Map<string, Readonly<{ filed: readonly string[]; seen: read
 const SAME_TURN_MS = 30_000;
 /** The IDs Nexus gives a message it finds in the program's own file, when nothing ties it to the one that was sent. */
 export const FOUND_IN_FILE = /^(?:claude|codex|agy)_user[:_]/;
+/** The ID of a message of the person. Some copies carry the one of Lens only as their own. */
+const clientIdOf = (row: NexusConversationRow) => {
+  const message = row.messageId?.trim();
+  return row.clientMessageId?.trim() || (message?.startsWith("lens:nexus:") ? message : "");
+};
+/** The same, but only when it was given at sending. */
+const sendIdOf = (row: NexusConversationRow) => {
+  const id = clientIdOf(row);
+  return FOUND_IN_FILE.test(id) ? "" : id;
+};
 const sideOf = (row: NexusConversationRow) =>
   row.bridgeTurnId?.startsWith("seen-turn-") ? "seen" : row.bridgeTurnId?.startsWith("turn_") ? "filed" : null;
 
@@ -222,7 +232,8 @@ function sameTurns(rows: readonly NexusConversationRow[]): Map<string, string> {
     else if (!row.mine) turn.said.push(words(row));
     else {
       turn.asked.push(row.body);
-      if (row.clientMessageId && !FOUND_IN_FILE.test(row.clientMessageId)) turn.sent.push(row.clientMessageId);
+      const sent = sendIdOf(row);
+      if (sent) turn.sent.push(sent);
     }
   }
   const pairs = new Map<string, string>();
@@ -256,11 +267,10 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
   const pairs = sameTurns(all);
   // A question the proxy saw in the paste envelope of the program, and that stands there without it as well.
   const plainQuestion = (row: Row) => unwrapPastedContent(row.body.includes("\r") ? row.body.replace(/\r\n?/g, "\n") : row.body).trim();
-  const sendId = (row: Row) => row.clientMessageId && !FOUND_IN_FILE.test(row.clientMessageId) ? row.clientMessageId : "";
   const questions = new Map<string, { text: string; id: string }[]>();
   for (const row of rows) {
     if (!row.mine || !saved(row) || row.bridgeTruncated || sideOf(row) !== "filed" || !pairs.has(row.bridgeTurnId!)) continue;
-    questions.set(row.bridgeTurnId!, [...questions.get(row.bridgeTurnId!) ?? [], { text: plainQuestion(row), id: sendId(row) }]);
+    questions.set(row.bridgeTurnId!, [...questions.get(row.bridgeTurnId!) ?? [], { text: plainQuestion(row), id: sendIdOf(row) }]);
   }
   let stretch = 0;
   for (const row of rows) {
@@ -268,7 +278,7 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
       stretch += 1;
       const filed = saved(row) && !row.bridgeTruncated && sideOf(row) === "seen" ? questions.get(pairs.get(row.bridgeTurnId!) ?? "") : undefined;
       const text = filed?.length ? plainQuestion(row) : "";
-      const id = sendId(row);
+      const id = sendIdOf(row);
       const same = filed?.findIndex((one) => one.text === text && one.id === id) ?? -1;
       // Two messages that were sent are two, also with the same words.
       const at = same >= 0 ? same : filed?.findIndex((one) => one.text === text && !(one.id && id)) ?? -1;
@@ -337,7 +347,7 @@ export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[
     if (!row.mine || !row.sessionId || row.tool || row.channel || row.evidence || row.systemLine) continue;
     const pact = row.pactOrder ?? (row.order?.kind === "pact" ? row.order : undefined);
     const message = row.messageId?.trim();
-    const client = row.clientMessageId?.trim() || (message?.startsWith("lens:nexus:") ? message : undefined);
+    const client = clientIdOf(row);
     const bind = (kind: string, id: string) => {
       const key = JSON.stringify([row.sessionId, helperPartitionOf(row), kind, id]);
       const other = owners.get(key);

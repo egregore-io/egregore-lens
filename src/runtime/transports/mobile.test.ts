@@ -752,6 +752,22 @@ describe("mobile transport", () => {
     expect(mobile.getMobileConnectionStatus()).toBe("connected");
   });
 
+  it("hears a refusal whose close event comes after the handshake deadline", async () => {
+    const cache = await import("@/lib/phoneCache");
+    const cleared = vi.spyOn(cache, "wipePhoneCache");
+    void mobile.installMobileTransport();
+    const first = Socket.instances[0]!;
+    await vi.advanceTimersByTimeAsync(3500);
+    first.readyState = 2;
+    await vi.advanceTimersByTimeAsync(1000);
+    first.close(4403);
+    expect(mobile.isMobileAuthRequired()).toBe(true);
+    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    expect(cleared).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(Socket.instances).toHaveLength(1);
+  });
+
   it("matches replies by id, preserves typed errors and rejects plain errors", async () => {
     const socket = await connect();
     const args = { session_id: "s", task_id: "t" };

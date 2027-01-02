@@ -955,6 +955,8 @@ function connect() {
       `mobile WebSocket handshake timed out after ${handshakeMs}ms`,
       { level: "error", details: { connectionId: trace.connectionId } },
     );
+    // One that is closing already brings its own reason, and a refusal must be heard.
+    if (current.readyState > WebSocket.OPEN) return;
     // A dead line can hold back the close event as well: do not wait for it.
     if (socket === current) disconnect(1006);
     current.close();

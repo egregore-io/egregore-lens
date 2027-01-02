@@ -87,6 +87,7 @@ import {
   __resetPluginActivations,
   PluginNavBridge,
   registerManifestPlugins,
+  mountReviewedPlugin,
   useHookRequestPluginActivation,
   type PluginEntries,
 } from "../registerManifestPlugins";
@@ -936,6 +937,24 @@ describe("registerManifestPlugins", () => {
       "lens.nexus:open-manager",
     ]);
     expect(loader).not.toHaveBeenCalled();
+  });
+
+  it("switches an open surface to the new module without waking the retired owner", async () => {
+    const raw = { ...NEXUS_LIKE, id: "lens.testworkspace", capabilities: [],
+      contributes: { surfaces: [NEXUS_LIKE.contributes.surfaces[0]] } };
+    const item = loadManifests(() => [{ folder: raw.id, raw }])[0]!;
+    const workspace = (label: string): LensPlugin => ({
+      activate(ctx) { ctx.surfaces.bind("home", () => <div>{label}</div>); },
+    });
+    const old = await mountReviewedPlugin(item, workspace("Original workspace"), "");
+    const extension = listRegisteredExtensions().find(e => e.id === item.pluginId)!;
+    const Render = extension.surfaces.find(s => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    expect(await screen.findByText("Original workspace")).toBeTruthy();
+    await act(async () => { await old(); });
+    const replacement = await mountReviewedPlugin(item, workspace("Updated workspace"), "");
+    expect(await screen.findByText("Updated workspace")).toBeTruthy();
+    await act(async () => { await replacement(); });
   });
 
   it("lazy-activates on first surface render and renders the bound component", async () => {

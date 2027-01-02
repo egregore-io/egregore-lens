@@ -82,6 +82,31 @@ type SetEnabled = ReturnType<typeof usePlugins>["setEnabled"];
 
 function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: readonly PluginEntry[]; asking: readonly { item: PluginEntry; asked: AskedOf }[]; busy: boolean; decide: Decide; setEnabled: SetEnabled }) {
   const open = useOpenPlugin();
+  const installed = plugins.filter(p => !isCoreModuleId(p.id) && (!p.package || p.package.installed));
+  const available = plugins.filter(p => p.package && !p.package.installed);
+  const cards = (plugins: readonly PluginEntry[]) => <ul className="lens-plugin-grid">
+        {plugins.map((plugin) => {
+          const start = plugin.failed || !plugin.enabled ? undefined : open(plugin.id);
+          return (
+            <li key={plugin.id}>
+              <button type="button" className="lens-plugin-cell" onClick={start ?? (() => openPluginPage(plugin.id))}>
+                <Picture kind="thread" name={plugin.id} className="lens-plugin-picture"><LineDrawing card name={pluginWords(plugin.id)?.drawing ?? "active"} /></Picture>
+                <span className="lens-plugin-name"><PluginIcon id={plugin.id} /><b>{plugin.name}</b></span>
+                <small>{plugin.say}</small>
+                {plugin.package && !plugin.package.installed && <small>{pluginWords(plugin.id)?.may.join(" ")}</small>}
+              </button>
+              <span className="lens-plugin-state">
+                <PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />
+                <RowButton kind="icon" aria-label={`Details of ${plugin.name}`} title="Details" onClick={() => openPluginPage(plugin.id)}><Info aria-hidden="true" /></RowButton>
+              </span>
+            </li>
+          );
+        })}
+      </ul>;
+  const rows = (plugins: readonly PluginEntry[]) => plugins.map((plugin) => (
+    <PhoneRow key={plugin.id} lead={<PluginIcon id={plugin.id} />} title={plugin.name} line={plugin.say}
+      end={<PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />} onPress={() => openPluginPage(plugin.id)} />
+  ));
   const phone = usePhoneLayout();
   return <>
     <PageHead title="Plugins" say="The parts Lens is made of."
@@ -102,33 +127,45 @@ function Overview({ plugins, asking, busy, decide, setEnabled }: { plugins: read
         </section>
       );
     })}
-    {phone ? plugins.map((plugin) => <PhoneRow key={plugin.id} lead={<PluginIcon id={plugin.id} />} title={plugin.name} line={plugin.say}
-      end={<PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />} onPress={() => openPluginPage(plugin.id)} />)
-    : <><RowGroup title="Installed" count={plugins.length} action={<RowButton kind="quiet" onClick={openPluginAccessArea}><Shield aria-hidden="true" />What they may do</RowButton>}>
-      <ul className="lens-plugin-grid">
-        {plugins.map((plugin) => {
-          const start = plugin.failed || !plugin.enabled ? undefined : open(plugin.id);
-          return (
-            <li key={plugin.id}>
-              <button type="button" className="lens-plugin-cell" onClick={start ?? (() => openPluginPage(plugin.id))}>
-                <Picture kind="thread" name={plugin.id} className="lens-plugin-picture"><LineDrawing card name={pluginWords(plugin.id)?.drawing ?? "active"} /></Picture>
-                <span className="lens-plugin-name"><PluginIcon id={plugin.id} /><b>{plugin.name}</b></span>
-                <small>{plugin.say}</small>
-              </button>
-              <span className="lens-plugin-state">
-                <PluginState plugin={plugin} busy={busy} setEnabled={setEnabled} />
-                <RowButton kind="icon" aria-label={`Details of ${plugin.name}`} title="Details" onClick={() => openPluginPage(plugin.id)}><Info aria-hidden="true" /></RowButton>
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-    </RowGroup>
-    <RowGroup title="More plugins" say="Nothing to add yet. Every plugin comes with Lens. New ones will show up here." /></>}
+    {phone ? rows(installed)
+    : <RowGroup title="Installed" count={installed.length} action={<RowButton kind="quiet" onClick={openPluginAccessArea}><Shield aria-hidden="true" />What they may do</RowButton>}>
+      {cards(installed)}
+    </RowGroup>}
+    {available.length ? <RowGroup title="More plugins" count={available.length}>{phone ? rows(available) : cards(available)}</RowGroup>
+      : <RowGroup title="More plugins" say="No more plugins are available right now." />}
   </>;
 }
 
+function PackageControls({ item, run, job }: {
+  item: NonNullable<PluginEntry["package"]>;
+  run: NonNullable<PluginEntry["run"]>;
+  job: PluginEntry["job"];
+}) {
+  const open = useOpenPlugin();
+  const { installed, available, name, id } = item;
+  const change = (action: Parameters<typeof run>[1]) => void run(item, action, () => {
+    const start = open(id);
+    if (!start) throw new Error("Installed, but the workspace could not open.");
+    start();
+  });
+  if (job?.progress) return <span role="status">{job.progress}</span>;
+  const update = installed && available && available.version.localeCompare(installed.version, "en", { numeric: true }) > 0;
+  return <span className="lens-package-controls">
+    {job?.error && <small role="alert" data-tone="bad">{job.error}</small>}
+    {installed ? <>
+      <OnOff label={name + " enabled"} value={installed.enabled} onChange={on => change(on ? "enable" : "disable")} />
+      {installed.pending ? <small role="status">Updates next time Lens starts.</small>
+        : update && <RowButton onClick={() => change("install")}>Update</RowButton>}
+      <RowButton kind="quiet" title="Remove the plugin and keep saved work" onClick={() => change("remove")}>Remove</RowButton>
+    </> : available && <>
+      <RowButton kind="key" aria-label={"Install " + name} onClick={() => change("install")}>Install</RowButton>
+      <small>{(available.size / 1_000_000).toFixed(1)} MB</small>
+    </>}
+  </span>;
+}
+
 function PluginState({ plugin, busy, setEnabled }: { plugin: PluginEntry; busy: boolean; setEnabled: SetEnabled }) {
+  if (plugin.package && plugin.run) return <PackageControls item={plugin.package} run={plugin.run} job={plugin.job} />;
   if (plugin.failed) return <StateWord tone="bad">Did not start</StateWord>;
   if (isCoreModuleId(plugin.id)) return <StateWord>Always on</StateWord>;
   return (
@@ -242,7 +279,7 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
             </SettingLine>
           );
         })}
-        {words ? <SettingLine label="Made by">Egregore, comes with Lens</SettingLine> : null}
+        {words ? <SettingLine label="Made by">{plugin.package ? "Egregore, installed separately" : "Egregore, comes with Lens"}</SettingLine> : null}
       </RowGroup>
     </div>
   );
@@ -251,7 +288,7 @@ function OnePlugin({ plugin, plugins, loaded, busy, decide, setEnabled, onBack, 
 const Lines = ({ lines }: { lines: readonly string[] }) => <ul className="lens-plugin-lines">{lines.map((line) => <li key={line}>{line}</li>)}</ul>;
 
 function Access({ plugins, busy, decide }: { plugins: readonly PluginEntry[]; busy: boolean; decide: Decide }) {
-  const quiet = plugins.filter((plugin) => !plugin.asks.length);
+  const quiet = plugins.filter((plugin) => !plugin.asks.length && !isCoreModuleId(plugin.id));
   const phone = usePhoneLayout();
   const title = "What plugins may do", say = "What they ask of each other. Nothing happens until you allow it.";
   return <>

@@ -1,4 +1,5 @@
 import { useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { registeredExtensionIsDisabled, registeredExtensionsRevision, subscribeRegisteredExtensions } from "@/stores/extensions/extensionHost";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { PluginFileEditorWholeScreenDeclaration } from "@/plugin/manifest";
 
@@ -187,7 +188,9 @@ export function getFileEditorForPath(
   if (!ext) return null;
   const id = extensionIndex.get(ext);
   if (!id) return null;
-  return registrationsById.get(id) ?? null;
+  const editor = registrationsById.get(id);
+  if (editor?.pluginId && registeredExtensionIsDisabled(editor.pluginId)) return null;
+  return editor ?? null;
 }
 
 export function subscribeFileEditors(listener: () => void): () => void {
@@ -204,6 +207,7 @@ export function getFileEditorsVersion(): number {
 export function useFileEditorForPath(
   path: string | null | undefined,
 ): SeatedFileEditorRegistration | null {
+  useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
   useSyncExternalStore(
     subscribeFileEditors,
     getFileEditorsVersion,

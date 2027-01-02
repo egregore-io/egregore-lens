@@ -1,3 +1,4 @@
+import { useReviewedList, type PackageEntry } from "./reviewedList";
 import { humanPluginName } from "@/lib/humanLabels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getPluginInteropManagement } from "@/plugin/interop";
@@ -51,6 +52,9 @@ export type Asked = Readonly<{
 }>;
 export type AskedOf = Readonly<{ id: string; name: string; things: readonly Asked[] }>;
 export type PluginEntry = Readonly<{
+  package?: PackageEntry;
+  job?: { progress?: string; error?: string };
+  run?: ReturnType<typeof useReviewedList>["run"];
   id: string;
   name: string;
   say: string;
@@ -128,6 +132,7 @@ export function usePlugins(): {
   retry: () => void;
 } {
   const management = useMemo(() => getPluginInteropManagement(), []);
+  const reviewed = useReviewedList();
   const revision = useSyncExternalStore(subscribeRegisteredExtensions, registeredExtensionsRevision, registeredExtensionsRevision);
   const { data, error, busy } = useSyncExternalStore(subscribe, () => state, () => state);
   useEffect(() => { void read(); }, [revision]);
@@ -141,12 +146,15 @@ export function usePlugins(): {
 
   const plugins = useMemo(() => {
     const catalog = data?.catalog ?? [];
-    const nameOf = (id: string) => humanPluginName(catalog.find((entry) => entry.pluginId === id)?.name ?? listRegisteredExtensions().find((entry) => entry.id === id)?.name, id);
+    const nameOf = (id: string) => pluginWords(id)?.displayName ?? humanPluginName(catalog.find((entry) => entry.pluginId === id)?.name ?? listRegisteredExtensions().find((entry) => entry.id === id)?.name, id);
     const known = new Map<string, { id: string; name: string; description: string }>();
     for (const extension of listRegisteredExtensions()) if (extension.id !== "lens.chat") known.set(extension.id, extension);
     for (const entry of catalog) if (!known.has(entry.pluginId)) known.set(entry.pluginId, { id: entry.pluginId, name: entry.name, description: getRegisteredPluginManifest(entry.pluginId)?.description ?? "" });
+    known.delete("lens.ext.build-queue");
+    for (const pkg of reviewed.packages) known.set(pkg.id, { id: pkg.id, name: pkg.name, description: "" });
     return inPluginOrder([...known.values()]).map(({ id, name, description }): PluginEntry => {
       const entry = catalog.find((item) => item.pluginId === id);
+      const pkg = reviewed.packages.find(item => item.id === id);
       const words = pluginWords(id);
       const asks: AskedOf[] = [];
       if (entry) for (const providerId of providersOf(entry, catalog)) {
@@ -180,17 +188,20 @@ export function usePlugins(): {
       });
       return {
         id,
-        name,
+        name: words?.displayName ?? name,
+        package: pkg,
+        job: reviewed.jobs[id],
+        run: reviewed.run,
         say: words?.say ?? description,
-        version: entry?.version ?? null,
+        version: pkg?.installed?.version ?? entry?.version ?? null,
         failed: entry?.status === "failed",
-        enabled: !registeredExtensionIsDisabled(id),
+        enabled: pkg ? !!pkg.installed?.enabled : !registeredExtensionIsDisabled(id),
         asks,
       };
     });
   // The registry is read through its revision.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, management, revision]);
+  }, [data, management, revision, reviewed.packages, reviewed.jobs]);
 
   const setEnabled = async (pluginId: string, enabled: boolean) => {
     set({ busy: true, error: null });
@@ -228,7 +239,7 @@ export function usePlugins(): {
     await read();
     set({ busy: false, ...(failed ? { error: "This could not be saved. Try again." } : {}) });
   };
-  return { plugins, loaded: data !== null, error, busy, decide, setEnabled, retry: () => void read() };
+  return { plugins, loaded: data !== null, error: reviewed.problem || error, busy, decide, setEnabled, retry: () => { reviewed.retry(); void read(); } };
 }
 
 /** What nobody has decided yet and can be allowed. */

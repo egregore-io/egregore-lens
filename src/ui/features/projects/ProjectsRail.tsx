@@ -297,6 +297,7 @@ export function ProjectsRail({
     Boolean(nexusShortcut || getExtensionSurface("lens.nexus", "nexus"));
   // The left drawer of the phone shows the chats; its pill "Workspace" turns it to everything else.
   const phoneChats = nexusAvailable && !phoneWorkspace;
+  const projectsAvailable = !registeredExtensionIsDisabled("lens.projects");
   const actionBoardAvailable =
     !registeredExtensionIsDisabled("lens.action-board") &&
     Boolean(
@@ -815,7 +816,7 @@ export function ProjectsRail({
       ),
     });
   }
-  plugins.set("lens.projects", { label: "Projects", content: projectTab() });
+  if (projectsAvailable) plugins.set("lens.projects", { label: "Projects", content: projectTab() });
   for (const { extension, rail: section } of inlineRailSections) {
     if (!plugins.has(extension.id))
       plugins.set(extension.id, {
@@ -841,7 +842,7 @@ export function ProjectsRail({
   );
   const foldedPlaces: { places: FoldedPlace[]; pinned: FoldedPlace[] } = {
     places: [
-      {
+      ...(projectsAvailable ? [{
         id: "lens.projects",
         label: "Projects",
         icon: "projects",
@@ -859,7 +860,7 @@ export function ProjectsRail({
             {render}
           </ProjectsNeedsBadge>
         ),
-      },
+      } satisfies FoldedPlace] : []),
       {
         id: "lens.nexus",
         label: "Nexus",
@@ -966,14 +967,14 @@ export function ProjectsRail({
                   openActionBoard();
                 },
               }] : []),
-              {
+              ...(projectsAvailable ? [{
                 id: "projects", label: "Projects", icon: <FolderKanban />,
                 current: !shell.peek && !phoneFilesActive && projectsConsoleActive,
                 onPress: () => {
                   requestNarrowRightRailHide();
                   openProjectsCenter(null);
                 },
-              },
+              }] : []),
             ]} />
           </div>,
           document.body,
@@ -1058,12 +1059,12 @@ export function ProjectsRail({
                   ...(actionBoardAvailable && {
                     board: { current: actionBoardActive, open: openActionBoard },
                   }),
-                  projects: {
+                  ...(projectsAvailable && { projects: {
                     count: rail.projects.length,
                     waiting: needs > 0,
                     current: activeMainSurface?.extensionId === "lens.projects",
                     open: () => openProjectsCenter(null),
-                  },
+                  } }),
                   files: { current: editorActive, open: openEditor },
                   browser: {
                     current: activeMainSurface?.kind === "browser",
@@ -1198,7 +1199,7 @@ export function ProjectsRail({
                 : undefined
             }
             blocks={workspaceBlocks}
-            projects={{
+            projects={projectsAvailable ? {
               items: rail.projects,
               activeId: activeProject?.id ?? null,
               loading: !rail.projectsInventoryWitness.current && !rail.projectsError,
@@ -1206,14 +1207,14 @@ export function ProjectsRail({
               list: openCenter && !rail.projectsError
                 ? <ProjectsCenterList paneId={openCenter} onOpen={(projectId) => openProjectsCenter(projectId)} onChosen={finishNarrowNav} /> : undefined,
               folded: openCenter ? (instead) => <ProjectsRoomFigures paneId={openCenter} instead={instead} /> : undefined,
-            }}
+            } : undefined}
             launcher={
               <>
                 <nav
                   className="lens-rl-nav"
                   aria-label="Primary"
                 >
-                  <ProjectsNeedsBadge
+                  {projectsAvailable && <ProjectsNeedsBadge
                     homePaneId={
                       rail.projectsHomeActive ? activeMainSurfaceId : null
                     }
@@ -1253,7 +1254,7 @@ export function ProjectsRail({
                         ) : null}
                       </button>
                     )}
-                  </ProjectsNeedsBadge>
+                  </ProjectsNeedsBadge>}
                   {egregoreChatEnabled && (
                     <button
                       type="button"

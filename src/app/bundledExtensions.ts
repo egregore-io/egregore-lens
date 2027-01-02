@@ -28,3 +28,8 @@ export const bundledExtensions: RegisteredExtension[] = [
 // P1-7 — manifest-fed plugins (plugins/<id>/lens-plugin.json). The hand-wired
 // list above migrates onto this path in wave 2 and then gets DELETED.
 registerManifestPlugins();
+
+if (typeof window !== "undefined" && window.lensElectron?.reviewedUI) {
+  void import("@/plugin/runtime/reviewedWindows").then(module => module.followReviewedPlugins())
+    .catch(error => console.error("Could not open the installed plugin list", error));
+}

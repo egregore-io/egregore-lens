@@ -1780,6 +1780,32 @@ function assertWorkbenchMainFrame(event, what) {
   }
 }
 
+let reviewedPlugins;
+const observingPluginActivity = new WeakSet();
+ipcMain.handle("lens:reviewed-ui", (event, action, id, arg) => {
+  assertWorkbenchMainFrame(event, "manage plugins");
+  const folder = (!app.isPackaged && process.env.LENS_TEST_PLUGIN_CATALOG) ||
+    path.join(process.resourcesPath, "reviewed-plugins");
+  // When launched by entry file Electron reports its own version, not the Lens version.
+  const lensVersion = app.isPackaged ? app.getVersion() : require("../package.json").version;
+  reviewedPlugins ??= loadDiscussionsHost().reviewedHost(resolveLensDataHome(), lensVersion, folder, changed => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (workbenchWindows.has(win.webContents)) sendToWindow(win, "lens:reviewed-changed", changed);
+    }
+  });
+  const sender = event.sender;
+  const key = sender.id;
+  if (!observingPluginActivity.has(sender)) {
+    observingPluginActivity.add(sender);
+    sender.once("destroyed", () => reviewedPlugins.closed(key));
+    sender.on("render-process-gone", () => reviewedPlugins.closed(key));
+    sender.on("did-start-navigation", (_, _url, sameDocument, main) => {
+      if (main && !sameDocument) reviewedPlugins.closed(key);
+    });
+  }
+  return reviewedPlugins.request(key, action, id, arg);
+});
+
 /** One stored version of a mock-up, from the reviews that count now. */
 async function storedMockup(file, review) {
   if (await discussions.on()) return readSharedMockupVersion(file, await discussions.reviewOf(file, review), discussions.reviewContent);

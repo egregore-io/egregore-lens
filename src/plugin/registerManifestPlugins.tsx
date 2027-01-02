@@ -1483,10 +1483,14 @@ function buildCtx(
   return ctx;
 }
 
+// Open surfaces can observe idle during unregister and try to wake their old module.
+const retiredEntries = new WeakSet<PluginEntries>();
+
 async function ensureActivated(
   manifest: PluginManifest,
   entries: PluginEntries,
 ): Promise<void> {
+  if (retiredEntries.has(entries)) return;
   const current = getActivation(manifest.id);
   if (current.status === "ready" || current.status === "loading") return;
   const generation = {};
@@ -3749,4 +3753,29 @@ export function __resetPluginActivations(): void {
   activationGenerations.clear();
   activations.clear();
   resetPluginActivationSnapshots();
+}
+
+/** Publish a managed UI through the same gate and owner cleanup as a bundled pane. */
+export async function mountReviewedPlugin(item: LoadedPluginManifest, plugin: LensPlugin, logo: string) {
+  const { pluginId: id, manifest } = item;
+  if (!manifest || registeredManifests.has(id) || listRegisteredExtensions().some(ext => ext.id === id))
+    throw new Error("Invalid or conflicting plugin: " + id);
+  const entries = { [id]: async () => ({ default: plugin }) };
+  const result = registerManifestPlugins({
+    manifests: [item], entries, logoAssets: { ["../../plugins/" + id + "/assets/logo.svg"]: logo },
+  });
+  if (!result.registered.includes(id)) throw new Error(result.failed[0]?.error ?? "Plugin registration failed");
+  async function release() {
+    if (registeredManifests.get(id)?.entries !== entries) return;
+    retiredEntries.add(entries);
+    registeredManifests.delete(id);
+    await unregisterExtension(id);
+  }
+  await ensureActivated(manifest, entries);
+  const state = getActivation(id);
+  if (state.status === "error") {
+    await release();
+    throw new Error(state.error);
+  }
+  return release;
 }

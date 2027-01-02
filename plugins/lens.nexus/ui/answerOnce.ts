@@ -163,6 +163,58 @@ function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] 
 const compared = new Map<string, Readonly<{ filed: readonly string[]; seen: readonly string[]; copies: readonly boolean[] }>>();
 const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((text, at) => text === b[at]);
 
+/** The proxy and the program's file may begin the same turn this far apart. */
+const SAME_TURN_MS = 30_000;
+const sideOf = (row: NexusConversationRow) =>
+  row.bridgeTurnId?.startsWith("seen-turn-") ? "seen" : row.bridgeTurnId?.startsWith("turn_") ? "filed" : null;
+
+type SavedTurn = { id: string; lane: string; began: number; asked: string[]; calls: Set<string>; said: NexusConversationRow[] };
+
+/** What was decided before about two turns, by their IDs and how much of them there was. */
+const decided = new Map<string, boolean>();
+
+/** Whether two saved turns are one: the same question, or the same step or long answer. */
+function isSameTurn(filed: SavedTurn, seen: SavedTurn): boolean {
+  const key = [filed, seen].map((turn) => [turn.id, turn.asked.length, turn.calls.size, turn.said.length].join()).join(" ");
+  let same = decided.get(key);
+  if (same === undefined) {
+    const [asked, wrapped] = [filed, seen].map((turn) => turn.asked.join(" ").replace(/\s+/g, " ").trim()) as [string, string];
+    const long = (turn: SavedTurn) => turn.said.map(words).filter((text) => text.length >= LONG_ENOUGH);
+    const texts = new Set(long(seen));
+    // The proxy sees the question with what the program wrapped around it.
+    same = (asked !== "" && wrapped !== "" && (wrapped.includes(asked) || asked.includes(wrapped))) ||
+      [...filed.calls].some((call) => seen.calls.has(call)) || long(filed).some((text) => texts.has(text));
+    if (decided.size > 2000) decided.clear();
+    decided.set(key, same);
+  }
+  return same;
+}
+
+/** Each saved turn of one side with its copy on the other, both ways. One turn has one copy, the nearest in time. */
+function sameTurns(rows: readonly NexusConversationRow[]): Map<string, string> {
+  const turns = { seen: new Map<string, SavedTurn>(), filed: new Map<string, SavedTurn>() };
+  for (const row of rows) {
+    const side = sideOf(row);
+    if (!side || !saved(row)) continue;
+    const id = row.bridgeTurnId!;
+    let turn = turns[side].get(id);
+    if (!turn) turns[side].set(id, turn = { id, lane: helperPartitionOf(row), began: row.when, asked: [], calls: new Set(), said: [] });
+    turn.began = Math.min(turn.began, row.when);
+    if (row.tool) turn.calls.add(row.tool.id);
+    else if (row.mine) turn.asked.push(row.body);
+    else turn.said.push(row);
+  }
+  const pairs = new Map<string, string>();
+  const seenTurns = [...turns.seen.values()];
+  for (const filed of turns.filed.values()) {
+    const away = (turn: SavedTurn) => Math.abs(turn.began - filed.began);
+    const copy = seenTurns.filter((seen) => away(seen) <= SAME_TURN_MS && seen.lane === filed.lane && !pairs.has(seen.id))
+      .sort((a, b) => away(a) - away(b)).find((seen) => isSameTurn(filed, seen));
+    if (copy) pairs.set(filed.id, copy.id).set(copy.id, filed.id);
+  }
+  return pairs;
+}
+
 /** An answer can be recorded twice: as the proxy saw it, and again from the program's own file, which
  * may join several texts into one. What the proxy has is drawn, and of the file only what it lacks.
  * Words that were said twice stay twice. A step is the same one when its call has the same ID. */
@@ -188,12 +240,19 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
     }
     lanes = new Map();
   };
+  const pairs = sameTurns(rows);
+  let since = new Set<string>();
   for (const row of rows) {
-    if (row.mine) { compare(); continue; }
-    const turn = row.bridgeTurnId;
-    if (!turn || !saved(row)) continue;
-    const side = turn.startsWith("seen-turn-") ? "seen" : turn.startsWith("turn_") ? "filed" : null;
-    if (!side) continue;
+    const turn = row.bridgeTurnId ?? "";
+    if (row.mine) {
+      // The second copy of a turn brings its question along. It is no new question.
+      if (!saved(row) || !since.has(pairs.get(turn) ?? "")) { compare(); since = new Set(); }
+      since.add(turn);
+      continue;
+    }
+    const side = sideOf(row);
+    if (!side || !saved(row)) continue;
+    since.add(turn);
     if (row.tool) {
       const key = `${helperPartitionOf(row)} ${row.tool.id}`;
       steps.set(key, { ...steps.get(key), [side]: row });

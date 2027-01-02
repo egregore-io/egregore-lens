@@ -179,6 +179,16 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   expect(recordedOnce([...fast, row("thought-2", "turn_8eb181bb", "I look.", { channel: "reasoning" }), read("step-2", "turn_8eb181bb", "call-1"),
     read("another", "turn_8eb181bb", "call-2"), row("red-2", "turn_8eb181bb", "Red receipt")]).map((one) => one.key))
     .toEqual([...fast.map((one) => one.key), "another"]);
+  // Both copies bring the question, the proxy's with the wrapping of the program. The same question and answer a minute later stay.
+  const asked = (key: string, turn: string, body: string, when: number) => row(key, turn, body, { mine: true, when });
+  const pair = (at: number, when: number) => [
+    asked(`sent-${at}`, `turn_${at}`, "Ready?", when), row(`reply-${at}`, `turn_${at}`, "Yes.", { when: when + 12_000 }),
+    asked(`wrapped-${at}`, `seen-turn-${at}`, "<request> Ready? </request>", when + 10_000), row(`seen-reply-${at}`, `seen-turn-${at}`, "Yes.", { when: when + 12_000 }),
+  ];
+  expect(recordedOnce([...pair(1, 1_000), ...pair(2, 61_000)]).map((one) => one.key))
+    .toEqual(["sent-1", "wrapped-1", "seen-reply-1", "sent-2", "wrapped-2", "seen-reply-2"]);
+  const [sent, reply] = pair(3, 1_000);
+  const other = [sent!, reply!, asked("else", "seen-turn-4", "Done?", 11_000), row("else-reply", "seen-turn-4", "Yes.", { when: 12_000 })];
   const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
   const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
   const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];
@@ -188,7 +198,7 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const indented = [row("outside", "seen-turn-ef4e6ad7", code[0]!), row("inside", "turn_8eb181bb", code[1]!)];
   const branched = [row("if", "seen-turn-ef4e6ad7", "if ready:\n    send()"), row("after", "seen-turn-ef4e6ad7", "close()"),
     row("within", "turn_8eb181bb", "if ready:\n    send()\n    close()")];
-  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, branched]) {
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, branched, other]) {
     expect(recordedOnce(rows)).toBe(rows);
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);

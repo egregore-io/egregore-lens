@@ -179,7 +179,9 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const opposite = [row("no", "seen-turn-ef4e6ad7", `un${approved}`), row("yes", "turn_8eb181bb", approved)];
   const code = ["if done:\n    write()\nclose()", "if done:\n    write()\n    close()"].map((end) => `${approved}\n${end}`);
   const indented = [row("outside", "seen-turn-ef4e6ad7", code[0]!), row("inside", "turn_8eb181bb", code[1]!)];
-  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented]) {
+  const joined = [row("if", "seen-turn-ef4e6ad7", "if ready:\n    send()"), row("after", "seen-turn-ef4e6ad7", "close()"),
+    row("within", "turn_8eb181bb", "if ready:\n    send()\n    close()")];
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, joined]) {
     expect(recordedOnce(rows)).toBe(rows);
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);

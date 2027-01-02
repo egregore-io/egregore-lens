@@ -106,7 +106,7 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
 
 /** Which texts of the program's file the proxy has too. Each text of the proxy stands for one copy. */
 function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] {
-  const plain = (body: string) => body.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+  const plain = (body: string) => body.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").replace(/^\n+|\n+$/g, "");
   const texts = seen.map(plain);
   /** Where a text of the proxy is used up already, as [from, to]. */
   const taken: [number, number][][] = texts.map(() => []);
@@ -126,9 +126,15 @@ function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] 
       const to = from + (whole ? tail.length : rest.length);
       if (!isFree(at, from, to)) return null;
       parts.push([at, from, to]);
-      // Where two texts of the proxy meet, the file may have a break or none.
-      rest = whole ? rest.slice(tail.length).trimStart() : "";
+      rest = whole ? rest.slice(tail.length) : "";
       if (!rest) return parts;
+      // Where two texts of the proxy meet, the file may have a break or a space. What is indented stays so.
+      const next = texts.slice(at + 1).find(Boolean);
+      if (!next) return null;
+      const gap = ["", " ", /^\n*/.exec(rest)![0]].find((one) =>
+        rest.startsWith(one) && (rest.slice(one.length).startsWith(next) || next.startsWith(rest.slice(one.length))));
+      if (gap === undefined) return null;
+      rest = rest.slice(gap.length);
     }
     return null;
   };

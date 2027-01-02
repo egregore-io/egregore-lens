@@ -2149,8 +2149,11 @@ export class BridgeHistoryController {
         // unconfirmed snapshot turns (`live.snapshot.openTurns` and `session.history.openTurn`).
         // They stay marked unsaved in turn order until confirmed complete & non-dropped by ID.
         const reader = this.hub.openSessionReader(current.agentId, current.sessionId);
+        reader.noteRecordedTurns(current.turns);
         this.hub.confirmPactSessionAndApplySnapshot(current.agentId, current.sessionId);
-        if (parsed.openTurn?.frames.length) {
+        const open = parsed.openTurn;
+        const shown = open && (!open.ended || (open.turnId && reader.hasTableTurn(open.turnId)) || !reader.isRecorded(open));
+        if (shown && parsed.openTurn?.frames.length) {
           for (const frame of parsed.openTurn.frames) {
             reader.ingest(frame, "snapshot");
           }
@@ -2167,6 +2170,9 @@ export class BridgeHistoryController {
         // Sync saved PACT turns into the additive BridgeTurnTable and prune ONLY turns
         // confirmed complete and non-dropped by ID (never by clock/time).
         this.syncHistoryTurnsIntoTable(current, current.turns, { evict: true });
+        // A turn the record has only in part is completed by what Nexus still holds of it.
+        this.hub.confirmPactSessionAndApplySnapshot(current.agentId, current.sessionId);
+        reader.dropRecordedPreviews();
         this.hub.pruneStaleLiveTurns(
           current.agentId,
           current.sessionId,

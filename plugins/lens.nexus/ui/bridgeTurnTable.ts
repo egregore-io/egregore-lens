@@ -483,7 +483,7 @@ function asFiniteNum(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
-function asTimestampMs(v: unknown): number {
+export function asTimestampMs(v: unknown): number {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string") {
     const parsed = Date.parse(v);
@@ -704,6 +704,26 @@ export const BRIDGE_TURN_TABLE_DEFAULT_LIMIT = 300;
 export const BRIDGE_TURN_TABLE_LARGE_LIMIT = 1200;
 export const BRIDGE_TURN_TABLE_MAX_EVICTED_IDS = 2048;
 const BRIDGE_TURN_TABLE_MAX_BOOT_SCOPES = 16;
+
+type FinishedMessage = { kind: string; text: string; truncated: boolean };
+
+/** What a person reads of a turn, one entry for each message and step. Notices are not messages. */
+function finishedMessages(turn: RenderedTurn): FinishedMessage[] {
+  const out: FinishedMessage[] = [];
+  for (const segment of turn.segments) {
+    if (segment.kind === "hole" || segment.systemLine || segment.turnFailed) continue;
+    const text = segment.tool ? segment.tool.result : segment.text;
+    if (!segment.tool && !text.trim()) continue;
+    const kind = segment.tool ? `tool:${segment.tool.id}` : `${segment.role}:${segment.channel ?? "text"}`;
+    const last = out.at(-1);
+    // The parts of one answer stand in one row.
+    if (last && !segment.tool && segment.role === "assistant" && last.kind === kind) {
+      last.text += text;
+      last.truncated ||= segment.truncated;
+    } else out.push({ kind, text, truncated: segment.truncated });
+  }
+  return out;
+}
 
 export class BridgeTurnTable {
   private readonly agentId: string;
@@ -1283,6 +1303,19 @@ export class BridgeTurnTable {
     }
 
     return pruned;
+  }
+
+  /** Drops ended turns of the live stream that the record has under another ID. */
+  dropFinishedPreviews(isRecorded: (turn: RenderedTurn) => boolean): number {
+    let dropped = 0;
+    for (const [turnId, turn] of [...this.turns]) {
+      if (turn.saved || !turn.ended || this.hasPactPiece(turn) || !isRecorded(this.renderInternalTurn(turn))) continue;
+      this.turns.delete(turnId);
+      this.earlyCompleteTurnIds.delete(turnId);
+      this.rememberEvictedTurn(turn);
+      dropped++;
+    }
+    return dropped;
   }
 
   private getOrCreateTurn(turnId: string, startedAt: number, step: number | null, bootId = ""): InternalTurn {
@@ -3114,6 +3147,44 @@ export class BridgeTurnTable {
     }
 
     return changed;
+  }
+
+  /**
+   * Counts the finished messages shown for a saved turn against the record and compares them.
+   * Nothing happens when they are equal. Otherwise this one turn is taken from the record as it
+   * stands there; its rows keep their keys, so only a row that differs is drawn again.
+   */
+  matchRecord(historyTurn: TurnTableHistoryTurn): { shown: number; recorded: number } | null {
+    if (historyTurn.complete !== true || typeof historyTurn.finalizedAt !== "number" || historyTurn.dropped ||
+        historyTurn.continuesBefore || historyTurn.continuesAfter) return null;
+    const turn = this.turns.get(historyTurn.turnId.trim());
+    if (!turn?.saved) return null;
+    const record = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId, includeHelpers: this.includeHelpers });
+    record.addHistoryTurn(historyTurn);
+    const saved = record.turns.get(turn.turnId);
+    if (!saved) return null;
+    const rendered = this.renderInternalTurn(saved);
+    // A record with missing steps must not take away what is on screen.
+    if (rendered.holes.length) return null;
+    const shown = finishedMessages(this.renderInternalTurn(turn));
+    const recorded = finishedMessages(rendered);
+    const same = shown.length === recorded.length && recorded.every((message, at) => {
+      const other = shown[at]!;
+      // A long text comes shortened from the record, and may have been opened in full here.
+      return other.kind === message.kind &&
+        (other.text === message.text || (message.truncated && other.text.length >= message.text.length));
+    });
+    if (same) return null;
+    for (const [key, piece] of turn.unsequenced) {
+      if (piece.source !== "pact" && (piece.systemLine || piece.turnFailed)) saved.unsequenced.set(key, piece);
+    }
+    saved.orderIndex = turn.orderIndex;
+    saved.startedAt = turn.startedAt;
+    saved.firstStep = turn.firstStep;
+    saved.lastStep = turn.lastStep;
+    saved.stepsByBoot = turn.stepsByBoot;
+    this.turns.set(turn.turnId, saved);
+    return { shown: shown.length, recorded: recorded.length };
   }
 
   private hasCrossBootStepReset(list: readonly InternalTurn[]): boolean {

@@ -10431,3 +10431,160 @@ it.each([false, true])("recovers a late gap in 639 pieces (ended before commit: 
     vi.useRealTimers();
   }
 });
+
+it("shows a restored chat once when Nexus still holds its last turn under another ID, and a running turn beside it", async () => {
+  const said = (id: string, role: "user" | "assistant", text: string, seq: number) => ({
+    id, ordinal: seq, role, blocks: [{ blockId: `${id}:0`, type: "text", pieceSeq: seq, text, finished: true, createdAt: 1000 + seq }],
+  });
+  const recorded = (turnId: string, startedAt: number) => ({
+    turnId, complete: true, startedAt, finalizedAt: startedAt + 10,
+    messages: [said(`${turnId}-q`, "user", "Reply only peach", 1), said(`${turnId}-a`, "assistant", "peach", 2)],
+  });
+  const startOf: Record<string, number> = { turn_ended: 1000, turn_ends_later: 2000, turn_unrecorded: 2500, turn_running: 3000 };
+  const piece = (turnId: string, pieceSeq: number, pieceKind: string, payload: Record<string, unknown>) => ({
+    event: "live.piece", bootId: "boot_back", liveSeq: pieceSeq, agentId: "a_back", sessionId: "s_back", step: 1,
+    occurredAt: startOf[turnId]! + pieceSeq, data: { pieceKind, turnId, pieceSeq, payload },
+  });
+  const held = (turnId: string, ended: boolean, frames: unknown[]) =>
+    ({ agentId: "a_back", sessionId: "s_back", turnId, startedAt: startOf[turnId], ended, frames });
+  const mock = createMockTransport({
+    onRequest: async () => ({
+      sessionId: "s_back", agentId: "a_back", livePosition: { bootId: "boot_back", liveSeq: 9 },
+      recordingSource: "pact", recordingSourceVersion: 1,
+      // The person asked the same thing twice: both stay.
+      turns: [recorded("seen-turn-second", 2000), recorded("seen-turn-first", 1000)], hasMore: false, nextBefore: null,
+    }),
+  });
+  const hub = new BridgeLiveHub(mock.transport);
+  const history = new BridgeHistoryController(hub);
+  history.start();
+  hub.start();
+  mock.emitRef.current?.({ type: "status", status: { available: true, daemonBootId: "boot_back", capabilities: ["history", "live_wal"] } });
+  mock.emitRef.current?.({
+    type: "subscribed", daemonBootId: "boot_back", replay: [],
+    snapshot: { event: "live.snapshot", bootId: "boot_back", data: { openTurns: [
+      held("turn_ended", true, [piece("turn_ended", 1, "user_input", { text: "Reply only peach" }), piece("turn_ended", 2, "text", { text: "peach" })]),
+      held("turn_ends_later", false, [piece("turn_ends_later", 1, "text", { text: "peach" })]),
+      held("turn_unrecorded", true, [piece("turn_unrecorded", 1, "text", { text: "Not in the record" })]),
+      held("turn_running", false, [piece("turn_running", 1, "text", { text: "Still writing" })]),
+    ] } },
+  });
+  mock.emitRef.current?.({ type: "event", event: "live.piece", data: piece("turn_ends_later", 2, "turn_end", { status: "completed" }) });
+  const close = history.openSession("a_back", "s_back");
+  try {
+    await vi.waitFor(() => expect(history.sessionState("a_back", "s_back")?.status).toBe("ready"));
+    expect(history.rowsForSession("a_back", "s_back", { author: "worker", me: "operator" })?.map((row) => row.body))
+      .toEqual(["Reply only peach", "peach", "Reply only peach", "peach", "Not in the record", "Still writing"]);
+  } finally {
+    close();
+    history.stop();
+    hub.stop();
+  }
+});
+
+it("counts a finished turn against its record, and loads again only the one that differs", async () => {
+  const block = (turnId: string, seq: number, text: string, more = {}) => ({
+    blockId: `${turnId}:${seq}`, type: "text", pieceSeq: seq, text, finished: true, createdAt: seq, ...more,
+  });
+  const turn = (turnId: string, startedAt: number, blocks: unknown[]) => ({
+    turnId, complete: true, startedAt, finalizedAt: startedAt + 1,
+    messages: blocks.map((one, i) => ({ id: `${turnId}-${i}`, ordinal: i, role: i ? "assistant" : "user", blocks: [one] })),
+  });
+  const long = "A long answer that was opened in full";
+  const question = (turnId: string) => block(turnId, 1, "Question");
+  let recorded = [
+    turn("lost", 4000, [question("lost"), block("lost", 2, "Middle"), block("lost", 3, "End")]),
+    turn("doubled", 3000, [question("doubled"), block("doubled", 2, "Answer "), block("doubled", 3, "Answer ")]),
+    turn("opened", 2000, [question("opened"), block("opened", 2, long)]),
+    turn("same", 1000, [question("same"), block("same", 2, "Fine")]),
+  ];
+  const mock = createMockTransport({
+    onRequest: async () => ({ sessionId: "s_count", agentId: "a_count", livePosition: { bootId: "boot_count", liveSeq: 1 },
+      recordingSource: "pact", recordingSourceVersion: 1, turns: recorded, hasMore: false, nextBefore: null }),
+  });
+  const hub = new BridgeLiveHub(mock.transport);
+  const history = new BridgeHistoryController(hub);
+  history.start();
+  hub.start();
+  mock.connect("boot_count");
+  const close = history.openSession("a_count", "s_count");
+  const rows = () => history.rowsForSession("a_count", "s_count", { author: "worker", me: "operator" }) ?? [];
+  try {
+    await vi.waitFor(() => expect(rows().map((row) => row.body)).toContain("Answer Answer "));
+    const keys = rows().map((row) => row.key);
+    recorded = [
+      // The record misses a step: what is on screen stays.
+      turn("lost", 4000, [question("lost"), block("lost", 3, "End")]),
+      turn("doubled", 3000, [question("doubled"), block("doubled", 2, "Answer ")]),
+      turn("opened", 2000, [question("opened"), block("opened", 2, "A long", { truncated: true })]),
+      turn("same", 1000, [question("same"), block("same", 2, "Fine")]),
+    ];
+    await history.retry("a_count", "s_count");
+    expect(rows().map((row) => row.body))
+      .toEqual(["Question", "Fine", "Question", long, "Question", "Answer ", "Question", "MiddleEnd"]);
+    expect(rows().map((row) => row.key)).toEqual(keys);
+  } finally {
+    close();
+    history.stop();
+    hub.stop();
+  }
+});
+
+it.each([
+  ["a saved question alone", [["Reply only peach", null]], [[1000, "Reply only peach", "peach"]], ["peach"]],
+  ["another answer that contains the held one", [["Is it done?", "not done"]], [[1000, "Is it done?", "done"]], ["not done", "done"]],
+  ["one saved answer for two held ones", [["Reply only peach", "peach"]], [[1000, "", "peach"], [1050, "", "peach"]], ["peach", "peach"]],
+  ["the same question sent twice", [["Next", "yes", "one"]], [[1000, "Next", "yes", "two"]], ["yes", "yes"]],
+  ["the beginning of its answer", [["Next", "first", "one"]], [[1000, "Next", "first and last", "one"]], ["first", "first and last"]],
+  ["a short question inside another one", [["Go ahead", "yes"]], [[1000, "Go", "yes"]], ["yes", "yes"]],
+  ["the same message and answer", [["Next", "yes", "one"]], [[1000, "Next", "yes", "one"]], ["yes"]],
+  ["the same answer", [["Reply only peach", "peach"]], [[1000, "Reply only peach", "peach"]], ["peach"]],
+] as [string, [string, string | null, string?][], [number, string, string, string?][], string[]][])("keeps a held turn until the record has it: %s", (_name, saved, held, answers) => {
+  for (const order of ["before", "after"]) {
+    const reader = new BridgeChatReader("a_held", "s_held");
+    const turns = saved.map(([asked, answer, clientMessageId], index) => ({
+      turnId: `seen-turn-${index}`, complete: true, startedAt: 1000, finalizedAt: 1100,
+      messages: [asked, answer].flatMap((text, at) => text === null ? [] : [{
+        id: `m-${index}-${at}`, ordinal: at, role: at ? "assistant" : "user", createdAt: 1000 + at, ...(at ? {} : { clientMessageId }),
+        blocks: [{ blockId: `b-${index}-${at}`, type: "text", pieceSeq: at + 1, text, finished: true, createdAt: 1000 + at }],
+      }]),
+    })) as unknown as Parameters<BridgeChatReader["addHistoryTurn"]>[0][];
+    const replay = held.map(([startedAt, asked, answer, clientMessageId], index) => ({
+      walKey: "", turnId: `turn_${index}`, startedAt, ended: true,
+      frames: [["user_input", asked], ["text", answer], ["turn_end", ""]].flatMap(([pieceKind, text], at) => pieceKind === "user_input" && !text ? [] : [{
+        event: "live.piece", bootId: "boot_held", liveSeq: index * 3 + at + 1, agentId: "a_held", sessionId: "s_held", step: 1,
+        occurredAt: startedAt + at, data: { pieceKind, turnId: `turn_${index}`, pieceSeq: asked ? at + 1 : at, payload: { text, ...(pieceKind === "user_input" ? { clientMessageId } : {}) } },
+      }]),
+    }));
+    const record = () => {
+      reader.noteRecordedTurns(turns);
+      turns.forEach((turn) => reader.addHistoryTurn(turn));
+      reader.dropRecordedPreviews();
+    };
+    if (order === "after") record();
+    reader.ingestReplay(replay, "snapshot");
+    if (order === "before") record();
+    expect([order, ...reader.rows().filter((row) => !row.mine && !row.systemLine).map((row) => row.body)]).toEqual([order, ...answers]);
+  }
+});
+
+it("keeps a held turn with a message sent while it ran that the record does not have", () => {
+  const piece = (pieceSeq: number, pieceKind: string, text: string, clientMessageId?: string) => ({
+    event: "live.piece", bootId: "boot_mid", liveSeq: pieceSeq, agentId: "a_mid", sessionId: "s_mid", step: 1, occurredAt: 1000 + pieceSeq,
+    data: { pieceKind, turnId: "turn_mid", pieceSeq, payload: { text, clientMessageId } },
+  });
+  const frames = [piece(1, "user_input", "Next", "one"), piece(2, "user_input", "Also save it", "two"), piece(3, "text", "yes"), piece(4, "turn_end", "")];
+  const message = (at: number, text: string, clientMessageId?: string) => ({
+    id: `m-${at}`, ordinal: at, role: clientMessageId ? "user" : "assistant", createdAt: 1000 + at, clientMessageId,
+    blocks: [{ blockId: `b-${at}`, type: "text", pieceSeq: at, text, finished: true, createdAt: 1000 + at }],
+  });
+  const held = { turnId: "turn_mid", startedAt: 1000, frames };
+  const isRecorded = (...messages: ReturnType<typeof message>[]) => {
+    const reader = new BridgeChatReader("a_mid", "s_mid");
+    reader.noteRecordedTurns([{ turnId: "seen-turn-mid", complete: true, startedAt: 1000, finalizedAt: 1100, messages }] as unknown as
+      Parameters<BridgeChatReader["noteRecordedTurns"]>[0]);
+    return reader.isRecorded(held);
+  };
+  expect(isRecorded(message(1, "Next", "one"), message(2, "yes"))).toBe(false);
+  expect(isRecorded(message(1, "Next", "one"), message(2, "Also save it", "two"), message(3, "yes"))).toBe(true);
+});

@@ -1,6 +1,7 @@
 // Headless chat reader over the Nexus Lens bridge live stream.
 // Gated per-agent (default off) and active only for headless sessions when the
 // connected bridge advertises `live_wal` with `liveStatus === "connected"`.
+import { FOUND_IN_FILE, LONG_ENOUGH, broughtByNexus, wraps } from "./answerOnce";
 import { emitNexusPluginLog } from "./chatStreamLog";
 import type { NexusConversationRow } from "./chatContract";
 import {
@@ -11,7 +12,9 @@ import {
   BridgeTurnTable,
   LOADING_STEPS,
   UNSAVED_STEPS,
+  type RenderedTurn,
   addCoveredInteger,
+  asTimestampMs,
   hasCoveredInteger,
   helperIdOf,
   liveCompaction,
@@ -528,6 +531,72 @@ const REASONING_KINDS = new Set(["thinking", "reasoning"]);
  */
 export const MAX_BRIDGE_SEEN_ENTRIES = 2048;
 const MAX_BRIDGE_SEEN_BOOTS = 16;
+/** The proxy and the program's file may begin the same turn this far apart. */
+const SAME_TURN_MS = 10_000;
+
+type TurnContents = {
+  answer: readonly string[]; asked: readonly { text: string; id: string }[]; calls: ReadonlySet<string>; messages: ReadonlySet<string>; shortened: boolean;
+};
+
+const plainWords = (text: string) => text.replace(/\s+/g, " ").trim();
+
+function turnContents(turns: readonly RenderedTurn[]): TurnContents {
+  const answer: string[] = [];
+  const asked: { text: string; id: string }[] = [];
+  const calls = new Set<string>();
+  const messages = new Set<string>();
+  let shortened = false;
+  let goesOn = false;
+  for (const segment of turns.flatMap((turn) => turn.segments)) {
+    if (segment.kind === "hole" || segment.systemLine) continue;
+    if (segment.tool) calls.add(segment.tool.id);
+    else if (segment.role === "user") {
+      asked.push({ text: segment.text.replace(/\r\n?/g, "\n").trim(), id: segment.clientMessageId ?? "" });
+      if (segment.clientMessageId) messages.add(segment.clientMessageId);
+    } else if (segment.role === "assistant" && !segment.channel && segment.text) {
+      if (goesOn) answer[answer.length - 1] += segment.text;
+      else answer.push(segment.text);
+      shortened ||= segment.truncated;
+      goesOn = true;
+      continue;
+    }
+    goesOn = false;
+  }
+  return { answer, asked, calls, messages, shortened };
+}
+
+/** Whether a saved turn is the held one, with every word and step of it. */
+function holds(saved: TurnContents, held: TurnContents, sameTime: boolean): boolean {
+  // Every message of the held turn has to be there, also one sent while it ran.
+  const taken = saved.asked.map(() => new Set<string>());
+  const sentId = (id: string) => id && !FOUND_IN_FILE.test(id) ? id : "";
+  const isThere = ({ text, id }: TurnContents["asked"][number]) => saved.asked.some((other, at) => {
+    if (id && other.id === id) return true;
+    if (!text || (sentId(id) && sentId(other.id)) || taken[at]!.has(text)) return false;
+    const brought = new Set(broughtByNexus(other.text));
+    if (!wraps(other.text, text) && !broughtByNexus(text).some((one) => brought.has(one))) return false;
+    taken[at]!.add(text);
+    return true;
+  });
+  if (!held.asked.every(isThere)) return false;
+  if ([...held.calls].some((id) => !saved.calls.has(id))) return false;
+  // Steps may stand between the parts of an answer on one side only.
+  const forms = (contents: TurnContents) => ["", " "].map((gap) => plainWords(contents.answer.join(gap)));
+  const savedForms = forms(saved);
+  const heldForms = forms(held);
+  const answered = heldForms[0] !== "";
+  const whole = heldForms.some((text) => savedForms.some((other) =>
+    text === other || (saved.shortened && other !== "" && text.startsWith(other))));
+  if (held.calls.size || [...held.messages].some((id) => saved.messages.has(id))) {
+    // The held copy of a long turn can lack its beginning or its end.
+    return !answered || whole || heldForms.some((text) => savedForms.some((other) => other.startsWith(text))) ||
+      held.answer.map(plainWords).every((text) => !text || saved.answer.some((other) => plainWords(other) === text) ||
+        (text.length >= LONG_ENOUGH && savedForms.some((other) => other.includes(text))));
+  }
+  if (!sameTime) return false;
+  if (!answered) return held.asked.length > 0;
+  return whole;
+}
 
 export class BridgeChatReader {
   readonly agentId: string;
@@ -542,6 +611,14 @@ export class BridgeChatReader {
   private readonly turnExpectedPieces = new Map<string, number>();
   private nextArrivalOrder = 0;
   private gapCount = 0;
+  private recordedTurns: readonly TurnTableHistoryTurn[] = [];
+  /** Saved turns, as they were read, that were compared with what is shown. */
+  private readonly matchedTurns = new WeakSet<TurnTableHistoryTurn>();
+  private readonly contentsOfRecord = new WeakMap<TurnTableHistoryTurn, TurnContents>();
+  /** Saved turn to the held turn it stands for. */
+  private readonly recordClaims = new Map<string, string>();
+  /** Turns the live stream told of by the ID the record may use too. */
+  private readonly liveTurnIds = new Set<string>();
   private maxStep = 0;
   private liveTurnActive = false;
   private activeExplicitTurnId: string | null = null;
@@ -709,7 +786,17 @@ export class BridgeChatReader {
   }
 
   addHistoryTurn(turn: TurnTableHistoryTurn, options?: { evict?: boolean }): boolean {
-    const changed = this.turnTable.addHistoryTurn(turn);
+    const added = this.turnTable.addHistoryTurn(turn);
+    const difference = this.matchedTurns.has(turn) ? null : this.turnTable.matchRecord(turn);
+    this.matchedTurns.add(turn);
+    if (difference) {
+      emitNexusPluginLog({
+        event: "nexus.chat.turn_reloaded", component: "nexus.bridge_live", level: "info",
+        summary: "A finished turn differed from its record and was loaded again",
+        agent: this.agentId, sessionId: this.sessionId, data: { turnId: turn.turnId, ...difference },
+      });
+    }
+    const changed = added || difference !== null;
     if (changed) {
       if (options?.evict !== false) {
         this.turnTable.evictSavedTurnsBeyond();
@@ -938,6 +1025,7 @@ export class BridgeChatReader {
       }
       return false;
     }
+    if (piece.explicitTurnId) this.noteLiveTurn(piece.explicitTurnId);
 
     // All numbered/identified turns route strictly through the additive BridgeTurnTable
     // (never wiping prior unsaved turns or prefixes on daemon boot changes).
@@ -1380,7 +1468,11 @@ export class BridgeChatReader {
     source: "wal" | "snapshot" = "wal",
   ): number {
     let applied = 0;
+    for (const entry of replay) if (entry.turnId) this.noteLiveTurn(entry.turnId);
     for (const entry of replay) {
+      // The live copy only completes a turn this chat already shows, or one the record does not have.
+      if (source === "snapshot" && entry.ended && !(entry.turnId && this.turnTable.hasTurn(entry.turnId)) &&
+          this.isRecorded(entry)) continue;
       for (const frame of entry.frames) {
         if (this.ingest(frame, source)) applied += 1;
       }
@@ -1405,6 +1497,69 @@ export class BridgeChatReader {
       }
     }
     return applied;
+  }
+
+  private noteLiveTurn(turnId: string): void {
+    this.liveTurnIds.add(turnId);
+    if (this.liveTurnIds.size > MAX_BRIDGE_SEEN_ENTRIES) this.liveTurnIds.delete(this.liveTurnIds.values().next().value!);
+  }
+
+  noteRecordedTurns(turns: readonly TurnTableHistoryTurn[]): void {
+    this.recordedTurns = turns;
+  }
+
+  /**
+   * Whether the record has a finished turn. It can hold it under another ID: then a shared step or
+   * message ID decides, or the whole answer from the same time. One saved turn stands for one held
+   * turn, so an answer given twice and saved once stays on screen until the second is saved too.
+   */
+  isRecorded(held: { turnId?: string | null; startedAt?: number | null; frames: readonly BridgeFrame[] }): boolean {
+    if (this.recordedTurns.some((turn) => turn.turnId === held.turnId)) return true;
+    const copy = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId });
+    for (const frame of held.frames) copy.addLiveFrame(frame, "snapshot");
+    const times = held.frames.map((frame) => normalizeBridgeFrame(frame)?.occurredAt ?? 0);
+    return this.claimRecord(held.turnId ?? null, turnContents(copy.renderTurns()), [asTimestampMs(held.startedAt), ...times]);
+  }
+
+  /** Takes away what the live stream left of finished turns that the record has under another ID. */
+  dropRecordedPreviews(): number {
+    const dropped = this.turnTable.dropFinishedPreviews((turn) => this.claimRecord(turn.turnId, turnContents([turn]), [
+      turn.startedAt, ...turn.segments.map((segment) => segment.kind === "piece" ? segment.occurredAt : 0),
+    ]));
+    if (dropped) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return dropped;
+  }
+
+  private claimRecord(heldId: string | null, held: TurnContents, at: readonly number[]): boolean {
+    const times = at.filter((time) => time > 0);
+    const began = Math.min(...times);
+    const ended = Math.max(...times);
+    const holder = heldId ?? `began:${began}`;
+    const claims = this.recordedTurns.flatMap((turn) => {
+      if (turn.complete === false || turn.dropped || !turn.finalizedAt) return [];
+      const owner = this.recordClaims.get(turn.turnId) ?? (this.liveTurnIds.has(turn.turnId) ? turn.turnId : holder);
+      if (owner !== holder) return [];
+      const start = asTimestampMs(turn.startedAt);
+      const sameTime = start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
+      return holds(this.recordContents(turn), held, sameTime) ? [{ id: turn.turnId, away: Math.abs(start - began) }] : [];
+    });
+    const nearest = claims.sort((a, b) => a.away - b.away)[0];
+    if (!nearest) return false;
+    this.recordClaims.set(nearest.id, holder);
+    return true;
+  }
+
+  private recordContents(turn: TurnTableHistoryTurn): TurnContents {
+    let contents = this.contentsOfRecord.get(turn);
+    if (!contents) {
+      const table = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId });
+      table.addHistoryTurn(turn);
+      this.contentsOfRecord.set(turn, contents = turnContents(table.renderTurns()));
+    }
+    return contents;
   }
 
   recordGap(): void {
@@ -2746,6 +2901,7 @@ export class BridgeLiveHub {
           frame.snapshotTurnEnded === true || rec(frame.data)?.snapshotTurnEnded === true;
         const agentId = typeof frame.agentId === "string" ? frame.agentId : "";
         const sessionId = typeof frame.sessionId === "string" ? frame.sessionId : "";
+        this.noteSnapshotTurnEnd(frame);
         if (sessionId) {
           let delivered = false;
           for (const [key, reader] of this.readers.entries()) {
@@ -2753,6 +2909,12 @@ export class BridgeLiveHub {
             if (agentId && reader.agentId && reader.agentId !== agentId) continue;
             delivered = true;
             if (isSnapshotBackfill) {
+              if (isSnapshotTurnEnded) {
+                const turnId = normalizeBridgeFrame(frame)?.explicitTurnId;
+                const held = this.latestSnapshotOpenTurns.find((entry) => entry.turnId === turnId);
+                if (!(turnId && reader.hasTableTurn(turnId)) &&
+                    reader.isRecorded({ turnId, startedAt: held?.startedAt, frames: [...(held?.frames ?? []), frame] })) continue;
+              }
               if (this.skipClosedSessionBuffering) {
                 if (!this.pactConfirmedSessions.has(key)) continue;
               } else if (isSnapshotTurnEnded) {
@@ -3037,6 +3199,15 @@ export class BridgeLiveHub {
   hasTableTurn(agentId: string, sessionId: string, turnId: string): boolean {
     const reader = this.readers.get(sessionKey(agentId, sessionId));
     return reader ? reader.hasTableTurn(turnId) : false;
+  }
+
+  /** A chat opened later must not take a turn for running that ended since the snapshot. */
+  private noteSnapshotTurnEnd(frame: BridgeFrame): void {
+    if (!this.latestSnapshotOpenTurns.length) return;
+    const piece = normalizeBridgeFrame(frame);
+    if (!piece?.explicitTurnId || (piece.pieceKind !== "turn_end" && piece.pieceKind !== "turn_recorded")) return;
+    this.latestSnapshotOpenTurns = this.latestSnapshotOpenTurns.map((entry) =>
+      entry.turnId === piece.explicitTurnId && !entry.ended ? { ...entry, ended: true } : entry);
   }
 
   /** Confirm PACT history for this session and apply all buffered snapshot openTurns (running + ended unconfirmed). */

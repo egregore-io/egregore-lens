@@ -37,6 +37,7 @@
     color: var(--lens-text-primary);
     font: inherit;
   }
+  & input:focus-visible { box-shadow: var(--pane-ring); }
   & input[aria-invalid] { box-shadow: 0 0 0 1.5px var(--lens-danger); }
 }
 

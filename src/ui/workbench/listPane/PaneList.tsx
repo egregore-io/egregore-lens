@@ -5,11 +5,25 @@ import "./PaneList.css";
 
 /** Arrow keys walk the rows in the order they are seen, and up into the search. */
 function walkRows(event: KeyboardEvent<HTMLElement>) {
-  if (event.defaultPrevented || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
   const target = event.target as HTMLElement;
   if (target.closest("[data-list-field]")) return;
+  const inTextField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable;
+  if ((event.key === "Home" || event.key === "End") && inTextField) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-list-row]")]
     .filter((row) => !row.closest("[hidden]"));
+  if (!rows.length) return;
+  if (event.key === "Home") {
+    event.preventDefault();
+    rows[0]?.focus();
+    return;
+  }
+  if (event.key === "End") {
+    event.preventDefault();
+    rows[rows.length - 1]?.focus();
+    return;
+  }
   const at = rows.indexOf(target.closest<HTMLElement>(".list-row")?.querySelector<HTMLElement>("[data-list-row]") ?? target);
   const next = at + (event.key === "ArrowDown" ? 1 : -1);
   event.preventDefault();
@@ -54,7 +68,7 @@ export function PaneList({ handle, label, searchLabel, query, onQuery, onEnter, 
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "Enter" && onEnter()) event.preventDefault();
             else if (event.key === "Escape" && query) {
               event.preventDefault();

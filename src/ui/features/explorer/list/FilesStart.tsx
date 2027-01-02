@@ -23,7 +23,7 @@ export function FilesStart({ onOpenPath, onFind, onNew, upload, problem }: {
         {onNew ? <button type="button" disabled={busy} onClick={onNew}><Plus aria-hidden="true" />New file</button> : null}
         {upload}
       </div>
-      {problem ? <p role="status">{problem}</p> : null}
+      {problem ? <p role="alert">{problem}</p> : null}
       {recent.length ? (
         <ul aria-label="Last used files">
           {recent.map(({ path, at }) => (

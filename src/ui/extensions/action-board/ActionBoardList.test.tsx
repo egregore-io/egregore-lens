@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Project list and Kanban group matching tickets independently and open them in the rail.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
@@ -385,5 +385,35 @@ describe("Horizon ticket library", () => {
     expect(onOpen.mock.calls).toEqual([
       [item.id, "rail", row], [item.id, "popup", row], [item.id, "popup", row], [item.id, "popup", row],
     ]);
+  });
+
+  it("portals the Filter menu outside its toolbar wrapper, supports Arrow/Home/End nav, and restores focus on Escape", async () => {
+    const items = [
+      ticket("todo", { title: "First", priority: "high" }),
+      ticket("in_review", { title: "Second", priority: "low" }),
+    ];
+    render(<ActionBoardList items={items} scope="p1" openId={null} onOpen={vi.fn()} />);
+    const trigger = screen.getByRole("button", { name: "Filter" });
+    const wrap = trigger.closest(".lens-abl-flwrap");
+    expect(wrap).toBeTruthy();
+
+    trigger.focus();
+    fireEvent.click(trigger);
+    const menu = await screen.findByRole("menu", { name: "Filter filter" });
+    expect(wrap?.contains(menu)).toBe(false);
+    expect(document.body.contains(menu)).toBe(true);
+
+    const options = within(menu).getAllByRole("menuitemcheckbox");
+    expect(options.length).toBeGreaterThanOrEqual(2);
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(document.activeElement).toBe(options[0]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(options[1]);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(options[options.length - 1]);
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Filter filter" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

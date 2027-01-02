@@ -6,6 +6,7 @@ import { InnerHead, OnOff, RowButton, RowGroup, SettingLine, StateWord } from "@
 import { PageHead } from "@/ui/features/app-pages/frame/PageHead";
 import { usePagePart } from "@/ui/features/app-pages/frame/pagePart";
 import { openPluginsPagePart, usePluginAccessState } from "@/ui/features/app-pages/plugin-access/pluginAccessStore";
+import { openMcpAccessSettings } from "../nexusSettingsCommands";
 import type { NexusUi } from "../runtime";
 import { useMcpShelf, type Mcp } from "./mcpShelf";
 import { fitsWords } from "./fitsWords";
@@ -110,7 +111,7 @@ function OneMcp({ ui, mcp, busy, change, onAgent, onBack, onRemove }: {
         <SettingLine label="Now" hint={mcp.stateSays} stacked><Answer state={mcp.state} />{ask ? <RowButton disabled={busy} onClick={() => change(ask)}><RotateCw aria-hidden="true" />Ask again</RowButton> : null}</SettingLine>
         <SettingLine label={mcp.from.label} stacked><span className="nx-shelf-from">{mcp.from.value || "Not said"}</span></SettingLine>
         {shared ? <SettingLine label="Who changed what" hint="Every change, and who made it."
-          onOpen={() => ui.ctx.nav.openSurface("nexus", { view: "mcp-access", tab: "history" }, { title: "Nexus" })} /> : null}
+          onOpen={() => openMcpAccessSettings(ui, { tab: "history" })} /> : null}
       </RowGroup>
       {remove ? <div className="lens-row-actions"><RowButton kind="quiet" disabled={busy} onClick={() => setRemoving(true)}><Trash2 aria-hidden="true" />Remove</RowButton></div> : null}
       <ConfirmDialog open={removing} destructive title={`Remove ${mcp.name}?`} confirmLabel="Remove" busy={busy} onCancel={() => setRemoving(false)}

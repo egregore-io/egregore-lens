@@ -32,6 +32,7 @@ import type { NexusUi } from "../runtime";
 import { avatarForMember, type NexusAvatar, type NexusSnapshot } from "../store";
 import { harnessKind, isRemoteMember, memberIdentity, type NexusMember } from "../model";
 import { Identicon } from "../identicon";
+import { openMcpAccessSettings } from "../nexusSettingsCommands";
 import { ACCOUNTS_CHANGED, createNexusManagerClient, type AccountView } from "../nexusManagerApi";
 import {
   getAgentGrantsWarmCache,
@@ -584,16 +585,11 @@ function InlineEffectiveCheck({
     effective && target ? overrideEffectForTarget(effective.overrides, target) : null;
 
   const openFullMcpAccess = (tab?: "by-agent" | "by-tool" | "history") => {
-    ui.ctx.nav.openSurface(
-      "nexus",
-      {
-        view: "mcp-access",
-        agentId,
-        ...(tab ? { tab } : {}),
-        ...(gatewayUrl ? { gatewayUrl } : {}),
-      },
-      { title: "Nexus" },
-    );
+    openMcpAccessSettings(ui, {
+      agentId,
+      ...(tab ? { tab } : {}),
+      ...(gatewayUrl ? { gatewayUrl } : {}),
+    });
   };
 
   const resetLiveOverride = async () => {

@@ -13,6 +13,7 @@ import type { EndedAgentSession } from "./agentSessionsHistoryStore";
 import { openEarlierSession } from "./components/profile/EarlierSession";
 import type { RoleAgentDriver } from "@/stores/roles";
 import type { HookRequestAnswer, LaneHookRequest } from "./hookRequestTypes";
+import { openMcpAccessSettings } from "./nexusSettingsCommands";
 import { isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
 import type { NexusUi } from "./runtime";
 
@@ -83,16 +84,11 @@ export function openMcpAccessFromAgentPage(
   tab: "global" | "by-agent" | "history",
   gatewayUrl?: string | null,
 ): void {
-  ui.ctx.nav.openSurface(
-    "nexus",
-    {
-      view: "mcp-access",
-      agentId,
-      tab,
-      ...(gatewayUrl ? { gatewayUrl } : {}),
-    },
-    { title: "Nexus" },
-  );
+  openMcpAccessSettings(ui, {
+    agentId,
+    tab,
+    ...(gatewayUrl ? { gatewayUrl } : {}),
+  });
 }
 
 export function openFileFromAgentPage(filePath: string): void {

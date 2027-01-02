@@ -19,6 +19,7 @@ import { OverviewTab } from "./profile/OverviewTab";
 import { ProfileActions } from "./profile/ProfileActions";
 import { ProfileHeader } from "./profile/ProfileHeader";
 import { MembershipRows, ProjectsTab, RoleDialog } from "./profile/ProjectsTab";
+import { openMcpAccessSettings } from "../nexusSettingsCommands";
 import { useAgentProjects } from "./profile/profileData";
 import {
   NO_FILTER,
@@ -201,11 +202,11 @@ function ClassicAgentProfile({
 
   const openHub = (hubTab: "global" | "by-agent" | "history") => {
     const gatewayUrl = snapshot.status?.gatewayUrl;
-    ui.ctx.nav.openSurface(
-      "nexus",
-      { view: "mcp-access", agentId, tab: hubTab, ...(gatewayUrl ? { gatewayUrl } : {}) },
-      { title: "Nexus" },
-    );
+    openMcpAccessSettings(ui, {
+      agentId,
+      tab: hubTab,
+      ...(gatewayUrl ? { gatewayUrl } : {}),
+    });
   };
   const hubScope = useMemo(
     () => ({ expectedGatewayUrl: snapshot.status?.gatewayUrl, expectedSourceGeneration: snapshot.status?.sourceGeneration }),

@@ -445,4 +445,126 @@ describe("ProviderManagementDeco", () => {
       expect(card.textContent?.includes("Several accounts: experimental")).toBe(hasMultiple);
     }
   });
+
+  it("includes unattached antigravity agents and keeps masked proxy passwords display-only", async () => {
+    const { ui, invoke } = makeFixtureUi();
+    (ui.store.getSnapshot() as unknown as { members: unknown[] }).members.push({
+      name: "Scout",
+      agentId: "ag-agy",
+      kind: "agent",
+      agent: "antigravity",
+      presence: "online",
+      currentWork: "Idle",
+      online: true,
+    });
+    const base = makeReadyAccounts();
+    setAgentAccountStoreForTest(
+      ui,
+      new AgentAccountStore({
+        readAccounts: async () => ({
+          ...base,
+          accounts: [
+            {
+              ...base.accounts[0],
+              proxyUrl: "http://proxy-user:secret-pass@proxy.internal:8080",
+            },
+            {
+              ...base.accounts[1],
+              proxyUrl: "http://proxy.internal:8080",
+            },
+            {
+              id: "acc-agy-main",
+              harness: "antigravity",
+              label: "Workspace",
+              profileMode: "host_default" as const,
+              expectedHandle: "agy@example.com",
+              status: "active" as const,
+              configVersion: 1,
+              configDrifted: false,
+              authRevision: 1,
+              attachedIdentities: [],
+              usage: { stale: false, observedAt: new Date().toISOString(), windows: [] },
+            },
+          ],
+        }),
+        subscribeInvalidation: () => () => {},
+      } as unknown as AgentAccountAdapter),
+    );
+    setProxyActivityStoreForTest(
+      ui,
+      new ProxyActivityStore({
+        readProxyActivity: async () => ({ activity: null, policy: null }),
+        subscribeInvalidation: () => () => {},
+      }),
+    );
+    cleanups.push(() => {
+      setAgentAccountStoreForTest(ui, null);
+      setProxyActivityStoreForTest(ui, null);
+    });
+
+    await act(async () => {
+      render(<ProviderManagementDeco ui={ui} />);
+      await Promise.resolve();
+    });
+
+    // Switch to List view
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
+
+    // Password-protected proxy: masked in summary, empty in editor, rejects masked paste
+    const detail = screen.getByTestId("providers-detail");
+    expect(detail.textContent).toMatch(/•••|%E2%80%A2%E2%80%A2%E2%80%A2/i);
+    expect(detail.textContent).not.toContain("secret-pass");
+    fireEvent.click(within(detail).getByRole("button", { name: "Change" }));
+    const input = within(detail).getByLabelText("Address") as HTMLInputElement;
+    expect(input.value).toBe("");
+    // Untouched blank Save exits without clearing the saved password-protected proxy
+    fireEvent.click(within(detail).getByRole("button", { name: "Save" }));
+    expect(within(detail).queryByRole("dialog", { name: "Own way to the provider" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("accounts_set_proxy", expect.anything());
+
+    // Masked paste is rejected
+    fireEvent.click(within(detail).getByRole("button", { name: "Change" }));
+    const retryInput = within(detail).getByLabelText("Address") as HTMLInputElement;
+    fireEvent.change(retryInput, {
+      target: { value: "http://proxy-user:•••@proxy.internal:9090" },
+    });
+    fireEvent.click(within(detail).getByRole("button", { name: "Save" }));
+    expect(within(detail).getByRole("alert").textContent).toMatch(/password/i);
+    expect(invoke).not.toHaveBeenCalledWith("accounts_set_proxy", expect.anything());
+
+    // Explicit "Use direct" clears the password-protected proxy
+    await act(async () => {
+      fireEvent.click(within(detail).getByRole("button", { name: "Use direct" }));
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith("accounts_set_proxy", {
+      id: "acc-codex-tight",
+      proxyUrl: null,
+    });
+
+    // Passwordless proxy: seeds current URL and saves port-only edit
+    fireEvent.click(screen.getByRole("button", { name: /Studio/i }));
+    const studioDetail = screen.getByTestId("providers-detail");
+    fireEvent.click(within(studioDetail).getByRole("button", { name: "Change" }));
+    const studioInput = within(studioDetail).getByLabelText("Address") as HTMLInputElement;
+    expect(studioInput.value).toBe("http://proxy.internal:8080");
+    fireEvent.change(studioInput, {
+      target: { value: "http://proxy.internal:9090" },
+    });
+    await act(async () => {
+      fireEvent.click(within(studioDetail).getByRole("button", { name: "Save" }));
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith("accounts_set_proxy", {
+      id: "acc-codex-spare",
+      proxyUrl: "http://proxy.internal:9090",
+    });
+
+    // Unattached antigravity agent appears under "Give it an agent" with "No account"
+    fireEvent.click(screen.getByRole("button", { name: /Workspace/i }));
+    const agyDetail = screen.getByTestId("providers-detail");
+    fireEvent.click(within(agyDetail).getByRole("button", { name: "Give it an agent" }));
+    expect(agyDetail.textContent).toContain("Scout");
+    expect(agyDetail.textContent).toContain("No account");
+  });
 });

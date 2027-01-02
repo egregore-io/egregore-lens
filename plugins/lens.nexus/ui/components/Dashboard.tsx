@@ -62,6 +62,7 @@ import {
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
   NEXUS_SETTINGS_PAGE_ID,
   setPendingMachinesSettingsIntent,
+  setPendingMcpAccessIntent,
   setPendingProviderSettingsIntent,
 } from "../nexusSettingsCommands";
 import {
@@ -146,6 +147,13 @@ export function makeDashboard(ui: NexusUi) {
     useEffect(() => {
       if (!deco) return;
       if (view === "manager") {
+        if (params.section === "secrets") {
+          openSettingsLink({
+            pageId: NEXUS_SETTINGS_PAGE_ID,
+            section: "secrets",
+          });
+          return;
+        }
         const initialAccountId =
           typeof params.accountId === "string" && params.accountId.trim()
             ? params.accountId.trim()
@@ -183,6 +191,29 @@ export function makeDashboard(ui: NexusUi) {
         openSettingsLink({ pageId: NEXUS_MACHINES_SETTINGS_PAGE_ID });
         return;
       }
+      if (view === "mcp-access") {
+        setPendingMcpAccessIntent({
+          ...(typeof params.agentId === "string" && params.agentId.trim()
+            ? { agentId: params.agentId.trim() }
+            : {}),
+          tab: normalizeMcpAccessTab(params.tab),
+          ...(typeof params.provider === "string" && params.provider.trim()
+            ? { provider: params.provider.trim() }
+            : {}),
+        });
+        openSettingsLink({
+          pageId: NEXUS_SETTINGS_PAGE_ID,
+          section: "mcp-access",
+        });
+        return;
+      }
+      if (view === "sessions" || view === "activity") {
+        openSettingsLink({
+          pageId: NEXUS_SETTINGS_PAGE_ID,
+          section: view,
+        });
+        return;
+      }
       if (view === "settings" && params.section !== "voice" && !params.model) {
         openSettingsLink({
           pageId: NEXUS_SETTINGS_PAGE_ID,
@@ -199,6 +230,9 @@ export function makeDashboard(ui: NexusUi) {
       params.reSignInRequest,
       params.harness,
       params.node,
+      params.agentId,
+      params.tab,
+      params.provider,
     ]);
     const members = visibleMembers(snapshot.members);
     const agents = agentMembers(snapshot.members, snapshot.runtimes);

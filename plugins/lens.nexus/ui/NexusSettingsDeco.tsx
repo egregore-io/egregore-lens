@@ -40,6 +40,8 @@ import {
 } from "./nexusSettingsModel";
 import type { NexusUi } from "./runtime";
 import { useNexusSettings } from "./useNexusSettings";
+import { NEXUS_SETTINGS_PAGE_ID } from "./nexusSettingsCommands";
+import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import { NexusMark } from "./components/NexusNetwork";
 import { describeLastArchiveRun } from "./recordsLogFormat.mjs";
 import "./nexusSettingsDeco.css";
@@ -461,6 +463,38 @@ export function NexusSettingsDeco({
                 ) : null}
               </section>
             ) : null}
+
+            <section className="nx-ns-section" data-testid="nexus-settings-more">
+              <h3>More in Nexus</h3>
+              {[
+                { id: "mcp-access", label: "MCP access", desc: "Global switches, overrides, and audit history" },
+                { id: "sessions", label: "Sessions", desc: "Active and ended sessions on this Gateway" },
+                { id: "activity", label: "Agent activity", desc: "Delegated tasks running now" },
+                { id: "archived-threads", label: "Archived threads", desc: "Threads hidden from the rail" },
+                { id: "voice", label: "Voice", desc: "Dictation, read-aloud, and voice models" },
+                { id: "memory-limits", label: "Antigravity & agent memory limits", desc: "Antigravity cap, garbage collection, and full agent restart list" },
+                { id: "secrets", label: "Secrets", desc: "Vault references without showing values" },
+                { id: "opencode-keys", label: "OpenCode keys", desc: "Saved provider keys for OpenCode" },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="nx-ns-row"
+                  onClick={() =>
+                    openSettingsLink({
+                      pageId: NEXUS_SETTINGS_PAGE_ID,
+                      section: item.id,
+                    })
+                  }
+                >
+                  <span className="nx-ns-grow">
+                    <span className="nx-ns-nm">{item.label}</span>
+                    <span className="nx-ns-sm">{item.desc}</span>
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              ))}
+            </section>
           </div>
         ) : null}
 

@@ -124,6 +124,7 @@ export function McpAccessView({
   initialAgentId,
   initialTab,
   initialProvider,
+  requestKey,
   onBack,
 }: {
   ui: NexusUi;
@@ -131,6 +132,7 @@ export function McpAccessView({
   initialAgentId?: string;
   initialTab?: McpAccessTab;
   initialProvider?: string;
+  requestKey?: number;
   onBack: () => void;
 }) {
   const gatewayUrl = snapshot.status?.gatewayUrl ?? null;
@@ -180,6 +182,24 @@ export function McpAccessView({
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab, requestKey]);
+
+  useEffect(() => {
+    const nextAgent = initialAgentId?.trim() || "";
+    if (!nextAgent) return;
+    setSelectedAgentId(nextAgent);
+    setCheckAgentId(nextAgent);
+  }, [initialAgentId, requestKey]);
+
+  useEffect(() => {
+    const nextProvider = initialProvider?.trim() || "";
+    if (!nextProvider) return;
+    setCheckProviderId(nextProvider);
+    setToolProviderId(nextProvider);
+  }, [initialProvider, requestKey]);
 
   const agents = useMemo<readonly AgentOption[]>(() => {
     const map = new Map<string, AgentOption>();

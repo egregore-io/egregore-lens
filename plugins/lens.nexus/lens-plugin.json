@@ -21,7 +21,14 @@
           { "key": "memory", "title": "Memory" },
           { "key": "devices", "title": "Devices" },
           { "key": "gateway", "title": "Gateway" },
-          { "key": "voice", "title": "Voice" }
+          { "key": "voice", "title": "Voice" },
+          { "key": "mcp-access", "title": "MCP access" },
+          { "key": "sessions", "title": "Sessions" },
+          { "key": "activity", "title": "Agent activity" },
+          { "key": "archived-threads", "title": "Archived threads" },
+          { "key": "memory-limits", "title": "Memory limits" },
+          { "key": "secrets", "title": "Secrets" },
+          { "key": "opencode-keys", "title": "OpenCode keys" }
         ],
         "rows": [
           { "section": "memory", "id": "limits", "label": "Default memory limits", "keywords": ["slow down", "stop at", "high", "max"] },

@@ -87,6 +87,7 @@
     color: var(--lens-text-muted);
   }
   .lens-dialog-frame .lens-dialog-frame-close:hover:not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  .lens-dialog-frame .lens-dialog-frame-close:active:not(:disabled) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
   .lens-dialog-frame-close svg { inline-size: 0.875rem; block-size: 0.875rem; }
 
   .lens-dialog-frame-note {
@@ -148,12 +149,15 @@
     line-height: 1.2;
   }
   .lens-dialog-frame-foot .lens-button:hover:not(:disabled) { background: var(--lens-bg-hover); }
+  .lens-dialog-frame-foot .lens-button:active:not(:disabled) { background: var(--lens-bg-active); }
   .lens-dialog-frame-foot .lens-button:is([data-lens-variant="ghost"], [data-lens-variant="quiet"]) { padding: 0 0.625rem; border-color: transparent; color: var(--lens-text-muted); font-weight: 400; }
   .lens-dialog-frame-foot .lens-button:is([data-lens-variant="ghost"], [data-lens-variant="quiet"]):hover:not(:disabled) { color: var(--lens-text-primary); }
   .lens-dialog-frame-foot .lens-button[data-lens-variant="primary"] { border-color: transparent; background: var(--lens-dialog-key-face); color: var(--lens-dialog-key-ink); font-weight: 500; }
   .lens-dialog-frame-foot .lens-button[data-lens-variant="primary"]:hover:not(:disabled) { background: color-mix(in srgb, var(--lens-dialog-key-face) 88%, var(--lens-dialog-ground)); }
+  .lens-dialog-frame-foot .lens-button[data-lens-variant="primary"]:active:not(:disabled) { background: color-mix(in srgb, var(--lens-dialog-key-face) 78%, var(--lens-dialog-ground)); }
   .lens-dialog-frame-foot .lens-button[data-lens-variant="destructive"] { border-color: color-mix(in srgb, var(--lens-danger) 60%, transparent); color: var(--lens-danger-ink); }
   .lens-dialog-frame-foot .lens-button[data-lens-variant="destructive"]:hover:not(:disabled) { background: color-mix(in srgb, var(--lens-danger) 12%, transparent); }
+  .lens-dialog-frame-foot .lens-button[data-lens-variant="destructive"]:active:not(:disabled) { background: color-mix(in srgb, var(--lens-danger) 20%, transparent); }
   .lens-dialog-frame-foot .lens-button:disabled { border-color: var(--lens-border-default); background: none; color: var(--lens-text-faint); opacity: 1; }
 
   /* Fields. No weight, so a field with an arrangement of its own keeps it. */
@@ -193,6 +197,8 @@
   .lens-dialog-frame-body > .lens-dialog-row { inline-size: calc(100% + 1.5rem); margin-inline: -0.75rem; }
   button.lens-dialog-row { cursor: pointer; }
   button.lens-dialog-row:hover:not(:disabled) { background: var(--lens-bg-hover); }
+  button.lens-dialog-row:active:not(:disabled) { background: var(--lens-bg-active); }
+  button.lens-dialog-row:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: -2px; }
   .lens-dialog-row:is([aria-checked="true"], [aria-pressed="true"], [aria-selected="true"], [aria-current="true"], [data-chosen]) { background: var(--lens-surface-selected); color: var(--lens-text-primary); }
 
   .lens-dialog-field { display: grid; gap: 0.4375rem; color: var(--lens-text-secondary); }

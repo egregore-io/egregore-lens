@@ -8,11 +8,12 @@ export type ToastTone = "info" | "success" | "error";
 export function Toast({
   className,
   tone = "info",
+  role,
   ...props
 }: HTMLAttributes<HTMLDivElement> & { tone?: ToastTone }) {
   return (
     <div
-      role="status"
+      role={role ?? (tone === "error" ? "alert" : "status")}
       className={cn("lens-toast", className)}
       data-lens-tone={tone}
       {...props}

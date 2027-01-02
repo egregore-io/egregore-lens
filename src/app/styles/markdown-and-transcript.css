@@ -239,12 +239,18 @@
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: var(--lens-text-faint);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .markdown-body .lens-chat-code__lang[data-has-filename="true"] {
     text-transform: none;
     letter-spacing: 0.01em;
     color: var(--lens-text-secondary);
+    /* A path that is too long keeps its end, where the name of the file stands. */
+    direction: rtl;
   }
 
   .markdown-body .lens-chat-code__copy,
@@ -270,6 +276,15 @@
 
   .markdown-body .lens-chat-code__copy {
     margin-left: auto;
+  }
+
+  /* The word ends where the text under it ends; the room for "Copied" is in front of it. */
+  .markdown-body :is(.lens-chat-code__copy, .lens-chat-table__copy) {
+    margin-right: -0.25rem;
+  }
+
+  .markdown-body :is(.lens-chat-code__copy, .lens-chat-table__copy) .lens-copy-word {
+    justify-items: end;
   }
 
   .markdown-body .lens-chat-code__open {
@@ -330,8 +345,23 @@
     white-space: pre;
   }
 
+  /* A command is read whole before it is run: its long lines go on below. */
+  .markdown-body [data-wraps] .lens-chat-code-linebody {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* What goes on to the side shows its bar without the pointer over it. */
+  .markdown-body :is(.lens-chat-code-block, .lens-chat-table__scroll)::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+
+  :where(:root:not([data-lens-layout="quiet"])) .markdown-body :is(.lens-chat-code-block, .lens-chat-table__scroll) {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
   /* "Copy" has a line of its own over the table, in the space that is there
-     anyway, so it never lies on a heading. It shows on hover. */
+     anyway, so it never lies on a heading. */
   .markdown-body .lens-chat-table {
     position: relative;
     margin-block: -0.875rem 1.2em;
@@ -346,27 +376,23 @@
     display: flex;
     width: max-content;
     height: 1.25rem;
-    margin: -0.625rem 0 0.125rem auto;
-    opacity: 0;
-    transition: opacity var(--lens-duration-fast, 120ms) ease;
-  }
-
-  .markdown-body .lens-chat-table:hover .lens-chat-table__copy,
-  .markdown-body .lens-chat-table__copy:focus-visible {
-    opacity: 1;
+    margin: -0.625rem -0.25rem 0.125rem auto;
   }
 
   /* A table wider than the text scrolls in its own box. */
   .markdown-body .lens-chat-table__scroll {
     overflow-x: auto;
+    container-type: inline-size;
   }
 
   .markdown-body .lens-chat-table__scroll > table {
     margin: 0;
+    width: max-content;
+    min-width: 100%;
   }
 
   .markdown-body .lens-chat-table__scroll > table :is(th, td) {
-    max-inline-size: 24rem;
+    max-inline-size: min(16rem, 62cqi);
     overflow-wrap: break-word;
   }
 

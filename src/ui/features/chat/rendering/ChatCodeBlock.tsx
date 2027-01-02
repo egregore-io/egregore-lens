@@ -44,6 +44,8 @@ type ChatCodeBlockProps = ComponentProps<"code"> & {
   "data-block"?: string | boolean;
   "data-filename"?: string;
   "data-lens-shell-fence"?: string;
+  /** The words after the language in the opening fence. */
+  metastring?: string;
   node?: unknown;
 };
 
@@ -61,6 +63,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     "data-block": dataBlock,
     "data-filename": explicitFileName,
     "data-lens-shell-fence": shellFenceNonce,
+    metastring,
     ...codeProps
   } = props;
 
@@ -78,7 +81,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   const fromChat = useContext(ChatFileOpenContext);
   const runScope = useContext(OperatorShellFence);
   const languageName = languageNameFromClass(className);
-  const fileName = fileNameFromFence(explicitFileName, className, node);
+  const fileName = fileNameFromFence(explicitFileName, className, metastring, node);
   const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
   useEffect(() => {
     if (!fileName || !runtime?.workspace?.readFile) {
@@ -168,7 +171,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   const runLanguage = resolveOperatorRunLanguage(languageName, code);
 
   const renderSource = () => (
-    <pre className="lens-chat-code-block">
+    <pre className="lens-chat-code-block" data-wraps={runLanguage ? "" : undefined}>
       <code
         className={className}
         data-language={languageName || undefined}
@@ -196,7 +199,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
           data-has-filename={fileName ? "true" : undefined}
           title={fileName ?? undefined}
         >
-          {fileName || languageName || (runLanguage === "shell" ? "shell" : "code")}
+          {fileName ? <bdi dir="ltr">{fileName}</bdi> : languageName || (runLanguage === "shell" ? "shell" : "code")}
         </span>
         {verifiedPath ? (
           <button
@@ -315,18 +318,16 @@ function languageNameFromClass(className: string | undefined): string {
 function fileNameFromFence(
   explicit: string | undefined,
   className: string | undefined,
+  metastring: string | undefined,
   node: unknown,
 ): string | null {
   if (explicit && explicit.trim()) return explicit.trim();
   const classMatch = /\blanguage-[\w+-]+:([^\s]+)/.exec(className ?? "");
   if (classMatch?.[1]) return classMatch[1].trim();
-  if (node && typeof node === "object") {
-    const data = (node as { data?: { meta?: unknown } }).data;
-    const meta = typeof data?.meta === "string" ? data.meta : "";
-    const metaMatch = /(?:^|\s)(?:title|file|path)=["']?([^\s"']+)["']?/.exec(meta);
-    if (metaMatch?.[1]) return metaMatch[1].trim();
-  }
-  return null;
+  const { data, properties } = (node ?? {}) as { data?: { meta?: unknown }; properties?: { metastring?: unknown } };
+  const meta = [metastring, properties?.metastring, data?.meta].find((value) => typeof value === "string") as string | undefined;
+  const written = /(?:^|\s)(?:title|file|filename|path)=(?:"([^"]+)"|'([^']+)'|([^\s"']+))/.exec(meta ?? "");
+  return (written?.[1] ?? written?.[2] ?? written?.[3])?.trim() || null;
 }
 
 function eagerLanguageForName(name: string): Language | null {

@@ -502,6 +502,28 @@ it("gives Run to an untagged fence whose non-empty lines all start with '! ', bu
   expect(runButtons).toHaveLength(1);
 });
 
+it("gives Run to an untagged fence of commands, but not to one that holds anything else", async () => {
+  const commands = "```\n# look first\ncd ~ && bash ./install.sh \\\n  --with-tray\nFORCE=1 npm test\n```";
+  const others = [
+    "```\ngit status\nOn branch main\n```",
+    "```\nexport const value = 1;\n```",
+    "```\n./build.sh\n./install.sh\n```",
+    "```\nnpm error code ENOENT\nnpm error syscall open\n```",
+    "```\nnpm ERR! missing script: start\n```",
+    "```\n./README.md\n```",
+    "```\n./src/ui\n```",
+    "```text\ngit status\n```",
+  ];
+  render(
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
+      <ChatTurn role="assistant" content={[commands, ...others].join("\n\n")} metadata={{ markdownSettled: true }} />
+    </OperatorChatTranscript.Provider>,
+  );
+  const run = await screen.findAllByRole("button", { name: "Run" });
+  expect(run).toHaveLength(1);
+  expect(run[0]!.closest(".lens-chat-code")?.textContent).toContain("--with-tray");
+});
+
 it("self-stop warning requires trusted confirmation, survives held prepare across rerender (cold & warm), and cancels on Cancel/untrusted/unmount/source-change", async () => {
   expect(detectLensSelfStopCommand("systemctl --user restart lens-projects-run.service")).toBeTruthy();
   expect(detectLensSelfStopCommand("! systemctl --user stop lens-projects-run")).toBeTruthy();

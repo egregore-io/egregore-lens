@@ -407,7 +407,7 @@ it("navigates to History view with ticket filter, flow rail, pagination, and old
 
   // Filter by ticket in the Every ticket dropdown.
   fireEvent.click(screen.getByRole("button", { name: "Every ticket" }));
-  fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: /T-10/ }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /T-10/ }));
   const rows = [...document.querySelectorAll(".changes-flow-row")];
   expect(rows[0]!.classList.contains("is-off")).toBe(false);
   expect(rows[1]!.classList.contains("is-off")).toBe(true);
@@ -1368,10 +1368,8 @@ it("keeps Merge open and returns trigger focus on Escape in TargetBranchPicker, 
   // Navigate back to Gates, then into History, and test ticket filter outside-click + Escape.
   fireEvent.click(screen.getByRole("button", { name: "Changes" }));
   await screen.findByRole("heading", { name: "1 change ready to merge" });
-  fireEvent.click(screen.getByRole("button", { name: /All changes/ }));
-  await screen.findByRole("heading", { name: /1 open branch/ });
-
-  const ticketBtn = screen.getByRole("button", { name: /Every ticket/ });
+  fireEvent.click(screen.getByRole("button", { name: /^History/ }));
+  const ticketBtn = await screen.findByRole("button", { name: /Every ticket/ });
   fireEvent.click(ticketBtn);
   expect(screen.getByRole("menu", { name: "Filter by ticket" })).toBeTruthy();
 
@@ -1388,5 +1386,5 @@ it("keeps Merge open and returns trigger focus on Escape in TargetBranchPicker, 
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByRole("menu", { name: "Filter by ticket" })).toBeNull();
   expect(document.activeElement).toBe(ticketBtn);
-  expect(screen.getByRole("heading", { name: /1 open branch/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Every ticket/ })).toBeTruthy();
 });

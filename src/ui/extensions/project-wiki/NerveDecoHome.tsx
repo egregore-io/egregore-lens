@@ -509,7 +509,7 @@ export function NerveDecoHome({
         </button>
       ) : null}
     </section>,
-    All: (!loaded && !searching) ? null : <section className="nerve-deco-all" aria-label="Pages">
+    All: (!loaded && !searching && !heroDoc) ? null : <section className="nerve-deco-all" aria-label="Pages">
       <div className="nerve-deco-all-bar">
         <h2>All pages</h2>
         <div className="nerve-deco-pills" role="group" aria-label="Filter pages by section">

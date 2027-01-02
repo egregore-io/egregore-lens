@@ -389,9 +389,10 @@ it("shows a single failed-load alert and retry action without duplication, and l
   expect(screen.getAllByText("Loading pages...")).toHaveLength(1);
   cleanup();
 
-  // Filtering to an empty section without a search query offers "Show all pages" instead of "Clear the search".
+  // Filtering by contributor + section with no overlap (and no search query) offers "Show all pages" instead of "Clear the search".
   renderDecoHome();
-  fireEvent.click(screen.getByRole("button", { name: /^RCAs/ }));
+  fireEvent.click(within(screen.getByLabelText("Who writes here")).getByRole("button", { name: /reviewer/i }));
+  fireEvent.click(within(screen.getByRole("group", { name: "Filter pages by section" })).getByRole("button", { name: /^Reports/ }));
   const resetBtn = screen.getByRole("button", { name: "Show all pages" });
   expect(screen.queryByRole("button", { name: "Clear the search" })).toBeNull();
   fireEvent.click(resetBtn);

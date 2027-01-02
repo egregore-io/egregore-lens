@@ -660,6 +660,15 @@ describe("Roles tab", () => {
     fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
     const roleBtn = await screen.findByRole("button", { name: "Role for triage: Reviewer" });
     fireEvent.click(roleBtn);
+    const menu = await screen.findByRole("menu");
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items.length).toBeGreaterThanOrEqual(2);
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(items[items.length - 1]);
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Builder backend/ }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Switch role" }));

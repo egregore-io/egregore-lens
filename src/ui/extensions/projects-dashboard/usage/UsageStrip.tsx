@@ -93,8 +93,15 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
   }
   const sheet = opener && <div className="usage-sheet-overlay"
     onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
-    <section role="dialog" aria-label="Usage" className="usage-sheet"
-      onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
+    <section role="dialog" aria-modal="true" aria-label="Usage" className="usage-sheet"
+      onKeyDown={e => {
+        if (e.key === "Escape") {
+          if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+      }}>
       <header className="usage-sheet-header">
         <Gauge /><h2>Usage</h2><small>% of allowance left · 100% is full</small>
         <button type="button" className="usage-icon usage-trailing" title="Open in CLI Manager" aria-label="Open in CLI Manager"

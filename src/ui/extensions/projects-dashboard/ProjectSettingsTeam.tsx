@@ -7,6 +7,7 @@ import {
   useState,
   type CSSProperties,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
   AlertTriangle,
@@ -236,6 +237,27 @@ function SkillChip({
   );
 }
 
+function onTeamMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  const items = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+  );
+  if (items.length === 0) return;
+  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    items[(current + 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(current - 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  }
+}
+
 function SkillAddMenu({
   library,
   have,
@@ -275,7 +297,7 @@ function SkillAddMenu({
         ) : left.length === 0 ? (
           <p className="ps-team-pop-note">Every known skill is already listed.</p>
         ) : (
-          <div className="ps-team-pop-list" role="menu">
+          <div className="ps-team-pop-list" role="menu" onKeyDown={onTeamMenuKeyDown}>
             {left.map((skill) => (
               <button
                 key={skill.name}
@@ -408,7 +430,7 @@ function JobAddMenu({
             {left.length === 0 ? (
               <p className="ps-team-pop-note">No other jobs in this project.</p>
             ) : (
-              <div className="ps-team-pop-list" role="menu">
+              <div className="ps-team-pop-list" role="menu" onKeyDown={onTeamMenuKeyDown}>
                 {left.map((job) => (
                   <button
                     key={job.name}
@@ -1275,7 +1297,7 @@ export function ProjectSettingsTeam({
           <PopoverContent align="start" className="ps-team-pop" aria-label="Add a role">
             <div className="ps-team-pop-title">Add a role to {projectName}</div>
             {unusedBuiltins.length > 0 ? (
-              <div className="ps-team-pop-list" role="menu">
+              <div className="ps-team-pop-list" role="menu" onKeyDown={onTeamMenuKeyDown}>
                 {unusedBuiltins.map((preset) => (
                   <button
                     key={preset.id}
@@ -1620,7 +1642,7 @@ export function ProjectSettingsTeam({
                         </button>
                       </PopoverTrigger>
                       <PopoverContent align="start" className="ps-team-pop" aria-label={agent.name}>
-                        <div className="ps-team-pop-list" role="menu">
+                        <div className="ps-team-pop-list" role="menu" onKeyDown={onTeamMenuKeyDown}>
                           <button
                             type="button"
                             role="menuitem"
@@ -1677,7 +1699,7 @@ export function ProjectSettingsTeam({
                     {agents.filter((a) => roleOf(a)?.id !== selectedRole.id).length === 0 ? (
                       <p className="ps-team-pop-note">No other linked agent to add.</p>
                     ) : (
-                      <div className="ps-team-pop-list" role="menu">
+                      <div className="ps-team-pop-list" role="menu" onKeyDown={onTeamMenuKeyDown}>
                         {agents
                           .filter((a) => roleOf(a)?.id !== selectedRole.id)
                           .map((agent) => (

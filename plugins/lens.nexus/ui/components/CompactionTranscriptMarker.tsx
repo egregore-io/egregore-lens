@@ -1,7 +1,7 @@
 import { timeOfDay } from "@/ui/design/utils/dayClock";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import type { NexusCompactionEpisode } from "../sessionStreamStore";
-import { compactingTooltip } from "./CompactingStrip";
+import { compactingTooltip, formatCompactionTokenDelta } from "./CompactingStrip";
 
 export const NEXUS_COMPACTION_KIND = "nexus_compaction";
 
@@ -22,12 +22,14 @@ export function completedCompactionTooltip(episode: NexusCompactionEpisode): str
         ? "manually"
         : null;
   const time = formatClockTime(episode.endedAt);
-  if (!adverb && !time) {
+  const sizeDelta = formatCompactionTokenDelta(episode.preTokens, episode.postTokens);
+  if (!adverb && !time && !sizeDelta) {
     return "Context compacted";
   }
   const leadParts = ["Compacted"];
   if (adverb) leadParts.push(adverb);
   if (time) leadParts.push(`at ${time}`);
+  if (sizeDelta) leadParts.push(`(${sizeDelta})`);
   return leadParts.join(" ");
 }
 
@@ -93,11 +95,19 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
     );
   }
 
+  const sizeDelta = formatCompactionTokenDelta(episode.preTokens, episode.postTokens);
+
   if (episode.summary?.trim()) {
     return (
       <details className="nx-compact-summary" data-testid="nexus-compaction-marker" data-state="done">
         <summary className="nx-compact-marker" title={completedCompactionTooltip(episode)}>
           <FoldIcon /> Conversation compacted
+          {sizeDelta ? (
+            <>
+              <span className="nx-compact-marker-dot" aria-hidden="true" />
+              <span className="nx-compact-marker-meta" data-testid="nexus-compaction-size-delta">{sizeDelta}</span>
+            </>
+          ) : null}
         </summary>
         <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "24em", overflowY: "auto" }}>
           {episode.summary}
@@ -125,6 +135,12 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
           <span className="nx-cmd-chip">/compact</span>
         ) : null}
         <span className="nx-compact-marker-label">Context compacted</span>
+        {sizeDelta ? (
+          <>
+            <span className="nx-compact-marker-dot" aria-hidden="true" />
+            <span className="nx-compact-marker-meta" data-testid="nexus-compaction-size-delta">{sizeDelta}</span>
+          </>
+        ) : null}
         {episode.trigger && episode.trigger !== "manual" ? (
           <>
             <span className="nx-compact-marker-dot" aria-hidden="true" />

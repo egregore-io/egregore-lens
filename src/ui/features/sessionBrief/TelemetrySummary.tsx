@@ -264,7 +264,7 @@ export function TelemetrySummary({
                   : effectiveCompactState === "uncertain"
                     ? "Compact unconfirmed"
                     : effectiveCompactState === "done"
-                      ? "Compact sent"
+                      ? "Compacted"
                       : "Compact"}
               </Button>
             </div>
@@ -300,7 +300,7 @@ export function TelemetrySummary({
                 : effectiveCompactState === "uncertain"
                   ? "Compact unconfirmed"
                   : effectiveCompactState === "done"
-                    ? "Compact sent"
+                    ? "Compacted"
                     : "Compact"}
             </Button>
           ) : null}

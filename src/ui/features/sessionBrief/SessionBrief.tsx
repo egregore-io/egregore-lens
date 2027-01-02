@@ -506,7 +506,7 @@ function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefC
             : effectiveCompactState === "uncertain"
               ? "Compact unconfirmed"
               : effectiveCompactState === "done"
-                ? "Compact sent"
+                ? "Compacted"
                 : "Compact"}
         </Button>
       ) : null}

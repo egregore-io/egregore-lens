@@ -682,10 +682,12 @@ type DispatchedCompactPrompt = {
 type ComposerCompactEntry = {
   request: ComposerCompactRequest;
   sessionId: string;
+  authority?: { gatewayUrl: string; agentId: string; sessionId: string; node?: string };
   viaPrompt: boolean;
   // Live episode evidence is provisional until the bare RPC succeeds.
   pendingBareReply?: { episode?: NexusCompactionKey; terminal?: CompactRequestOutcome };
   dispatchSequence?: number;
+  cancelled?: boolean;
   wake?: () => void;
   abortController?: AbortController;
 };
@@ -10625,6 +10627,16 @@ export class NexusUi {
             : typeof data.duration_ms === "number" && Number.isFinite(data.duration_ms) && data.duration_ms >= 0
               ? Math.trunc(data.duration_ms)
               : null;
+        const rawPreTokens = data.preTokens ?? data.pre_tokens;
+        const preTokens =
+          typeof rawPreTokens === "number" && Number.isFinite(rawPreTokens) && rawPreTokens >= 0
+            ? Math.trunc(rawPreTokens)
+            : null;
+        const rawPostTokens = data.postTokens ?? data.post_tokens;
+        const postTokens =
+          typeof rawPostTokens === "number" && Number.isFinite(rawPostTokens) && rawPostTokens >= 0
+            ? Math.trunc(rawPostTokens)
+            : null;
         const correlationKey = rawOpId ? JSON.stringify([source ?? "", rawOpId]) : null;
         const legacySourceKey = source ?? "";
         const sourcesCompatible = (a: string | null | undefined, b: string | null | undefined): boolean =>
@@ -10732,6 +10744,7 @@ export class NexusUi {
             ...(trigger ? { trigger } : {}),
             ...(compactionClientMessageId ? { clientMessageId: compactionClientMessageId } : {}),
             ...(startedAt !== null ? { startedAt } : {}),
+            ...(preTokens !== null ? { preTokens } : {}),
           };
           const row: HistoryRow = {
             ...base,
@@ -10844,6 +10857,16 @@ export class NexusUi {
                 : {}),
             ...(resolvedEnd !== null ? { endedAt: resolvedEnd } : {}),
             ...(durationMs !== null ? { durationMs } : {}),
+            ...(preTokens !== null
+              ? { preTokens }
+              : prev.preTokens != null
+                ? { preTokens: prev.preTokens }
+                : {}),
+            ...(postTokens !== null
+              ? { postTokens }
+              : prev.postTokens != null
+                ? { postTokens: prev.postTokens }
+                : {}),
           };
           if (correlationKey) {
             openCompactionsByKey.delete(correlationKey);
@@ -18816,6 +18839,24 @@ export class NexusUi {
     return () => { this.composerCompactListeners.delete(listener); };
   };
 
+  /** Cancel a `/compact` that is still waiting for the current turn to end (not yet dispatched). */
+  cancelComposerCompact = (laneKey: string): boolean => {
+    const entry = this.composerCompactRequests.get(laneKey);
+    if (!entry || entry.request.dispatchRevision !== null) return false;
+    entry.cancelled = true;
+    this.composerCompactRequests.delete(laneKey);
+    if (entry.authority) {
+      const currentRes = this.unresolvedCompactReservations.get(laneKey);
+      if (currentRes?.clientCommandId === entry.request.id && currentRes.preDispatch) {
+        this.releaseCompactReservation(entry.authority, entry.request.id);
+      }
+    }
+    entry.abortController?.abort();
+    entry.wake?.();
+    this.notifyComposerCompact();
+    return true;
+  };
+
   private notifyComposerCompact(): void {
     for (const listener of this.composerCompactListeners) listener();
   }
@@ -19104,6 +19145,7 @@ export class NexusUi {
     const entry: ComposerCompactEntry = {
       request: { ...draft, id, dispatchRevision: null, outcome: { kind: "requested" } },
       sessionId: bound.sessionId,
+      authority: bound,
       viaPrompt: Boolean(command.note),
       pendingBareReply: command.note ? undefined : {},
       abortController,
@@ -19226,6 +19268,7 @@ export class NexusUi {
           }),
         ),
     }).then((outcome) => {
+      if (entry.cancelled) return { kind: "requested" as const };
       if (this.composerCompactRequests.get(key) !== entry) return outcome;
       if (!sameSource()) {
         this.composerCompactRequests.delete(key);
@@ -22662,10 +22705,20 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
       vendorVersion: primary.vendorVersion ?? secondary.vendorVersion ?? null,
       clientMessageId: primary.clientMessageId ?? secondary.clientMessageId ?? null,
       startedAt: a.startedAt ?? b.startedAt ?? null,
+      ...(b.preTokens != null
+        ? { preTokens: b.preTokens }
+        : a.preTokens != null
+          ? { preTokens: a.preTokens }
+          : {}),
       ...(ended
         ? {
             endedAt: b.endedAt ?? a.endedAt ?? null,
             durationMs: b.durationMs ?? a.durationMs ?? null,
+            ...(b.postTokens != null
+              ? { postTokens: b.postTokens }
+              : a.postTokens != null
+                ? { postTokens: a.postTokens }
+                : {}),
           }
         : {}),
     };

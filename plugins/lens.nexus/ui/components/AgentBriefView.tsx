@@ -574,7 +574,7 @@ function CompactButton({ contract, name }: { contract: SessionBriefContract; nam
     }
   };
   const label =
-    effective === "busy" ? "Compacting…" : effective === "done" ? "Compact sent" : effective === "uncertain" ? "Compact unconfirmed" : "Compact context";
+    effective === "busy" ? "Compacting…" : effective === "done" ? "Compacted" : effective === "uncertain" ? "Compact unconfirmed" : "Compact context";
   return (
     <>
       <Button

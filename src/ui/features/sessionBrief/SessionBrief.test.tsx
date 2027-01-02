@@ -38,12 +38,12 @@ describe("SessionBrief", () => {
           .disabled,
       ).toBe(false),
     );
-    expect(screen.queryByText("Compact sent")).toBeNull();
+    expect(screen.queryByText("Compacted")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
     expect(compact).toHaveBeenCalledTimes(2);
     resolve();
     expect(
-      await screen.findByRole("button", { name: "Compact sent" }),
+      await screen.findByRole("button", { name: "Compacted" }),
     ).toBeTruthy();
   });
 

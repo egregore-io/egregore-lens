@@ -139,11 +139,11 @@ it("does not claim a manual start already buffered when bare compact is dispatch
   send("/compact");
   expect(calls("compact")).toHaveLength(1);
   await screen.findByText("Context compacted");
-  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  expect(screen.getByText("Compacting one…")).toBeTruthy();
   const own = { ...manualEpisode, operationId: "after-dispatch" };
   emit({ op: "compaction_state", state: "active", compaction: { ...own, phase: "started" } });
   emit({ op: "compaction_state", state: "completed", compaction: { ...own, phase: "ended" } });
-  await waitFor(() => expect(screen.queryByText("Compact sent to one")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Compacting one…")).toBeNull());
   send("/compact");
   expect(calls("compact")).toHaveLength(2);
 });
@@ -206,7 +206,7 @@ it.each([
   apply({ op: "compaction_state", state: "active", compaction,
     compactionStartObserved: !recovered });
   apply({ op: "compaction_state", state: "completed", compaction: { ...compaction, phase: "ended" } });
-  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  expect(screen.getByText("Compacting one…")).toBeTruthy();
   apply({ op: "queue_transition", runtimeSessionId: ids.sessionId, correlationCurrent: true,
     command: { commandId: "c_prompt", clientMessageId, sessionId: ids.sessionId, text: note,
       state: "failed", error: "Native refused the prompt", createdAt: 1, revision: 2,
@@ -413,7 +413,7 @@ it("replacing the pane cannot arm the same lane twice before one turn end", asyn
   const { apply, calls, send, handle, view } = await mountLane();
   apply({ op: "turn_active", turnActive: true });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   handle.unmount();
   await act(async () => {});
   view();
@@ -436,7 +436,7 @@ it("an intervening status read cannot swallow the live end of the held native tu
   });
   observe("nativeOpen", 1);
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   observe("verifiedIdle", 2, true);
   await act(async () => {});
   expect(calls("compact")).toHaveLength(0);
@@ -458,7 +458,7 @@ it.each(["unknown", "unavailable"] as const)("review: a newer %s observation fen
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   observe("verifiedIdle", 2);
   observe(lost, 3, true);
   apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
@@ -485,7 +485,7 @@ it.each([
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   observe("verifiedIdle", 2);
   observe(state, 3, read);
   observe("verifiedIdle", 5, true);
@@ -509,7 +509,7 @@ it("uses the native revision at submission and ignores later status read revisio
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
   idle(2);
   idle(4, true);
@@ -561,12 +561,12 @@ it("releases a Codex request on its command reply and leaves triggerless episode
   const { calls, apply, send, input } = await mountLane({ harness: "codex" });
   send("/compact");
   await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
-  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(screen.queryByText("Compacting one…")).toBeNull();
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "codex-item", source: "codex", phase: "started" } });
   apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Separate refusal" });
   expect(screen.queryByText("Could not compact")).toBeNull();
-  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(screen.queryByText("Compacting one…")).toBeNull();
   expect(input.value).toBe("");
   send("/compact");
   await waitFor(() => expect(calls("compact")).toEqual([
@@ -1038,7 +1038,7 @@ it.each([undefined, -32011])("shows a headed note's terminal failure (%s) before
   const reason = "Claude rejected the compaction note.";
   const { calls, apply, input, send } = await mountLane();
   send(note);
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compacting one…")).toBeTruthy();
   await waitFor(() => expect(calls("prompt")).toHaveLength(1));
   const clientMessageId = calls("prompt")[0]?.clientMessageId as string;
   apply({
@@ -1081,7 +1081,7 @@ it.each([
     },
   });
   expect(screen.queryByText("Could not compact")).toBeNull();
-  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(screen.queryByText("Compacting one…")).toBeNull();
   expect(input.value).toBe("");
 });
 
@@ -1114,7 +1114,7 @@ it("does not apply a later manual episode's refusal to the completed compact", a
     compaction: { ...manualEpisode, operationId: "later-manual-compact", phase: "started" } });
   apply({ op: "compaction_state", state: "cleared", reason: "cleared", detail: "Not enough messages to compact." });
   expect(screen.queryByText("Could not compact")).toBeNull();
-  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(screen.queryByText("Compacting one…")).toBeNull();
   expect(input.value).toBe("");
 });
 
@@ -1149,7 +1149,7 @@ it("holds the command during its turn and dispatches it once the lane goes idle"
   const { calls, apply, send } = await mountLane();
   apply({ op: "turn_active", turnActive: true });
   send("/compact ");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   expect(calls("compact")).toEqual([]);
   apply({ op: "turn_active", turnActive: false });
   await waitFor(() => expect(calls("compact")).toEqual([expect.objectContaining(selectors)]));
@@ -1160,14 +1160,15 @@ it("holds the command during its turn and dispatches it once the lane goes idle"
     compaction: { operationId: "cmp_one", phase: "started", source: "claude", trigger: "manual" },
   });
   expect(screen.getByTestId("nexus-compacting-strip").closest(".lens-chat-panel-header")).toBeTruthy();
-  expect(screen.queryByText("Compact sent to one")).toBeNull();
+  expect(screen.queryByText("Compact waits until one has finished")).toBeNull();
+  expect(screen.queryByText("Compacting one…")).toBeNull();
 });
 
 it("review: independent automatic compaction cannot consume an undispatched request's guard", async () => {
   const { calls, apply, send } = await mountLane();
   apply({ op: "turn_active", turnActive: true });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   apply({ op: "compaction_state", state: "active",
     compaction: { operationId: "automatic", phase: "started", source: "claude", trigger: "auto" } });
   apply({ op: "compaction_state", state: "cleared", reason: "cancelled" });
@@ -1189,7 +1190,7 @@ it("review: losing the compaction observer is not proof a held request can be di
   apply({ op: "compaction_state", state: "cleared", reason: "disconnect" });
   await act(async () => {});
   expect(calls("compact")).toHaveLength(0);
-  expect(screen.getByText("Compact sent to one")).toBeTruthy();
+  expect(screen.getByText("Compact waits until one has finished")).toBeTruthy();
   apply({ op: "turn_active", turnActive: false });
   await waitFor(() => expect(calls("compact")).toHaveLength(1));
 });
@@ -1198,7 +1199,7 @@ it("does not dispatch a held compaction after its Gateway visit is replaced", as
   const { calls, apply, send, switchGateway } = await mountLane();
   apply({ op: "turn_active", turnActive: true });
   send("/compact");
-  expect(await screen.findByText("Compact sent to one")).toBeTruthy();
+  expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
   await switchGateway("http://127.0.0.1:8888");
   expect(screen.getByTestId("nexus-linked-source-unavailable")).toBeTruthy();
   await switchGateway(gateway);
@@ -1642,4 +1643,79 @@ it("shows elapsed time for a matched running bridge compact without a native sta
   send("/compact");
   expect(await screen.findByText(/^Compacting, [0-9]+ s$/)).toBeTruthy();
   expect(ui.compactViaBridge).toHaveBeenCalledTimes(1);
+});
+
+it("shows waiting controls while a turn runs, cancels cleanly, stops to compact now, and displays before/after context size", async () => {
+  const unregister = registerChatRowRenderer(NEXUS_COMPACTION_KIND, CompactionTranscriptMarker);
+  try {
+    const { ui, apply, calls, send } = await mountLane();
+    const interruptSpy = vi.spyOn(ui, "interruptSession").mockResolvedValue({ interrupted: true });
+
+    apply({ op: "turn_active", turnActive: true });
+    send("/compact");
+    expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop and compact now" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByText("Compact waits until one has finished")).toBeNull());
+    apply({ op: "turn_active", turnActive: false });
+    await act(async () => {});
+    expect(calls("compact")).toEqual([]);
+
+    apply({ op: "turn_active", turnActive: true });
+    send("/compact");
+    expect(await screen.findByText("Compact waits until one has finished")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop and compact now" }));
+    await waitFor(() => expect(interruptSpy).toHaveBeenCalledTimes(1));
+
+    apply({ op: "turn_active", turnActive: false, turnEndObserved: true });
+    await waitFor(() => expect(calls("compact")).toHaveLength(1));
+
+    apply({
+      op: "compaction_state",
+      state: "active",
+      compaction: {
+        operationId: "cmp-sized",
+        phase: "started",
+        source: "antigravity-acp",
+        trigger: "manual",
+        preTokens: 120_000,
+      },
+    });
+    apply({
+      op: "compaction_state",
+      state: "completed",
+      compaction: {
+        operationId: "cmp-sized",
+        phase: "ended",
+        source: "antigravity-acp",
+        trigger: "manual",
+        preTokens: 120_000,
+        postTokens: 18_000,
+      },
+    });
+    apply({
+      op: "upsert",
+      row: {
+        id: "compaction:antigravity-acp:cmp-sized",
+        role: "system",
+        channel: "compaction",
+        when: 200,
+        text: "",
+        compaction: {
+          operationId: "cmp-sized",
+          phase: "ended",
+          source: "antigravity-acp",
+          trigger: "manual",
+          preTokens: 120_000,
+          postTokens: 18_000,
+        },
+      },
+    });
+    expect(screen.getByTestId("nexus-compacting-size-delta").textContent).toBe("120k → 18k");
+    expect(screen.getByTestId("nexus-compaction-size-delta").textContent).toBe("120k → 18k");
+  } finally {
+    unregister();
+  }
 });

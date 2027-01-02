@@ -374,11 +374,12 @@ function DashboardSurface({
   const projectGeneration = visit.projectId === projectId ? visit : Object.freeze({ projectId });
   if (projectGeneration !== visit) setVisit(projectGeneration);
   const detailResolvedForVisit = detailState.visit === projectGeneration;
-  const projectDetail = detailResolvedForVisit
+  const rawProjectDetail = detailResolvedForVisit
     ? (detailState.detail?.project.id === projectId ? detailState.detail : null)
     : (detailState.detail?.project.id === projectId
         ? detailState.detail
         : (getCachedProjectDetail?.(projectsSource, projectId) ?? null));
+  const projectDetail = normalizeProjectDetail(rawProjectDetail);
   const digestResolvedForVisit = loadedDigest.visit === projectGeneration;
   const statusDigest = digestResolvedForVisit
     ? (loadedDigest.digest?.project_id === projectId ? loadedDigest.digest : null)
@@ -2286,7 +2287,8 @@ function useSequencedProjectDetail(
       if (!visit || currentVisit.current !== visit || visit.projectId !== projectId) return null;
       const sequence = ++reads.current.started;
       setDetailState((prev) => (prev.current ? { ...prev, current: false } : prev));
-      const detail = await getProject(projectId);
+      const rawDetail = await getProject(projectId);
+      const detail = normalizeProjectDetail(rawDetail);
       if (detail?.project?.id === projectId) {
         syncRuntimeAppearancePersistence(runtime);
         seedProjectDetailCache?.(runtime.projects, detail);
@@ -2311,6 +2313,27 @@ function useSequencedProjectDetail(
     },
     [currentVisit, reads, runtime, setDetailState],
   );
+}
+
+function normalizeProjectDetail(detail: ProjectDetail | null): ProjectDetail | null {
+  if (!detail) return null;
+  if (
+    Array.isArray(detail.resources) &&
+    Array.isArray(detail.resource_relations) &&
+    Array.isArray(detail.runtime_links) &&
+    Array.isArray(detail.work_links) &&
+    Array.isArray(detail.sessions)
+  ) {
+    return detail;
+  }
+  return {
+    ...detail,
+    resources: Array.isArray(detail.resources) ? detail.resources : [],
+    resource_relations: Array.isArray(detail.resource_relations) ? detail.resource_relations : [],
+    runtime_links: Array.isArray(detail.runtime_links) ? detail.runtime_links : [],
+    work_links: Array.isArray(detail.work_links) ? detail.work_links : [],
+    sessions: Array.isArray(detail.sessions) ? detail.sessions : [],
+  };
 }
 
 // The layout IPC hands back <nerve-center>/ui/dashboard.json; the strip wants

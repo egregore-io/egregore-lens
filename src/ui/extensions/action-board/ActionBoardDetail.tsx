@@ -557,7 +557,7 @@ export function ActionDetail({
             {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
             <span className="lens-task-edit-pair">
               <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
-              <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty || pendingSave} onClick={onSave}>Save</Button>
+              <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
             </span>
           </span>
         )}
@@ -1327,7 +1327,7 @@ export function ActionDetail({
         {form && (
           <div className="lens-board-detail-footer">
             {!showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
-            <Button size="sm" variant="primary" disabled={!dirty || pendingSave} onClick={onSave}>Save</Button>
+            <Button size="sm" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
             <Button size="sm" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
           </div>
         )}

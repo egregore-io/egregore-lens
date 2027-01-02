@@ -63,6 +63,10 @@ export type LocalNexusFailure = {
 export type LocalOlderDaemon = {
   managed?: boolean;
   npmManaged?: boolean;
+  npmUpdateAvailable?: boolean;
+  npmLatestVersion?: string | null;
+  updateKind?: "npm" | "bundled" | "appimage" | "manual" | null;
+  updateCommand?: string | null;
   servicePath?: string | null;
   pid: number | null;
   detectedVersion: string | null;
@@ -2251,6 +2255,10 @@ export class NexusStore {
       if (status.state === "older_daemon") {
         const nextOlder: LocalOlderDaemon = {
           npmManaged: status.olderDaemon?.npmManaged,
+          npmUpdateAvailable: status.olderDaemon?.npmUpdateAvailable,
+          npmLatestVersion: status.olderDaemon?.npmLatestVersion ?? null,
+          updateKind: status.olderDaemon?.updateKind ?? null,
+          updateCommand: status.olderDaemon?.updateCommand ?? null,
           servicePath: status.olderDaemon?.servicePath,
           managed: status.olderDaemon?.reason === "external_service",
           pid: status.olderDaemon?.pid ?? status.pid ?? null,

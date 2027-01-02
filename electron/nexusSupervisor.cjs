@@ -17,6 +17,10 @@ const {
 
 const MAX_STDERR_TAIL_BYTES = 8192;
 const MAX_HEALTH_BODY_BYTES = 8192;
+const MAX_NPM_REGISTRY_BODY_BYTES = 64 * 1024;
+const DEFAULT_NPM_REGISTRY_URL = "https://registry.npmjs.org";
+const DEFAULT_NPM_REGISTRY_TIMEOUT_MS = 3000;
+const NPM_UPDATE_COMMAND = "npm install -g @egregore/nexus@latest && nexus daemon install";
 
 const KNOWN_STDERR_SIGNATURES = [
   {
@@ -186,6 +190,97 @@ function isVersionOlder(detected, expected) {
   if (a.minor !== b.minor) return a.minor < b.minor;
   if (a.patch !== b.patch) return a.patch < b.patch;
   return Boolean(a.prerelease && !b.prerelease);
+}
+
+function shellQuotePosix(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function buildBundledSwitchCommand({ runtime, env = process.env } = {}) {
+  if (env?.APPIMAGE || env?.APPDIR) {
+    return { updateKind: "appimage", updateCommand: null };
+  }
+  if (!runtime?.ok || !runtime.binaryPath || !runtime.bundleDir) {
+    return { updateKind: "manual", updateCommand: null };
+  }
+  const gatewayScript = path.join(runtime.bundleDir, "gateway", "scripts", "nexus-gateway.mjs");
+  const nodeDir = path.join(runtime.bundleDir, "node-runtime");
+  if (!fs.existsSync(runtime.binaryPath) || !fs.existsSync(gatewayScript) || !fs.existsSync(nodeDir)) {
+    return { updateKind: "manual", updateCommand: null };
+  }
+  const bin = shellQuotePosix(runtime.binaryPath);
+  const gw = shellQuotePosix(gatewayScript);
+  const nodeDirQ = shellQuotePosix(nodeDir);
+  return {
+    updateKind: "bundled",
+    updateCommand: `${bin} daemon install --binary ${bin} && NEXUS_GATEWAY_BIN=${gw} PATH=${nodeDirQ}:"$PATH" ${bin} gateway install`,
+  };
+}
+
+function probeNpmLatestVersion(registryBase = DEFAULT_NPM_REGISTRY_URL, timeoutMs = DEFAULT_NPM_REGISTRY_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let target;
+    try {
+      const base = String(registryBase || "").trim().replace(/\/+$/, "");
+      if (!base) return resolve(null);
+      target = new URL(`${base}/@egregore%2Fnexus/latest`);
+      if (target.protocol !== "http:" && target.protocol !== "https:") return resolve(null);
+    } catch {
+      return resolve(null);
+    }
+    const client = target.protocol === "https:" ? https : http;
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = client.request(
+      target,
+      {
+        method: "GET",
+        headers: { accept: "application/json" },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return done(null);
+        }
+        const chunks = [];
+        let bytes = 0;
+        res.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > MAX_NPM_REGISTRY_BODY_BYTES) {
+            res.destroy();
+            return done(null);
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            const candidate =
+              typeof parsed?.version === "string"
+                ? parsed.version.trim()
+                : typeof parsed?.["dist-tags"]?.latest === "string"
+                ? parsed["dist-tags"].latest.trim()
+                : null;
+            done(candidate && parseSemverTuple(candidate) ? candidate : null);
+          } catch {
+            done(null);
+          }
+        });
+        res.on("error", () => done(null));
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      done(null);
+    });
+    req.on("error", () => done(null));
+    req.end();
+  });
 }
 
 function isOurGatewayHealthPayload(rawBody) {
@@ -834,6 +929,12 @@ function createNexusSupervisor(options = {}) {
   const probeHttpFn = options.probeHttp || probeGatewayHttpHealth;
   const probeDaemonVersionFn = options.probeDaemonVersion || probeDaemonVersion;
   const resolveRuntimeFn = options.resolveRuntime || resolveBundledNexusRuntime;
+  const readProcessExePathFn =
+    options.readProcessExePath || ((pid) => fs.readlinkSync(`/proc/${pid}/exe`));
+  const probeNpmLatestVersionFn = options.probeNpmLatestVersion || probeNpmLatestVersion;
+  const npmRegistryUrl =
+    options.npmRegistryUrl ?? env.LENS_NPM_REGISTRY_URL ?? env.npm_config_registry ?? DEFAULT_NPM_REGISTRY_URL;
+  const npmRegistryTimeoutMs = options.npmRegistryTimeoutMs ?? DEFAULT_NPM_REGISTRY_TIMEOUT_MS;
   const connectOlder = options.olderDaemonConnection || ((home, boot, pid) =>
     require("./sharedDiscussionsHost.bundle.cjs").olderDaemonConnection(home, boot, pid));
   const injectedWindowsService = options.windowsServiceController || null;
@@ -1803,7 +1904,7 @@ function createNexusSupervisor(options = {}) {
     catch { version = null; }
     if (stopping || gen !== generation) return statusSnapshot();
     if (incompatible(version, expected) && resolvedRuntime.ok) {
-      return enterOlderDaemon(gen, existing, version, reason);
+      return await enterOlderDaemon(gen, existing, version, reason);
     }
     if (version?.pending || !parseSemverTuple(version?.version) || incompatible(version, expected)) {
       return waitForExternalDaemon(gen, "checking_version", existing);
@@ -1902,7 +2003,7 @@ function createNexusSupervisor(options = {}) {
     }
   }
 
-  function enterOlderDaemon(gen, existing, versionInfo, reason) {
+  async function enterOlderDaemon(gen, existing, versionInfo, reason) {
     ownership = "none";
     consecutiveFailures = 0;
     healthySinceMs = null;
@@ -1920,7 +2021,7 @@ function createNexusSupervisor(options = {}) {
     let npmManaged = false;
     if (managed && platform === "linux" && Number.isSafeInteger(detectedPid) && detectedPid > 0) {
       try {
-        const exe = fs.readlinkSync(`/proc/${detectedPid}/exe`).replace(/ \(deleted\)$/, "");
+        const exe = String(readProcessExePathFn(detectedPid)).replace(/ \(deleted\)$/, "");
         servicePath = exe;
         // Only recommend a global update for the full npm distribution.
         const root = exe.match(/^(.+\/lib\/node_modules\/@egregore\/nexus)\/node_modules\/@egregore\/nexus-cli\/native\/[^/]+\/nexus$/);
@@ -1929,28 +2030,65 @@ function createNexusSupervisor(options = {}) {
         // A stopped or inaccessible process gives no proof of an npm install.
       }
     }
+    let npmLatestVersion = null;
+    let npmUpdateAvailable = false;
+    let updateKind = null;
+    let updateCommand = null;
+    if (managed && npmManaged) {
+      if (expectedVersion) {
+        try {
+          npmLatestVersion = await probeNpmLatestVersionFn(npmRegistryUrl, npmRegistryTimeoutMs);
+        } catch {
+          npmLatestVersion = null;
+        }
+        if (stopping || gen !== generation) return statusSnapshot();
+        npmUpdateAvailable = Boolean(
+          npmLatestVersion && parseSemverTuple(npmLatestVersion) && !isVersionOlder(npmLatestVersion, expectedVersion),
+        );
+      }
+      if (npmUpdateAvailable) {
+        updateKind = "npm";
+        updateCommand = NPM_UPDATE_COMMAND;
+      } else {
+        const bundled = buildBundledSwitchCommand({ runtime: resolvedRuntime, env });
+        updateKind = bundled.updateKind;
+        updateCommand = bundled.updateCommand;
+      }
+    }
     const summary = managed
-      ? "An older Nexus is running as a separate service. Update that installation, restart its service, then try again."
+      ? npmManaged
+        ? updateKind === "npm"
+          ? `This computer runs Nexus ${detectedVersion || "an older version"}. Lens needs ${expectedVersion || "a newer version"} or newer. Run the update command in a terminal, then choose Try again.`
+          : updateKind === "appimage"
+          ? `This computer runs Nexus ${detectedVersion || "an older version"}. Lens needs ${expectedVersion || "a newer version"} or newer. Install the Lens .deb package to switch.`
+          : updateKind === "bundled"
+          ? `This computer runs Nexus ${detectedVersion || "an older version"}. Lens needs ${expectedVersion || "a newer version"} or newer. Run the command in a terminal to switch to the Nexus that came with Lens, then choose Try again.`
+          : "An older Nexus is running as a separate service. Update that installation, restart its service, then try again."
+        : "An older Nexus is running as a separate service. Update that installation, restart its service, then try again."
       : detectedVersion
       ? `An older Nexus (${detectedVersion}) is running. Update it, or let Lens use its own.`
       : "An older Nexus is running. Update it, or let Lens use its own.";
     olderDaemon = {
       pid: detectedPid,
       npmManaged,
+      npmUpdateAvailable,
+      npmLatestVersion,
+      updateKind,
+      updateCommand,
       servicePath,
       detectedVersion,
       expectedVersion,
       socketPath: existing?.ipc?.socketPath || null,
       reason: managed ? "external_service" : existing?.reason || reason || "older_daemon",
-      details: sanitizeDiagnosticText(
-        [
-          summary,
-          expectedVersion ? `Expected Nexus: ${expectedVersion}` : "",
-          detectedPid ? `PID: ${detectedPid}` : "",
-          existing?.reason ? `Health probe: ${existing.reason}` : "",
-        ].filter(Boolean).join("\n"),
-        600,
-      ),
+      details: [
+        summary,
+        expectedVersion ? `Expected Nexus: ${expectedVersion}` : "",
+        detectedVersion ? `Running Nexus: ${detectedVersion}` : "",
+        npmLatestVersion ? `npm @egregore/nexus@latest: ${npmLatestVersion}` : "",
+        detectedPid ? `PID: ${detectedPid}` : "",
+        servicePath ? `Service path: ${servicePath}` : "",
+        existing?.reason ? `Health probe: ${existing.reason}` : "",
+      ].filter(Boolean).join("\n").slice(0, 600),
     };
     lastError = summary;
     lastFailureDetail = olderDaemon.details;
@@ -1959,6 +2097,10 @@ function createNexusSupervisor(options = {}) {
       detectedVersion,
       expectedVersion,
       reason: olderDaemon.reason,
+      npmManaged,
+      npmUpdateAvailable,
+      npmLatestVersion,
+      updateKind,
     });
     return statusSnapshot();
   }
@@ -2755,6 +2897,9 @@ module.exports = {
   sanitizeDiagnosticText,
   isValidIpcEndpointPath,
   isVersionOlder,
+  shellQuotePosix,
+  buildBundledSwitchCommand,
+  probeNpmLatestVersion,
   isOurGatewayHealthPayload,
   isIncompatibleStoreText,
   detectExternalSystemdInstall,

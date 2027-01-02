@@ -191,6 +191,9 @@ export function ChangesTab({
   const [makerFilter, setMakerFilter] = useState<string | null>(null);
   const [ticketFilter, setTicketFilter] = useState<string | null>(null);
   const [ticketMenuOpen, setTicketMenuOpen] = useState(false);
+  const ticketWrapRef = useRef<HTMLDivElement>(null);
+  const ticketTriggerRef = useRef<HTMLButtonElement>(null);
+  const ticketMenuRef = useRef<HTMLDivElement>(null);
   const [chosenStage, setChosenStage] = useState<string | null>(null);
   const [showInProgress, setShowInProgress] = useState(false);
   const [showOlder, setShowOlder] = useState(false);
@@ -459,11 +462,25 @@ export function ChangesTab({
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    if (!ticketMenuOpen) return;
+    ticketMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    const onPointerDown = (event: MouseEvent) => {
+      if (ticketWrapRef.current && !ticketWrapRef.current.contains(event.target as Node)) {
+        setTicketMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [ticketMenuOpen]);
+
   const handleTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (ticketMenuOpen) {
+      event.preventDefault();
       event.stopPropagation();
       setTicketMenuOpen(false);
+      ticketTriggerRef.current?.focus({ preventScroll: true });
     } else if (selected) {
       event.stopPropagation();
       navigateSelected(null);
@@ -765,10 +782,12 @@ export function ChangesTab({
           {makerChips}
 
           {ticketsForHistory.length > 0 ? (
-            <div className="changes-tkf">
+            <div className="changes-tkf" ref={ticketWrapRef}>
               <button
+                ref={ticketTriggerRef}
                 type="button"
                 aria-expanded={ticketMenuOpen}
+                aria-haspopup="menu"
                 onClick={() => setTicketMenuOpen((open) => !open)}
               >
                 {activeTicket ? (
@@ -797,15 +816,42 @@ export function ChangesTab({
                 </button>
               ) : null}
               {ticketMenuOpen ? (
-                <div className="changes-menu" role="menu">
+                <div
+                  ref={ticketMenuRef}
+                  className="changes-menu"
+                  role="menu"
+                  aria-label="Filter by ticket"
+                  onKeyDown={(event) => {
+                    const items = Array.from(
+                      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+                    );
+                    if (items.length === 0) return;
+                    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      items[(current + 1 + items.length) % items.length]?.focus();
+                    } else if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      items[(current - 1 + items.length) % items.length]?.focus();
+                    } else if (event.key === "Home") {
+                      event.preventDefault();
+                      items[0]?.focus();
+                    } else if (event.key === "End") {
+                      event.preventDefault();
+                      items[items.length - 1]?.focus();
+                    }
+                  }}
+                >
                   {ticketsForHistory.map(({ ticket, count }) => (
                     <button
                       key={ticket.ref}
                       type="button"
+                      role="menuitem"
                       className="changes-menu-item"
                       onClick={() => {
                         setTicketFilter(ticket.ref);
                         setTicketMenuOpen(false);
+                        ticketTriggerRef.current?.focus({ preventScroll: true });
                       }}
                     >
                       <i className="changes-status-dot" data-tone={ticketTone(ticket.status)} aria-hidden="true" />

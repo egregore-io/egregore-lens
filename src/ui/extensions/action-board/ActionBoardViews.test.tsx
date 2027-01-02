@@ -5,6 +5,7 @@ import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KanbanBoard, TickTickActionList } from "./ActionBoardViews";
+import { ActionBoardIdeas } from "./ActionBoardIdeas";
 import { PhoneLanes } from "./PhoneBoard";
 import { PhoneTicketRow } from "./PhoneTicketRow";
 
@@ -228,5 +229,28 @@ describe("board card face", () => {
     fireEvent.drop(screen.getByRole("heading", { name: "Done" }).closest("section")!, { dataTransfer });
     expect(onMove).toHaveBeenCalledWith(item.id, "done", expect.objectContaining({ target: item.id })); // adapted: the drop carries its displayed intent
     expect(onSelect).toHaveBeenCalledWith(item.id);
+  });
+
+  it("PromotePanel focuses chosen radio, moves selection with arrow keys, and ignores IME Escape", () => {
+    const idea = { ...item, idea: true, status: "backlog" as const, egregoreProjectId: "p1" };
+    render(<ActionBoardIdeas ideas={[idea]} scope="p1" projectName="Harbour" />);
+    fireEvent.click(screen.getByRole("button", { name: /Promote/i }));
+    const dialog = screen.getByRole("dialog", { name: /Promote Write the notes/i });
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios.length).toBeGreaterThanOrEqual(2);
+    const initialIdx = radios.findIndex((r) => r.getAttribute("aria-checked") === "true");
+    expect(initialIdx).toBeGreaterThanOrEqual(0);
+    expect(document.activeElement).toBe(radios[initialIdx]);
+
+    const nextIdx = (initialIdx + 1) % radios.length;
+    fireEvent.keyDown(radios[initialIdx]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(radios[nextIdx]);
+    expect(radios[nextIdx]!.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.keyDown(dialog, { key: "Escape", isComposing: true });
+    expect(screen.queryByRole("dialog", { name: /Promote Write the notes/i })).not.toBeNull();
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Promote Write the notes/i })).toBeNull();
   });
 });

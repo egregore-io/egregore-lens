@@ -301,12 +301,41 @@ function PromotePanel({ item, onPromote, onCancel }: {
     column.kind === "not_started" && (column.id === "backlog" || column.id === "todo"));
   const [status, setStatus] = useState(board.fallback_id);
   const chosen = open.some((column) => column.id === status) ? status : open[0]?.id ?? "";
+  const panelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target =
+      panelRef.current?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]') ??
+      panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+    target?.focus({ preventScroll: true });
+  }, []);
   return (
-    <div className="lens-board-idea-promote" role="dialog" aria-label={`Promote ${actionDisplayTitle(item)}`}
-      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
+    <div ref={panelRef} className="lens-board-idea-promote" role="dialog" aria-label={`Promote ${actionDisplayTitle(item)}`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}>
       <div className="lens-board-idea-promote-h">Create {word} in</div>
       {!chosen && <p role="status">No Backlog or To do column available.</p>}
-      <div className="lens-board-idea-cols" role="radiogroup" aria-label="Column">
+      <div
+        className="lens-board-idea-cols"
+        role="radiogroup"
+        aria-label="Column"
+        onKeyDown={(event) => {
+          if (open.length < 2) return;
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          const idx = Math.max(0, open.findIndex((column) => column.id === chosen));
+          const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
+          const next = open[(idx + step + open.length) % open.length]!;
+          setStatus(next.id);
+          const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+          radios[(idx + step + open.length) % open.length]?.focus();
+        }}
+      >
         {open.map((column) => (
           <button key={column.id} type="button" role="radio" aria-checked={chosen === column.id}
             className="lens-board-idea-col" onClick={() => setStatus(column.id)}>{column.name}</button>

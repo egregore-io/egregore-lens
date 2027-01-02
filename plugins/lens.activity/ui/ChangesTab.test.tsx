@@ -407,7 +407,7 @@ it("navigates to History view with ticket filter, flow rail, pagination, and old
 
   // Filter by ticket in the Every ticket dropdown.
   fireEvent.click(screen.getByRole("button", { name: "Every ticket" }));
-  fireEvent.click(within(screen.getByRole("menu")).getByRole("button", { name: /T-10/ }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /T-10/ }));
   const rows = [...document.querySelectorAll(".changes-flow-row")];
   expect(rows[0]!.classList.contains("is-off")).toBe(false);
   expect(rows[1]!.classList.contains("is-off")).toBe(true);
@@ -1277,7 +1277,18 @@ it("pins Approve all to displayed keys and OIDs, clears checked marks on head or
   });
 
   // Switch to main while the queue request is pending: stale nightly items and actions are withheld!
-  fireEvent.click(screen.getByRole("button", { name: /^into nightly$/ }));
+  const branchTrigger = screen.getByRole("button", { name: /^into nightly$/ });
+  fireEvent.click(branchTrigger);
+  const mergeMenu = screen.getByRole("menu", { name: "Merge into" });
+  const branchItems = within(mergeMenu).getAllByRole("menuitemradio");
+  expect(document.activeElement).toBe(branchItems[0]);
+  fireEvent.keyDown(mergeMenu, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(branchItems[1]);
+  fireEvent.keyDown(mergeMenu, { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "Merge into" })).toBeNull();
+  expect(document.activeElement).toBe(branchTrigger);
+
+  fireEvent.click(branchTrigger);
   fireEvent.click(screen.getByRole("menuitemradio", { name: /main/ }));
   await waitFor(() => expect(pendingMain).not.toBeNull());
   expect(screen.getByRole("heading", { name: "Reading main…" })).toBeTruthy();

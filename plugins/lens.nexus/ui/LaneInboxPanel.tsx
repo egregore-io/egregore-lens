@@ -968,6 +968,7 @@ export function LaneInbox({
 
   const onPanelKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
       if (narrow && showingItem) setState((previous) => ({ ...previous, showingItem: false }));

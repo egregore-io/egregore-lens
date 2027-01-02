@@ -143,7 +143,8 @@
     & .lens-lr-search { grid-area: 1 / 1; align-self: end; justify-self: end; margin-inline-end: 1.25rem; }
     & > :is(.lens-lr-two, .lens-lr-where, .lens-lr-stack) { grid-row: 2; margin-inline: .875rem 1.125rem; }
     & > .lens-lr-deck { grid-row: 4; margin-inline: 6px .625rem; }
-    & .lens-lr-lift { grid-area: 5 / 1; margin-inline: 6px .625rem; & > .lens-lr-panel { background: none; } }
+    /* While it moves it lies over the list, so it has the sheet's own ground and width. */
+    & .lens-lr-lift { grid-area: 5 / 1 / 6 / 2; inset-block-end: 0; margin-inline: 6px .625rem; & > .lens-lr-panel { background: var(--pp-under); } &[data-stands] > .lens-lr-panel { background: none; } }
     & .lens-lr-foot > :not(.lens-lr-settings) { grid-area: 6 / 1; margin: 0 1.125rem 1.25rem .875rem; }
     &::before { content: ""; position: absolute; inset: 8px calc(var(--pp-index) + 8px) 14px 6px; z-index: -1; border-radius: 4px 4px 12px 4px; background: var(--pp-under); box-shadow: 0 0 0 1px var(--pp-edge), 0 10px 16px -9px var(--pp-near); }
     & .lens-lr-pull, & .lens-lr-lift[data-drawn="names"] { display: none; }

@@ -84,7 +84,10 @@
 
   @container new-pane (max-width: 380px) {
     .lens-new-pane-line { height: 42px; }
-    .lens-new-pane-line input { font-size: 1.25rem; }
+    .lens-new-pane-line input { font-size: 1.25rem; text-overflow: ellipsis; }
+  }
+  @container new-pane (max-width: 300px) {
+    .lens-new-pane-line input { font-size: 1.0625rem; }
   }
 
   /* --- the pile --- */

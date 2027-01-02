@@ -26,6 +26,8 @@
     & .lens-new-pane-tab:enabled:hover { background: none; }
   }
   @keyframes pp-sheet-laid { from { opacity: .4; transform: translateX(-10px); } }
-  @container new-pane (max-width: 380px) { .pp-pane-tabs .lens-new-pane-tab { padding-inline: .5rem; gap: .375rem; font-size: .8125rem; & > em { display: none; } } }
+  @container new-pane (max-width: 380px) { .pp-pane-tabs .lens-new-pane-tab { padding-inline: .5rem; gap: .375rem; font-size: .8125rem; & > em { display: none; } }
+    /* The name keeps the room: of the state only its dot stays to be seen. */
+    .pp-pane .lens-new-pane-row-state[data-tone] { inline-size: 7px; font-size: 0; &::before { margin: 0; vertical-align: top; } } }
   @media (prefers-reduced-motion: reduce) { .pp-pane > section { animation: none; } .pp-pane-tabs > div { transition: none; } }
 }

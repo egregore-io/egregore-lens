@@ -149,9 +149,19 @@ export function StoragePage() {
   }, [attempt]);
   return <div className="st">
     <div data-settings-row="storage-overview" className="st-go" aria-live="polite">
-      {pending ? "Measuring storage…" : failed ? "Could not measure storage." : snapshot && "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
+      {pending ? "Measuring storage…" : failed ? "Could not read storage." : snapshot && "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
       <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>Refresh</Button>
     </div>
+    {!snapshot && pending && <section className="st-state" aria-busy="true">
+      <h3>Measuring storage</h3>
+      <p>Checking how much space Lens and Nexus keep on this computer.</p>
+      <div className="st-skel" aria-hidden="true"><i /><i /><i /></div>
+    </section>}
+    {!snapshot && !pending && failed && <section className="st-state" role="alert">
+      <h3>Could not read storage</h3>
+      <p>Lens could not read the storage sizes on this computer.</p>
+      <Button variant="secondary" onClick={() => retry(attempt + 1)}>Try again</Button>
+    </section>}
     {snapshot && <Inventory key={snapshot.measuredAt} snapshot={snapshot}/>}
   </div>;
 }

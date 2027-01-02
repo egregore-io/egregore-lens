@@ -59,3 +59,18 @@ it("shows Lens parts and one plain line when Nexus lacks storage.list, with no d
   fireEvent.click(screen.getByLabelText("What is Caches?"));
   expect(screen.queryByText(/delete/i)).toBeNull();
 });
+
+it("shows finished loading and error states and hides internal ids from labels", async () => {
+  let rejectFirst!: (err: Error) => void;
+  vi.mocked(readStorage).mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+  render(<StoragePage/>);
+  expect(screen.getByText("Measuring storage")).toBeTruthy();
+  rejectFirst(new Error("boom"));
+  expect(await screen.findByText("Could not read storage")).toBeTruthy();
+  const idRow = { key:"rec:id", label:"a_s_1234567890abcdef", owner:null, former:false, files:1, kind:"recording", inUse:false, modifiedAt:1000, bytes:1024 };
+  vi.mocked(readStorage).mockResolvedValueOnce({ entries:[idRow], disk:null, measuredAt:999, nexusStatus:"ok" });
+  fireEvent.click(screen.getByText("Try again"));
+  fireEvent.click(await screen.findByLabelText("Open Chats in Lens"));
+  expect(screen.getByText("Agent")).toBeTruthy();
+  expect(screen.queryByText(/a_s_1234567890abcdef/)).toBeNull();
+});

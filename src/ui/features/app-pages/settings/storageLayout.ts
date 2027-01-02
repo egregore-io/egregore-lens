@@ -50,6 +50,10 @@ export function total(items: Item[]) {
   const measured = items.filter(item => item.size !== null);
   return measured.length ? measured.reduce((sum, item) => sum + (item.size ?? 0), 0) : null;
 }
+const looksLikeInternalId = (value: string) =>
+  /^(?:a_s_|s_|u_|proj_|board-|turn_|m_|nexus_)/i.test(value) ||
+  /^[a-f0-9]{24,}$/i.test(value) ||
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 const sort = (a: Item, b: Item) => (b.size ?? -1) - (a.size ?? -1);
 function branch(id: string, name: string, group: string, note: string, children: Item[]): Item {
   return { id, name, group, note, size: total(children), children: children.sort(sort),
@@ -76,8 +80,12 @@ export function tree(entries: StorageEntry[]): Item[] {
         target.set(e.label, files);
         continue;
       }
-      (e.former ? former : items).push({ id: e.key, children, name: ["recording","search"].includes(kind) && (e.label === e.owner || e.label.startsWith("nexus_"))
-        ? (e.former ? "Former agent" : "Agent") : e.label, size: e.bytes, note: detail, group,
+      const displayName = ["recording","search"].includes(kind) && (e.label === e.owner || looksLikeInternalId(e.label))
+        ? (e.former ? "Former agent" : "Agent")
+        : kind === "plugin" && looksLikeInternalId(e.label)
+          ? "Plugin"
+          : e.label;
+      (e.former ? former : items).push({ id: e.key, children, name: displayName, size: e.bytes, note: detail, group,
         status: e.inUse ? "Running" : kind === "versions" || kind === "projects" ? "Kept" : undefined });
     }
     for (const [label, files] of histories) {

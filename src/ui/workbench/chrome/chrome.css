@@ -512,8 +512,13 @@
      on the label so it holds for every pane tab (side, main, exclusive). */
   .lens-header-pane-tab-label .lens-tab-close {
     display: none;
-    width: 16px;
-    height: 16px;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 auto;
     border-radius: calc(var(--lens-radius-md) - 3px);
     color: var(--lens-text-muted);
   }

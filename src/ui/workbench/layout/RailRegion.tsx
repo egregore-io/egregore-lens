@@ -1,5 +1,5 @@
 import { humanPaneTitle } from "@/lib/humanLabels";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
 import type {
@@ -59,72 +59,12 @@ function renderRailComposition(
   }
 
   if (composition.kind === "tabs") {
-    const activePane = activeTabbedPane(composition.panes, composition.activePaneId);
-    const showTabs =
-      contract.chrome.controls === "tabs" && composition.paneChrome === "tabs";
     return (
-      <div
-        className="lens-rail-tabs"
-        data-pane-chrome={composition.paneChrome}
-        data-rail-backdrop={composition.backdrop}
-      >
-        {showTabs ? (
-          <div className="lens-rail-tab-bar" role="tablist"
-            {...paneTabStripShortcuts(railPaneId(activePane), (id) => {
-              const pane = composition.panes.find((candidate) => railPaneId(candidate) === id);
-              if (pane && pane.closable !== false && !pane.pinned) contract.actions.closePane?.(id);
-            })}
-          >
-            {composition.panes.map((pane) => {
-              const id = railPaneId(pane);
-              const active = id === railPaneId(activePane);
-              const canClose = pane.closable !== false && !pane.pinned;
-              return (
-                <button
-                  {...paneTabShortcutTarget(id)}
-                  aria-selected={active}
-                  className="lens-rail-tab"
-                  data-active={active ? "true" : "false"}
-                  key={id}
-                  onClick={() => contract.actions.focusPane?.(id)}
-                  role="tab"
-                  type="button"
-                >
-                  <span className="lens-rail-tab-title">
-                    {humanPaneTitle(pane.title, id)}
-                  </span>
-                  {canClose && contract.actions.closePane ? (
-                    <span
-                      aria-label={`Close ${humanPaneTitle(pane.title, id)}`}
-                      className="lens-rail-tab-close"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        contract.actions.closePane?.(id);
-                      }}
-                      role="button"
-                      tabIndex={-1}
-                      title={`Close ${humanPaneTitle(pane.title, id)}`}
-                    >
-                      <X className="lens-rail-control-icon" />
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        ) : null}
-        <div
-          className="lens-rail-pane lens-rail-pane-tabs"
-          data-rail-pane-id={railPaneId(activePane)}
-        >
-          {renderPane(activePane, {
-            isActive: true,
-            contract,
-            pane: activePane,
-          })}
-        </div>
-      </div>
+      <RailTabsComposition
+        contract={contract}
+        composition={composition}
+        renderPane={renderPane}
+      />
     );
   }
 
@@ -140,6 +80,121 @@ function renderRailComposition(
         panes={composition.panes}
         renderPane={renderPane}
       />
+    </div>
+  );
+}
+
+function RailTabsComposition({
+  contract,
+  composition,
+  renderPane,
+}: {
+  contract: RailContract;
+  composition: Extract<RailContract["composition"], { kind: "tabs" }>;
+  renderPane: RenderRailPane;
+}) {
+  const activePane = activeTabbedPane(composition.panes, composition.activePaneId);
+  const showTabs =
+    contract.chrome.controls === "tabs" && composition.paneChrome === "tabs";
+  const tabRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const closedFocusRef = useRef<string | null>(null);
+  const activeId = railPaneId(activePane);
+
+  useEffect(() => {
+    const closedId = closedFocusRef.current;
+    if (!closedId) return;
+    if (composition.panes.some((pane) => railPaneId(pane) === closedId)) return;
+    closedFocusRef.current = null;
+    tabRefs.current.get(activeId)?.focus();
+  }, [activeId, composition.panes]);
+
+  const closeWithFocusFallback = (id: string) => {
+    const pane = composition.panes.find((candidate) => railPaneId(candidate) === id);
+    if (!pane || pane.closable === false || pane.pinned || !contract.actions.closePane) return;
+    closedFocusRef.current = id;
+    contract.actions.closePane(id);
+  };
+
+  return (
+    <div
+      className="lens-rail-tabs"
+      data-pane-chrome={composition.paneChrome}
+      data-rail-backdrop={composition.backdrop}
+    >
+      {showTabs ? (
+        <div className="lens-rail-tab-bar" role="tablist"
+          {...paneTabStripShortcuts(railPaneId(activePane), closeWithFocusFallback)}
+        >
+          {composition.panes.map((pane) => {
+            const id = railPaneId(pane);
+            const active = id === railPaneId(activePane);
+            const canClose = pane.closable !== false && !pane.pinned;
+            return (
+              <button
+                ref={(node) => {
+                  if (node) tabRefs.current.set(id, node);
+                  else tabRefs.current.delete(id);
+                }}
+                {...paneTabShortcutTarget(id)}
+                aria-selected={active}
+                className="lens-rail-tab"
+                data-active={active ? "true" : "false"}
+                key={id}
+                tabIndex={active ? 0 : -1}
+                onClick={() => contract.actions.focusPane?.(id)}
+                onKeyDown={(event) => {
+                  if (
+                    !event.defaultPrevented &&
+                    canClose &&
+                    contract.actions.closePane &&
+                    !event.ctrlKey &&
+                    !event.metaKey &&
+                    !event.altKey &&
+                    !event.shiftKey &&
+                    (event.key === "Delete" || event.key === "Backspace")
+                  ) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeWithFocusFallback(id);
+                  }
+                }}
+                role="tab"
+                type="button"
+              >
+                <span className="lens-rail-tab-title">
+                  {humanPaneTitle(pane.title, id)}
+                </span>
+                {canClose && contract.actions.closePane ? (
+                  <span
+                    aria-label={`Close ${humanPaneTitle(pane.title, id)}`}
+                    className="lens-rail-tab-close"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeWithFocusFallback(id);
+                    }}
+                    role="button"
+                    tabIndex={-1}
+                    title={`Close ${humanPaneTitle(pane.title, id)}`}
+                  >
+                    <X className="lens-rail-control-icon" />
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      <div
+        className="lens-rail-pane lens-rail-pane-tabs"
+        data-rail-pane-id={railPaneId(activePane)}
+      >
+        {renderPane(activePane, {
+          isActive: true,
+          contract,
+          pane: activePane,
+        })}
+      </div>
     </div>
   );
 }

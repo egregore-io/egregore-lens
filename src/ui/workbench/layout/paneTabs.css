@@ -44,13 +44,24 @@
 /* A tab keeps its width when it comes to the front, so its neighbours stay
    where they are: the close always has its place, and the name gets heavier
    without getting wider. */
-.lens-pane-tabs .lens-pane-tab .lens-tab-close {
+.lens-pane-tabs .lens-pane-tab .lens-tab-close,
+.lens-header-side-tabs .lens-header-pane-tab-label .lens-tab-close {
   display: inline-flex;
   visibility: hidden;
 }
 
-.lens-pane-tabs .lens-pane-tab:is(:hover, :focus-visible, [data-active="true"]) .lens-tab-close {
+.lens-pane-tabs .lens-pane-tab:is(:hover, :focus-visible, [data-active="true"]) .lens-tab-close,
+.lens-header-side-tabs .lens-button:is(:hover, :focus-visible, [aria-selected="true"]) .lens-tab-close {
   visibility: visible;
+}
+
+.lens-header-pane-tab-label {
+  max-inline-size: 100%;
+  min-block-size: 24px;
+}
+
+.lens-header-pane-tab-label > .u-truncate {
+  min-inline-size: 0;
 }
 
 .lens-app-shell .lens-pane-tabs .lens-pane-tab.lens-pane-tab[data-active="true"] {

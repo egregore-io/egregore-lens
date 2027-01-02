@@ -431,6 +431,84 @@ describe("drag/resize/floating-chat perf invariants", () => {
       expect(onResizeRatio).toHaveBeenCalledTimes(1);
       expect(onResizeRatio).toHaveBeenCalledWith(0.75);
     });
+
+    it("resizes via keyboard arrows, Home, End, resets on Enter, and syncs aria-valuenow to committed geometry", () => {
+      const scheduled: FrameRequestCallback[] = [];
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+        scheduled.push(cb);
+        return scheduled.length;
+      });
+      const flushFrames = () => {
+        while (scheduled.length) scheduled.shift()!(0);
+      };
+      let handleLeft = 400;
+      const onResizeRatio = vi.fn((ratio: number) => {
+        // Parent clamps right-edge ratio to <= 0.95 (no container resize).
+        handleLeft = Math.min(950, Math.round(ratio * 1000));
+      });
+      const onDoubleClick = vi.fn();
+      const utils = render(
+        <div data-testid="split-container" style={{ width: "1000px", height: "400px" }}>
+          <div style={{ flex: "0.4 1 0%" }} />
+          <SplitHandle axis="row" onResizeRatio={onResizeRatio} onDoubleClick={onDoubleClick} />
+          <div style={{ flex: "0.6 1 0%" }} />
+        </div>,
+      );
+      const container = utils.getByTestId("split-container");
+      const handle = utils.getByRole("separator", { name: "Resize horizontal panes" });
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 400,
+        right: 1000,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(handle, "getBoundingClientRect").mockImplementation(() => ({
+        left: handleLeft,
+        top: 0,
+        width: 1,
+        height: 400,
+        right: handleLeft + 1,
+        bottom: 400,
+        x: handleLeft,
+        y: 0,
+        toJSON: () => ({}),
+      }));
+
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.45);
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("45");
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.4);
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("40");
+      fireEvent.keyDown(handle, { key: "Home" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.2);
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("20");
+      fireEvent.keyDown(handle, { key: "End" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.8);
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("80");
+      // When parent clamps a requested 98% ratio down to 95%, aria-valuenow reports 95.
+      handleLeft = 940;
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.98);
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("95");
+      // Clamped no-op (refusal) leaves committed geometry and aria-valuenow unchanged.
+      onResizeRatio.mockImplementationOnce(() => false);
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      act(flushFrames);
+      expect(handle.getAttribute("aria-valuenow")).toBe("95");
+      fireEvent.keyDown(handle, { key: "Enter" });
+      expect(onDoubleClick).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("FloatingSurfaceLayer P2 #2 viewport-shrink, release coords, and cancel", () => {

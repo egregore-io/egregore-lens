@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -143,5 +146,62 @@ describe("RailRegion", () => {
     expect(markup).toContain('role="separator"');
     expect(markup).toContain('data-pane="files"');
     expect(markup).toContain('data-pane="outline"');
+  });
+
+  it("keeps a single roving tab stop and restores focus to the committed active tab after Delete and Backspace", () => {
+    function Harness() {
+      const [panes, setPanes] = useState([
+        { surfaceId: "files", title: "Files", closable: true },
+        { surfaceId: "logs", title: "Logs", closable: true },
+        { surfaceId: "notes", title: "Notes", closable: true },
+      ]);
+      const [activePaneId, setActivePaneId] = useState("logs");
+      const contract = buildRailContract({
+        id: "right",
+        label: "Rail",
+        composition: {
+          kind: "tabs",
+          panes,
+          activePaneId,
+          paneChrome: "tabs",
+          backdrop: "framed",
+        },
+        header,
+        regionChrome: { safeAreaClassName: "lens-region-header-offset", styleVars: {} },
+        controls: "tabs",
+        capabilities,
+        actions: {
+          focusPane: (id) => setActivePaneId(id),
+          closePane: (id) => {
+            setPanes((prev) => {
+              const next = prev.filter((pane) => pane.surfaceId !== id);
+              setActivePaneId((current) => (current === id ? next[0]?.surfaceId ?? "" : current));
+              return next;
+            });
+          },
+        },
+      });
+      return <RailRegion contract={contract} renderPane={(pane) => <div>{pane.title}</div>} />;
+    }
+
+    const view = render(<Harness />);
+    const tabs = view.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+    tabs[1]!.focus();
+    fireEvent.keyDown(tabs[1]!, { key: "Delete" });
+    const afterDelete = view.getAllByRole("tab");
+    expect(afterDelete).toHaveLength(2);
+    // Committed active pane is Files (index 0): focus, aria-selected, and tabIndex must agree.
+    expect(afterDelete[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(afterDelete[0]!.tabIndex).toBe(0);
+    expect(afterDelete[1]!.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(afterDelete[0]);
+
+    fireEvent.keyDown(afterDelete[0]!, { key: "Backspace" });
+    const afterBackspace = view.getAllByRole("tab");
+    expect(afterBackspace).toHaveLength(1);
+    expect(afterBackspace[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(afterBackspace[0]!.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(afterBackspace[0]);
   });
 });

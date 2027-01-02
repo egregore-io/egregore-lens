@@ -357,6 +357,24 @@ function DraftVoicePreview({
   );
 }
 
+function DraftLineSays({
+  lineRef,
+  draftStore,
+  fallbackValue,
+  hasAttachments,
+}: {
+  lineRef: (element: HTMLElement | null) => void;
+  draftStore?: ComposerDraft;
+  fallbackValue: string;
+  hasAttachments: boolean;
+}) {
+  const hasText = useSyncExternalStore(
+    draftStore?.subscribe ?? noSubscription,
+    () => Boolean(draftStore ? draftStore.getSnapshot().text : fallbackValue),
+  );
+  return <div ref={lineRef} className="lens-composer-line-says" hidden={hasText || hasAttachments} />;
+}
+
 function PickerError({ message }: { message: string }) {
   const { dismiss, retry, noticeRef } = useContext(PickerFeedback);
   return <div ref={noticeRef} className="lens-composer-model-note" data-tone="warning" role="alert">
@@ -1910,7 +1928,14 @@ export function ComposerInput({
           <div className="lens-composer-line">
             <PlusMenu after={afterMenuRef} />
             <div className="lens-composer-write">
-              {frame?.small ? <div ref={frame.lineRef} className="lens-composer-line-says" hidden={hasDraftContent} /> : null}
+              {frame?.small ? (
+                <DraftLineSays
+                  lineRef={frame.lineRef}
+                  draftStore={useIsolatedDraft ? draftStore : undefined}
+                  fallbackValue={fallbackDraft}
+                  hasAttachments={hasAttachments}
+                />
+              ) : null}
               {composerInput}
             </div>
             {actionOwner ? (

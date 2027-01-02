@@ -320,6 +320,42 @@ describe("under the box and its menus", () => {
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
   });
 
+  it("hides Working in background in the small box on the first character typed when no turn is in flight", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 440, height: 40, top: 0, left: 0, right: 440, bottom: 40, x: 0, y: 0, toJSON() {} });
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly report: ResizeObserverCallback) {}
+      observe(target: Element) {
+        queueMicrotask(() => act(() => this.report(
+          [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)));
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    const hasPendingContent = vi.fn(() => false);
+    const contract = chat({ inFlight: false }, { lifecycle: { backgroundWorkActive: true } });
+    Object.defineProperty(contract.core.composer, "hasPendingContent", {
+      value: hasPendingContent,
+      configurable: true,
+    });
+    render(view(contract));
+    await act(async () => undefined);
+    const line = () => document.querySelector<HTMLElement>(".lens-composer-line-says")!;
+    expect([bar().textContent, line().textContent, line().hidden]).toEqual(["", "Working in background", false]);
+    fireEvent.change(box(), { target: { value: "t" } });
+    expect(line().hidden).toBe(true);
+    fireEvent.change(box(), { target: { value: "th" } });
+    const settledRenders = hasPendingContent.mock.calls.length;
+    for (const value of ["thi", "this", "this can", "this can remain a backlog"]) {
+      fireEvent.change(box(), { target: { value } });
+      expect(line().hidden).toBe(true);
+    }
+    expect(box().value).toBe("this can remain a backlog");
+    expect(hasPendingContent.mock.calls.length).toBe(settledRenders);
+    fireEvent.change(box(), { target: { value: "" } });
+    expect(line().hidden).toBe(false);
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
+  });
+
   it("says how much room is left only when it is little, and opens the limits from the plus menu", async () => {
     const compact = vi.fn();
     const left = (remainingPercent: number): Partial<Input> => ({ addOns: { telemetry: {

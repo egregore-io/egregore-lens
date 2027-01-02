@@ -108,7 +108,7 @@ html[data-lens-phone] {
     .lens-phone-nav { display: none; }
   }
 
-  /* Nothing stands above a page but a few floating parts. The text runs under them and fades out. */
+  /* Nothing stands above a page but a few floating parts, each on its own ground. The page runs on behind and between them. */
   .lens-phone-head {
     display: flex;
     position: absolute;
@@ -124,14 +124,6 @@ html[data-lens-phone] {
     color: var(--lens-text-primary);
     pointer-events: none;
     & > * { pointer-events: auto; }
-    &::before {
-      content: "";
-      position: absolute;
-      z-index: -1;
-      inset: 0 0 -16px;
-      background: linear-gradient(var(--phone-ground) 38%, color-mix(in srgb, var(--phone-ground) 88%, transparent) 60%, transparent);
-      pointer-events: none;
-    }
     & .lens-phone-sign > img { width: 30px; height: 30px; }
   }
   .lens-phone-name {

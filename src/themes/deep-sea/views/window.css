@@ -81,8 +81,15 @@
     & .lens-header-side-slot { align-items: flex-end; padding-block-end: 4px; }
     & .lens-header-side-content { block-size: calc(var(--ds-rim) - 4px); padding-inline-start: 10px; }
     & .lens-header-side-tabs .lens-button[role="tab"] { block-size: 32px; padding-inline: 10px; border-radius: 99px; }
+    & .lens-header-side-tabs .lens-tab-hand { align-self: center; block-size: calc(var(--ds-rim) - 4px); }
   }
   @media (max-height: 44rem) { --ds-step: 23px; }
+
+  /* The chats at a tab strip are small plates, one behind the other. The one in front is lit. */
+  & .lens-tab-card { inset-block: 1px auto; block-size: 32px; border-radius: 12px; background: var(--ds-lay); box-shadow: inset 0 1px 0 var(--ds-shine), inset 0 0 0 1px var(--ds-line), 0 0 10px var(--ds-drop); }
+  & .lens-tab-card:hover { background: var(--ds-near); }
+  & .lens-tab-card[data-on] { background: var(--ds-lit); }
+  & .lens-tab-card .lens-surface-frame-item-icon { background: var(--ds-lay); box-shadow: 0 0 0 2px var(--ds-lay); }
 }
 
 /* On matte the front plate has an edge instead of a light. */

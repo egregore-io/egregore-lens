@@ -143,6 +143,18 @@ describe("the panels", () => {
     expect([panel(), document.activeElement, changed.mock.calls]).toEqual([null, screen.getByTestId("appearance-open-movement"), [["themes"]]]);
   });
 
+  it("slides a panel in once, and not again when something on the page changes", () => {
+    const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation), had = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate = animate;
+    try {
+      render(<AppearancePage sectionId="typography" />);
+      expect(panel()).toBe("text");
+      animate.mockClear();
+      act(() => fake.set({ activePalette: "blue" }));
+      expect(animate.mock.contexts.filter((moved) => (moved as HTMLElement).matches(".lens-look-panel"))).toEqual([]);
+    } finally { HTMLElement.prototype.animate = had; }
+  });
+
   it("changes text, chat and spacing", () => {
     render(<AppearancePage sectionId="typography" />);
     fireEvent.click(screen.getByRole("button", { name: "Size of the text: more" }));

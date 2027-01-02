@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NexusUi } from "../runtime";
 import { GatewaySettings, isLocalGateway } from "./GatewaySettings";
@@ -72,12 +72,12 @@ it("shows the not-available state when the probe command is missing, and saves a
   expect(onDevices).toHaveBeenCalledTimes(1);
 });
 
-it("does not queue the sign-in wizard when clicking Reconnect while offline", () => {
+it("does not queue or restore the sign-in wizard across uncached offline or disconnect", () => {
   let snap = {
     members: [],
     threads: [],
     runtimes: [],
-    gatewayOffline: true,
+    gatewayOffline: false,
     status: { configured: true, connected: false, gatewayUrl: "http://127.0.0.1:4197" },
   };
   const listeners = new Set<() => void>();
@@ -94,17 +94,29 @@ it("does not queue the sign-in wizard when clicking Reconnect while offline", ()
     suggestedIdentityName: () => null,
     completeFirstBoot: vi.fn().mockResolvedValue(null),
   } as unknown as NexusUi;
+  const setConnected = (connected: boolean) => {
+    act(() => {
+      snap = { ...snap, gatewayOffline: false, status: { ...snap.status, connected } };
+      for (const cb of listeners) cb();
+    });
+  };
   const { rerender } = render(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  // Uncached offline (gatewayOffline=false, status.connected=false)
   const reconnect = screen.getByRole("button", { name: /Reconnect/ });
   expect((reconnect as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(reconnect);
   expect(screen.queryByTestId("nexus-setup")).toBeNull();
-  snap = {
-    ...snap,
-    gatewayOffline: false,
-    status: { ...snap.status, connected: true },
-  };
-  for (const cb of listeners) cb();
+  setConnected(true);
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+
+  // Open while connected, disconnect (gatewayOffline=false, status.connected=false), then reconnect
+  fireEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
+  expect(screen.getByTestId("nexus-setup")).toBeTruthy();
+  setConnected(false);
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  setConnected(true);
   rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
   expect(screen.queryByTestId("nexus-setup")).toBeNull();
 });

@@ -82,8 +82,8 @@ export function GatewaySettings({
     setAddress((prev) => (prev ? prev : current ?? ""));
   }, [current]);
   useEffect(() => {
-    if (writeAuthenticated || snapshot.gatewayOffline) setSignInOpen(false);
-  }, [writeAuthenticated, snapshot.gatewayOffline]);
+    if (writeAuthenticated || !connected) setSignInOpen(false);
+  }, [writeAuthenticated, connected]);
 
   const target = mode === "auto" ? current : address.trim();
   const runTest = async () => {
@@ -126,11 +126,11 @@ export function GatewaySettings({
     : "Lens keeps trying. Check the address below.";
   const openLinks = () => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" });
   const signIn = () => {
-    if (snapshot.gatewayOffline) return;
+    if (!connected) return;
     setSignInOpen(true);
   };
   const signInWizard =
-    signInOpen && !snapshot.gatewayOffline ? (
+    signInOpen && connected ? (
       <Wizard
         ui={ui}
         onDismiss={() => setSignInOpen(false)}
@@ -177,7 +177,7 @@ export function GatewaySettings({
         <RowGroup title="Also here" rowId="options">
           <SettingLine label="Remote access" hint="Phones and browsers." lead={<Smartphone />} onOpen={onDevices} />
           <SettingLine label="Linked computers" hint="Other computers that run Nexus." lead={<Network />} onOpen={openLinks} />
-          <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={snapshot.gatewayOffline ? undefined : signIn} />
+          <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={connected ? signIn : undefined} />
         </RowGroup>
         {signInWizard}
       </div>
@@ -308,7 +308,7 @@ export function GatewaySettings({
             leading={<LogIn size={17} aria-hidden="true" />}
             title="Reconnect"
             subtitle="Sign in to send messages"
-            disabled={Boolean(snapshot.gatewayOffline)}
+            disabled={!connected}
             chevron
             onClick={signIn}
           />

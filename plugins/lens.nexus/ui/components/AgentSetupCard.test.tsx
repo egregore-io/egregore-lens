@@ -232,25 +232,28 @@ it("preserves popover search during IME composition and clears before closing af
 });
 
 it("gives Effort radiogroup one tab stop and navigates from the focused option", async () => {
-  await open({
-    harness_models: {
-      kind: "claude",
-      status: "ok",
-      refreshing: false,
-      defaultModel: "claude-opus-4-6",
-      defaultEffort: "medium",
-      models: [
-        {
-          id: "claude-opus-4-6",
-          name: "Opus 4.6",
-          free: false,
-          requiresSignIn: false,
-          efforts: ["low", "medium", "high"],
-          defaultEffort: "medium",
-        },
-      ],
+  await open(
+    {
+      harness_models: {
+        kind: "claude",
+        status: "ok",
+        refreshing: false,
+        defaultModel: "claude-opus-4-6",
+        defaultEffort: "medium",
+        models: [
+          {
+            id: "claude-opus-4-6",
+            name: "Opus 4.6",
+            free: false,
+            requiresSignIn: false,
+            efforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+          },
+        ],
+      },
     },
-  });
+    { launchModelAvailable: true },
+  );
   await waitFor(() => expect(tile("Model").textContent).toContain("Opus 4.6"));
   fireEvent.click(tile("Model"));
   const effortGroup = await screen.findByRole("radiogroup", { name: "Effort" });

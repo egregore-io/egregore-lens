@@ -3,6 +3,7 @@
 // are matched by their ids where they have them; this is for the moments they do not match.
 import { helperPartitionOf } from "./conversationOrder";
 import type { NexusConversationRow } from "./chatContract";
+import { unwrapPastedContent } from "./pastedContent";
 
 /** Shorter words can well be said twice in one turn. */
 export const LONG_ENOUGH = 80;
@@ -253,9 +254,25 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
   type Group = { lanes: Map<string, { filed: Row[]; seen: Row[] }>; steps: Map<string, { filed?: Row; seen?: Row }> };
   const groups = new Map<string, Group>();
   const pairs = sameTurns(all);
+  // A question the proxy saw in the paste envelope of the program, and that stands there without it as well.
+  const plainQuestion = (row: Row) => unwrapPastedContent(row.body.includes("\r") ? row.body.replace(/\r\n?/g, "\n") : row.body).trim();
+  const questions = new Map<string, string[]>();
+  for (const row of rows) {
+    if (!row.mine || !saved(row) || row.bridgeTruncated || sideOf(row) !== "filed" || !pairs.has(row.bridgeTurnId!)) continue;
+    questions.set(row.bridgeTurnId!, [...questions.get(row.bridgeTurnId!) ?? [], plainQuestion(row)]);
+  }
   let stretch = 0;
   for (const row of rows) {
-    if (row.mine) { stretch += 1; continue; }
+    if (row.mine) {
+      stretch += 1;
+      const filed = saved(row) && !row.bridgeTruncated && sideOf(row) === "seen" ? questions.get(pairs.get(row.bridgeTurnId!) ?? "") : undefined;
+      const at = filed?.length ? filed.indexOf(plainQuestion(row)) : -1;
+      if (at >= 0 && row.body.trim()) {
+        filed!.splice(at, 1);
+        copies.add(row);
+      }
+      continue;
+    }
     const side = sideOf(row);
     if (!side || !saved(row)) continue;
     const turn = row.bridgeTurnId!;

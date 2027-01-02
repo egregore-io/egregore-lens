@@ -147,10 +147,17 @@ export function StoragePage() {
       .finally(() => { if (current) wait(false); });
     return () => { current = false; };
   }, [attempt]);
+  const refreshFailed = Boolean(snapshot && !pending && failed);
   return <div className="st" data-settings-row="storage-overview">
-    {snapshot && <div className="st-go" aria-live="polite">
-      {pending ? "Measuring storage…" : "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
-      <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>Refresh</Button>
+    {snapshot && <div className="st-go" data-failed={refreshFailed || undefined} aria-live="polite" role={refreshFailed ? "alert" : undefined}>
+      {pending
+        ? "Measuring storage…"
+        : refreshFailed
+          ? `Could not refresh storage. Showing sizes from ${new Date(snapshot.measuredAt).toLocaleString()}.`
+          : "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
+      <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>
+        {refreshFailed ? "Try again" : "Refresh"}
+      </Button>
     </div>}
     {!snapshot && pending && <section className="st-state" aria-busy="true">
       <h3>Measuring storage</h3>

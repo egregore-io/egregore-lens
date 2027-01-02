@@ -80,3 +80,23 @@ it("shows finished loading and error states and hides internal ids from labels",
   expect(screen.getByText("Agent")).toBeTruthy();
   expect(screen.queryByText(/a_s_1234567890abcdef/)).toBeNull();
 });
+
+it("preserves prior sizes on refresh failure and clears the warning after a successful retry", async () => {
+  const first = { entries:[{ ...row, key:"first", label:"Sample", bytes:5000 }], disk:null, measuredAt:1000, nexusStatus:"ok" as const };
+  const second = { entries:[{ ...row, key:"second", label:"Sample", bytes:12000 }], disk:null, measuredAt:2000, nexusStatus:"ok" as const };
+  vi.mocked(readStorage)
+    .mockResolvedValueOnce(first)
+    .mockRejectedValueOnce(new Error("refresh failed"))
+    .mockResolvedValueOnce(second);
+  render(<StoragePage/>);
+  expect(await screen.findByText("5.0 KB")).toBeTruthy();
+  fireEvent.click(screen.getByText("Refresh"));
+  expect(await screen.findByText(/Could not refresh storage\./)).toBeTruthy();
+  expect(screen.getByText("5.0 KB")).toBeTruthy();
+  expect(screen.queryByText("Refresh")).toBeNull();
+  expect(screen.getAllByText("Try again")).toHaveLength(1);
+  fireEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByText("12 KB")).toBeTruthy();
+  expect(screen.queryByText(/Could not refresh storage\./)).toBeNull();
+  expect(screen.getByText("Refresh")).toBeTruthy();
+});

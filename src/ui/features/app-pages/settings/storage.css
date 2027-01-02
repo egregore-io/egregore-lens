@@ -8,6 +8,7 @@
 .st-note { margin: .375rem 0 0; color: var(--lens-text-secondary); font-size: .875rem; }
 .st-sum[data-tight] span { color: var(--lens-warning); }
 .st-go { display: flex; align-items: center; gap: 1rem; text-align: end; font-size: .875rem; line-height: 1.45; color: var(--lens-text-secondary); & b { display: block; color: var(--t); font-size: 1rem; font-weight: 520; } }
+.st-go[data-failed] { color: var(--lens-warning); }
 .st-disk { grid-column: 1 / -1; display: flex; gap: 2px; block-size: 6px; border-radius: var(--lens-radius-pill); overflow: hidden; background: color-mix(in srgb, var(--t) 7%, transparent); & [data-part=lens] { background: var(--t); } & [data-part=rest] { background: color-mix(in srgb, var(--t) 30%, transparent); } }
 .st-legend { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin: -.25rem 0 0; font-size: .8125rem; color: var(--lens-text-secondary); & b { margin-inline-start: .25rem; color: var(--t); font-weight: 500; } & span::before { content: ""; display: inline-block; inline-size: .5rem; block-size: .5rem; margin-inline-end: .5rem; border-radius: var(--lens-radius-pill); background: var(--t); } & [data-part=rest]::before { background: color-mix(in srgb, var(--t) 30%, transparent); } & [data-part=free]::before { background: color-mix(in srgb, var(--t) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t) 24%, transparent); } }
 

@@ -697,7 +697,8 @@ describe("More in Nexus settings routing and reactive MCP targeting", () => {
       setPendingMcpAccessIntent({ agentId: "a_two", tab: "by-tool", provider: "prov_b" });
       await Promise.resolve();
     });
-    const byToolTab = screen.getByRole("tab", { name: "By tool" });
-    expect(byToolTab.getAttribute("aria-selected")).toBe("true");
+    const byToolTab = screen.getByRole("button", { name: "By tool" });
+    expect(byToolTab.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("nexus-mcp-by-tool")).toBeTruthy();
   });
 });

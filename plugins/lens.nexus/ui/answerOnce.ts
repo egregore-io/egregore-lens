@@ -104,57 +104,84 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
   return out.length === rows.length ? rows : out;
 }
 
-const bare = new Map<string, string>();
-function withoutSpaces(body: string): string {
-  let text = bare.get(body);
-  if (text === undefined) {
-    if (bare.size > 2000) bare.clear();
-    bare.set(body, text = body.replace(/\s+/g, ""));
-  }
-  return text;
+/** The letters of a text, and after which of them a space or a line break stood. */
+function withoutSpaces(body: string): { text: string; gaps: ReadonlySet<number> } {
+  const gaps = new Set<number>();
+  let length = 0;
+  const text = body.trim().split(/\s+/).map((word) => { length += word.length; gaps.add(length); return word; }).join("");
+  gaps.delete(length);
+  return { text, gaps };
 }
+
+/** Which texts of the program's file the proxy has too. Each text of the proxy stands for one copy. */
+function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] {
+  const starts = new Set<number>();
+  const gaps = new Set<number>();
+  let all = "";
+  for (const body of seen) {
+    const one = withoutSpaces(body);
+    starts.add(all.length);
+    for (const gap of one.gaps) gaps.add(all.length + gap);
+    all += one.text;
+  }
+  starts.add(all.length);
+  const taken: [number, number][] = [];
+  return filed.map((body) => {
+    const { text, gaps: own } = withoutSpaces(body);
+    // The same words, not only the same letters. Where two texts of the proxy meet, the file may have a break or none.
+    const sameWords = (at: number) => {
+      for (let n = 1; n < text.length; n += 1) {
+        if (own.has(n) !== gaps.has(at + n) && !starts.has(at + n)) return false;
+      }
+      return true;
+    };
+    for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) {
+      const end = at + text.length;
+      // A few words can stand inside another text by chance.
+      if (text.length < LONG_ENOUGH && !(starts.has(at) && starts.has(end))) continue;
+      if (taken.some(([from, to]) => at < to && end > from) || !sameWords(at)) continue;
+      taken.push([at, end]);
+      return true;
+    }
+    return false;
+  });
+}
+
+/** What was compared before. A chat is drawn many times while an answer comes, and its older answers stay as they are. */
+const compared = new Map<string, Readonly<{ filed: readonly string[]; seen: readonly string[]; copies: readonly boolean[] }>>();
+const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((text, at) => text === b[at]);
 
 /** An answer can be recorded twice: as the proxy saw it, and again from the program's own file, which
  * may join several texts into one. What the proxy has is drawn, and of the file only what it lacks.
- * Each text of the proxy stands for one copy, so words that were said twice stay twice. */
+ * Words that were said twice stay twice. */
 export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
   const copies = new Set<Row>();
-  let seen = new Map<string, Row[]>();
-  let filed = new Map<string, Row[]>();
+  let lanes = new Map<string, { filed: Row[]; seen: Row[] }>();
   const compare = () => {
-    for (const [lane, fromFile] of filed) {
-      const starts = new Set<number>();
-      let all = "";
-      for (const row of seen.get(lane) ?? []) {
-        starts.add(all.length);
-        all += withoutSpaces(row.body);
+    for (const lane of lanes.values()) {
+      if (!lane.filed.length || !lane.seen.length) continue;
+      const filed = lane.filed.map((row) => row.body);
+      const seen = lane.seen.map((row) => row.body);
+      let known = compared.get(filed[0]!);
+      if (!known || !sameTexts(known.filed, filed) || !sameTexts(known.seen, seen)) {
+        if (compared.size > 1000) compared.clear();
+        compared.set(filed[0]!, known = { filed, seen, copies: copiesIn(filed, seen) });
       }
-      if (!all) continue;
-      starts.add(all.length);
-      const taken: [number, number][] = [];
-      for (const row of fromFile) {
-        const text = withoutSpaces(row.body);
-        for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) {
-          const end = at + text.length;
-          // A few words can stand inside another text by chance.
-          if (text.length < LONG_ENOUGH && !(starts.has(at) && starts.has(end))) continue;
-          if (taken.some(([from, to]) => at < to && end > from)) continue;
-          taken.push([at, end]);
-          copies.add(row);
-          break;
-        }
-      }
+      lane.filed.forEach((row, at) => { if (known.copies[at]) copies.add(row); });
     }
-    seen = new Map();
-    filed = new Map();
+    lanes = new Map();
   };
   for (const row of rows) {
     if (row.mine) { compare(); continue; }
     const turn = row.bridgeTurnId;
-    if (!turn || !saved(row) || !words(row)) continue;
-    const side = turn.startsWith("seen-turn-") ? seen : turn.startsWith("turn_") ? filed : null;
-    const lane = `${helperPartitionOf(row)} ${row.turnFailed ? "failed" : ""}`;
-    side?.set(lane, [...(side.get(lane) ?? []), row]);
+    // Of a shortened row nobody knows the rest.
+    if (!turn || !saved(row) || row.bridgeTruncated || !words(row)) continue;
+    const side = turn.startsWith("seen-turn-") ? "seen" : turn.startsWith("turn_") ? "filed" : null;
+    if (!side) continue;
+    const key = `${helperPartitionOf(row)} ${row.turnFailed ? "failed" : ""}`;
+    let lane = lanes.get(key);
+    if (!lane) lanes.set(key, lane = { filed: [], seen: [] });
+    lane[side].push(row);
   }
   compare();
   return copies.size ? rows.filter((row) => !copies.has(row)) : rows;

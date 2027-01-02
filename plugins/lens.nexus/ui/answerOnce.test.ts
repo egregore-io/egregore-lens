@@ -173,7 +173,9 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const part = row("part", "turn_fbe620f5", "look.");
   const twice = [row("one", "seen-turn-ef4e6ad7", "Done."), row("two", "seen-turn-ef4e6ad7", "Done.")];
   const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
-  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!]]) {
+  const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
+  const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened]) {
     expect(recordedOnce(rows)).toBe(rows);
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);

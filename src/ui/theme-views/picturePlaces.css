@@ -3,6 +3,8 @@
   /* Drawings of lines are faint; pictures stand in their own colours. */
   & .lens-picture:is(.nerve-poster-art, .kb-card-art, .lens-page-drawing, .pc-scene) { opacity: 1; filter: none; }
   & .lens-picture.pc-scene { inset: 0; inline-size: 100%; block-size: 100%; }
+  & .lens-create-project-covers .lens-picture.pc-scene { inline-size: 100%; block-size: 3rem; margin-block-end: var(--lens-space-1); }
+  & .ps-cover-btn > .lens-picture.pc-scene { inline-size: 100%; block-size: auto; aspect-ratio: 8 / 5; }
 
   /* Peeks: the place lies behind the end of the head. */
   & .lens-picture.lens-peek-wave { inline-size: 62%; block-size: 100%; opacity: .85; mask-image: linear-gradient(to right, transparent, black 78%); }

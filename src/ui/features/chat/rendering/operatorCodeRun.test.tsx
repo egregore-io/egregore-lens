@@ -508,6 +508,10 @@ it("gives Run to an untagged fence of commands, but not to one that holds anythi
     "```\ngit status\nOn branch main\n```",
     "```\nexport const value = 1;\n```",
     "```\n./build.sh\n./install.sh\n```",
+    "```\nnpm error code ENOENT\nnpm error syscall open\n```",
+    "```\nnpm ERR! missing script: start\n```",
+    "```\n./README.md\n```",
+    "```\n./src/ui\n```",
     "```text\ngit status\n```",
   ];
   render(

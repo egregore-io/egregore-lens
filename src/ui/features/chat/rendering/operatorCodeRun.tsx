@@ -56,7 +56,10 @@ export function stripBangShellPrefix(code: string): string {
 
 // Programs whose name hardly begins a sentence. A word that does (make, find, go, test) is left out.
 const COMMAND = /^(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:sudo|git|gh|npm|npx|pnpm|yarn|bun|node|python3?|pip3?|uv|cargo|rustup|docker|podman|kubectl|systemctl|journalctl|apt|apt-get|dnf|brew|curl|wget|ssh|scp|rsync|cd|ls|mkdir|chmod|chown|tar|unzip|bash|sh|zsh|nexus|lens-cmd|claude|codex)(?=\s|$)|export\s+[A-Za-z_]\w*=)/;
-const SCRIPT_HERE = /^\.\/\S/;
+// What these programs print themselves: "npm error code ENOENT", "yarn run v1.22".
+const PRINTED = /^\S+\s+(?:(?:error|err!|warn|warning|notice|verbose|sill)(?=[\s:]|$)|(?:run|install)\s+v\d)/i;
+// A script by its name or its options. "./README.md" and "./src/ui" are only places.
+const SCRIPT_HERE = /^\.\/(?:[^\s/.]+(?=\s|$)|\S+\.(?:sh|bash|zsh|run|AppImage)(?=\s|$)|\S+\s+--?\w)/;
 
 /** True when every line of an untagged block begins with a command; comments and continued lines do not count. */
 export function isCommandBlock(code: string): boolean {
@@ -65,7 +68,7 @@ export function isCommandBlock(code: string): boolean {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#"));
-  return lines.length > 0 && lines.every((line) => COMMAND.test(line) ||
+  return lines.length > 0 && lines.every((line) => (COMMAND.test(line) && !PRINTED.test(line)) ||
     // Several bare paths are a list of files.
     (SCRIPT_HERE.test(line) && (lines.length === 1 || /\s/.test(line))));
 }

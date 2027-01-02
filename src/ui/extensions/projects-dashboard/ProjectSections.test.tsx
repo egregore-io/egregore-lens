@@ -881,6 +881,7 @@ it("supports Escape revert/close, keyboard colour slider, and focus return acros
     return current;
   });
 
+  const onLinkFolder = vi.fn(async () => ({ status: "linked" as const, resourceId: "res-1" }));
   render(
     <ProjectSettings
       detail={detail}
@@ -888,27 +889,60 @@ it("supports Escape revert/close, keyboard colour slider, and focus return acros
       board={false}
       go={vi.fn()}
       onSaved={vi.fn()}
-      onLinkFolder={vi.fn(async () => ({ status: "linked" as const, resourceId: "res-1" }))}
+      onLinkFolder={onLinkFolder}
     >
       {null}
     </ProjectSettings>,
   );
 
-  // Escape in Name reverts unsaved edit without writing to the backend.
+  // Composing Enter/Escape in Name retains draft and focus without saving; ordinary Escape reverts.
   const nameField = screen.getByLabelText("Name") as HTMLInputElement;
   nameField.focus();
   fireEvent.change(nameField, { target: { value: "Accidental typo" } });
+  fireEvent.keyDown(nameField, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(nameField, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(nameField, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(nameField, { key: "Escape", keyCode: 229 });
+  expect(nameField.value).toBe("Accidental typo");
+  expect(document.activeElement).toBe(nameField);
+  expect(env.update).not.toHaveBeenCalled();
+
   fireEvent.keyDown(nameField, { key: "Escape" });
   expect(nameField.value).toBe("Original");
   expect(env.update).not.toHaveBeenCalled();
 
-  // Own colour picker opens, adjusts via arrow keys on the SV slider, and closes on Escape returning focus.
+  // Composing Enter/Escape in Purpose retains draft and focus without saving; ordinary Escape reverts.
+  const purposeField = screen.getByLabelText("Purpose") as HTMLInputElement;
+  purposeField.focus();
+  fireEvent.change(purposeField, { target: { value: "Draft purpose" } });
+  fireEvent.keyDown(purposeField, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(purposeField, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(purposeField, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(purposeField, { key: "Escape", keyCode: 229 });
+  expect(purposeField.value).toBe("Draft purpose");
+  expect(document.activeElement).toBe(purposeField);
+  expect(env.update).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(purposeField, { key: "Escape" });
+  expect(purposeField.value).toBe("");
+  expect(env.update).not.toHaveBeenCalled();
+
+  // Own colour picker opens with required numeric slider semantics and saturation/brightness valuetext,
+  // adjusts via arrow keys, and closes on Escape returning focus.
   const ownColorBtn = screen.getByRole("button", { name: "Own colour" });
   fireEvent.click(ownColorBtn);
   const svSlider = screen.getByRole("slider", { name: "Colour saturation and brightness" });
+  expect(svSlider.getAttribute("aria-valuemin")).toBe("0");
+  expect(svSlider.getAttribute("aria-valuemax")).toBe("100");
+  expect(Number(svSlider.getAttribute("aria-valuenow"))).toBeGreaterThanOrEqual(0);
+  const initialValueText = svSlider.getAttribute("aria-valuetext") ?? "";
+  expect(initialValueText).toMatch(/\d+% saturation, \d+% brightness/);
   svSlider.focus();
   fireEvent.keyDown(svSlider, { key: "ArrowRight" });
+  fireEvent.keyDown(svSlider, { key: "ArrowDown" });
   await waitFor(() => expect(env.update).toHaveBeenCalled());
+  expect(svSlider.getAttribute("aria-valuetext")).not.toBe(initialValueText);
+  expect(svSlider.getAttribute("aria-valuetext")).toMatch(/\d+% saturation, \d+% brightness/);
   fireEvent.keyDown(svSlider, { key: "Escape" });
   expect(screen.queryByRole("slider", { name: "Colour saturation and brightness" })).toBeNull();
   expect(document.activeElement).toBe(ownColorBtn);
@@ -920,12 +954,23 @@ it("supports Escape revert/close, keyboard colour slider, and focus return acros
   fireEvent.keyDown(cancelArchive, { key: "Escape" });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Archive" }));
 
-  // Switching to Folders focuses the opened panel heading; Escape on Link folder returns focus to Link folder.
+  // Switching to Folders focuses the opened panel heading; composing Enter/Escape in Link folder retains draft/focus;
+  // ordinary Escape closes and returns focus to Link folder.
   fireEvent.click(screen.getByRole("button", { name: /^Folders/ }));
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: /^Folders/ }));
   fireEvent.click(screen.getByRole("button", { name: "Link folder" }));
-  const folderField = screen.getByLabelText("Folder path");
+  const folderField = screen.getByLabelText("Folder path") as HTMLInputElement;
   folderField.focus();
+  fireEvent.change(folderField, { target: { value: "/tmp/harbour" } });
+  fireEvent.keyDown(folderField, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(folderField, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(folderField, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(folderField, { key: "Escape", keyCode: 229 });
+  expect(folderField.value).toBe("/tmp/harbour");
+  expect(document.activeElement).toBe(folderField);
+  expect(onLinkFolder).not.toHaveBeenCalled();
+
   fireEvent.keyDown(folderField, { key: "Escape" });
+  expect(screen.queryByLabelText("Folder path")).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link folder" }));
 });

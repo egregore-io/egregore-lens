@@ -974,6 +974,7 @@ export function ProjectSettings({
                               }}
                               onBlur={commitName}
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                 if (event.key === "Enter") {
                                   event.currentTarget.blur();
                                 } else if (event.key === "Escape") {
@@ -1002,6 +1003,7 @@ export function ProjectSettings({
                               }}
                               onBlur={commitPurpose}
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                 if (event.key === "Enter") {
                                   event.currentTarget.blur();
                                 } else if (event.key === "Escape") {
@@ -1076,7 +1078,10 @@ export function ProjectSettings({
                                   role="slider"
                                   tabIndex={0}
                                   aria-label="Colour saturation and brightness"
-                                  aria-valuetext={color}
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={Math.round(sat * 100)}
+                                  aria-valuetext={`${Math.round(sat * 100)}% saturation, ${Math.round(val * 100)}% brightness (${color})`}
                                   onKeyDown={(event) => {
                                     const step = event.shiftKey ? 0.1 : 0.05;
                                     let nextSat = sat;
@@ -1403,6 +1408,7 @@ export function ProjectSettings({
                                     if (folderMessage) setFolderMessage(null);
                                   }}
                                   onKeyDown={(event) => {
+                                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                     if (event.key === "Enter") {
                                       event.preventDefault();
                                       void submitFolderLink();

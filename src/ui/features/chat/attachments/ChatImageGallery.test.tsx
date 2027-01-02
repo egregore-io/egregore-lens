@@ -194,4 +194,20 @@ describe("chat image gallery", () => {
       "/home/me/spec.pdf", { targetSurfaceId: "rail-editor" },
     );
   });
+
+  it("leaves ArrowLeft/ArrowRight to a focused video element and marks load failures as alerts", async () => {
+    const runtime = createTestRuntime();
+    runtime.artifacts.registerArtifactRoot = vi.fn(async () => ({ scope: "project" as const, root: "/repo", port: 1 }));
+    runtime.artifacts.artifactUrlForPath = vi.fn(async (_scope: string, path: string) => `http://127.0.0.1:1${path}`);
+    render(<LensRuntimeProvider runtime={runtime}><OverlayHost /></LensRuntimeProvider>);
+    const at = (name: string) => ({ key: name, label: name, source: "attachment" as const, localPath: `/repo/${name}` });
+    act(() => openChatImageGallery([at("film.mp4"), at("wire.png")], 0));
+
+    const film = await screen.findByLabelText("film.mp4");
+    fireEvent.keyDown(film, { key: "ArrowRight" });
+    expect(screen.getByLabelText("film.mp4")).toBeTruthy();
+
+    fireEvent.error(film);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
 });

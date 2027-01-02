@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FileVersionPreview } from "@/stores/workbench/explorer";
+import { FileOutlineRail } from "./FileOutlineRail";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
 import { FileVersionRail } from "./FileVersionRail";
 
@@ -105,5 +106,96 @@ describe("file-version recovery affordances", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Restore file" }));
     expect(onConfirmRestore).toHaveBeenCalledTimes(1);
+  });
+
+  it("wraps version buttons in listitems, shows row placeholders while loading, and marks errors as alerts", () => {
+    const { rerender } = render(
+      <FileVersionRail
+        path="/repo/file.ts"
+        catalog={{
+          schema: "lens.file_versions.v1",
+          session_id: "session-1",
+          agent_id: "agent-1",
+          scope_id: "scope-1",
+          path: "/repo/file.ts",
+          available: true,
+          items: [item],
+          has_before: false,
+        }}
+        loading={true}
+        error="History unavailable"
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadOlder={vi.fn()}
+      />,
+    );
+
+    const list = screen.getByRole("list");
+    const listitems = within(list).getAllByRole("listitem");
+    expect(listitems).toHaveLength(1);
+    expect(within(listitems[0]!).getByRole("button")).toBeTruthy();
+
+    const loadingStatus = screen.getByRole("status");
+    expect(loadingStatus.getAttribute("aria-busy")).toBe("true");
+    expect(loadingStatus.getAttribute("data-shape")).toBe("rows");
+    expect(screen.getByRole("alert").textContent).toBe("History unavailable");
+
+    rerender(
+      <FileVersionRail
+        path="/repo/file.ts"
+        catalog={null}
+        loading={false}
+        error={null}
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadOlder={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("supports Escape filter clear, IME guards, valid listitems, and arrow navigation in FileOutlineRail", () => {
+    const onSelect = vi.fn();
+    render(
+      <FileOutlineRail
+        outline={{
+          heading: "Headings",
+          searchPlaceholder: "Filter headings",
+          items: [
+            { id: "h1", label: "Intro", depth: 0, line: 1, kind: "heading" },
+            { id: "h2", label: "Details", depth: 1, line: 10, kind: "heading" },
+          ],
+        }}
+        activeLine={1}
+        onSelect={onSelect}
+      />,
+    );
+
+    const filterInput = screen.getByLabelText("Filter headings") as HTMLInputElement;
+    filterInput.focus();
+    fireEvent.change(filterInput, { target: { value: "Det" } });
+    expect(within(screen.getByRole("list")).getAllByRole("listitem")).toHaveLength(1);
+
+    fireEvent.keyDown(filterInput, { key: "Escape", isComposing: true });
+    expect(filterInput.value).toBe("Det");
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(filterInput.value).toBe("");
+
+    const list = screen.getByRole("list");
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    const buttons = within(list).getAllByRole("button");
+
+    fireEvent.keyDown(filterInput, { key: "ArrowDown", keyCode: 229 });
+    expect(document.activeElement).toBe(filterInput);
+
+    fireEvent.keyDown(filterInput, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(buttons[0]!, { key: "End" });
+    expect(document.activeElement).toBe(buttons[1]);
+    fireEvent.keyDown(buttons[1]!, { key: "Home" });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(buttons[0]!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(filterInput);
   });
 });

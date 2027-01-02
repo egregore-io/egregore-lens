@@ -8,11 +8,13 @@ import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
 import { PdfInlineAskPopover } from "./PdfInlineAskPopover";
 import { PdfAmbientAiBar } from "./PdfAmbientAiBar";
 import { PdfHistoryDrawer } from "./PdfHistoryDrawer";
+import { PdfSignDrawer } from "./PdfSignDrawer";
 import { PdfMarkFloatingCard, PdfPageMarksLayer } from "./PdfMarkOverlay";
 import { createInitialSnapshot } from "./pdfDocumentModel";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 const TARGETS: CommentDeliveryTarget[] = [
@@ -511,5 +513,74 @@ describe("unified PDF components", () => {
       </div>,
     );
     expect(screen.getByRole("button", { name: "Restore Note 1" })).toBeTruthy();
+  });
+
+  it("closes PdfHistoryDrawer on Escape as a focusable dialog and ignores composing Escape", () => {
+    const onClose = vi.fn();
+    render(
+      <PdfHistoryDrawer
+        open={true}
+        onClose={onClose}
+        undoEntries={[]}
+        redoEntries={[]}
+        canUndo={false}
+        canRedo={false}
+        onUndo={vi.fn()}
+        onRedo={vi.fn()}
+        versions={[]}
+        onRestoreVersion={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "History and unified undo" });
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(window, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes PdfSignDrawer on Escape and submits typed signatures on non-composing Enter", () => {
+    const onClose = vi.fn();
+    const onPlaceSignature = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      clearRect: vi.fn(),
+      fillText: vi.fn(),
+      lineCap: "round",
+      lineJoin: "round",
+      lineWidth: 2,
+      strokeStyle: "",
+      fillStyle: "",
+      font: "",
+      textBaseline: "middle",
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA==");
+
+    render(
+      <PdfSignDrawer
+        activePageNumber={1}
+        hasSignatureOnActivePage={false}
+        onPlaceSignature={onPlaceSignature}
+        onClearPageSignatures={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Type" }));
+    const input = screen.getByLabelText("Typed visual signature");
+    fireEvent.change(input, { target: { value: "Ada Lovelace" } });
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(input, { key: "Enter", ...composing });
+      fireEvent.keyDown(input, { key: "Escape", ...composing });
+    }
+    expect(onPlaceSignature).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onPlaceSignature).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

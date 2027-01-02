@@ -1,5 +1,6 @@
 import { Clock3, FileClock, X } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns";
 import type {
   FileVersionItem,
   FileVersionsResult,
@@ -47,31 +48,37 @@ export function FileVersionRail({
       </div>
       <div className="file-version-list" role="list">
         {catalog?.items.map((item) => (
-          <Button
-            className="file-version-row"
-            data-selected={selectedRecordId === item.ref.record_id ? "true" : "false"}
-            key={item.ref.record_id}
-            onClick={() => onSelect(item)}
-            role="listitem"
-            title={`Open version from ${formatVersionTimestamp(item.ended_at_ns)}`}
-            type="button"
-            variant="ghost"
-          >
-            <Clock3 size={13} />
-            <span>
-              <strong>{formatVersionTimestamp(item.ended_at_ns)}</strong>
-              <small>{versionDetail(item)}</small>
-            </span>
-          </Button>
+          <div key={item.ref.record_id} role="listitem">
+            <Button
+              className="file-version-row"
+              data-selected={selectedRecordId === item.ref.record_id ? "true" : "false"}
+              onClick={() => onSelect(item)}
+              title={`Open version from ${formatVersionTimestamp(item.ended_at_ns)}`}
+              type="button"
+              variant="ghost"
+            >
+              <Clock3 size={13} />
+              <span>
+                <strong>{formatVersionTimestamp(item.ended_at_ns)}</strong>
+                <small>{versionDetail(item)}</small>
+              </span>
+            </Button>
+          </div>
         ))}
-        {loading ? <div className="file-version-status">Loading versions…</div> : null}
+        {loading ? (
+          <PageComing
+            className="file-version-status"
+            shape="rows"
+            label="Loading versions…"
+          />
+        ) : null}
         {!loading && catalog?.available && catalog.items.length === 0 ? (
           <div className="file-version-status">No earlier versions.</div>
         ) : null}
         {!loading && catalog && !catalog.available ? (
           <div className="file-version-status">Version recovery is not available for this session.</div>
         ) : null}
-        {error ? <div className="file-version-error">{error}</div> : null}
+        {error ? <div className="file-version-error" role="alert">{error}</div> : null}
         {catalog?.has_before ? (
           <Button
             className="file-version-load-older"

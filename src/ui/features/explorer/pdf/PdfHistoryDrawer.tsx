@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef } from "react";
 import { History, Redo2, RotateCcw, Undo2, X } from "lucide-react";
 import type { ReviewVersion, ReviewVersionKind } from "@/runtime/types/reviews";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -84,6 +85,33 @@ export function PdfHistoryDrawer({
   busy = false,
   onRestoreVersion,
 }: PdfHistoryDrawerProps) {
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const closeAndRestoreFocus = useCallback(() => {
+    onClose();
+    const prev = previousFocusRef.current;
+    if (prev && prev.isConnected) {
+      window.requestAnimationFrame(() => prev.focus({ preventScroll: true }));
+    }
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    drawerRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAndRestoreFocus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, closeAndRestoreFocus]);
+
   if (!open) return null;
 
   const visibleVersions = versions
@@ -102,11 +130,15 @@ export function PdfHistoryDrawer({
       <div
         className="pdf-history-backdrop"
         aria-hidden="true"
-        onClick={onClose}
+        onClick={closeAndRestoreFocus}
       />
       <aside
+        ref={drawerRef}
         className="pdf-history-drawer"
+        role="dialog"
+        aria-modal="true"
         aria-label="History and unified undo"
+        tabIndex={-1}
       >
         <div className="pdf-history-head">
           <div className="pdf-history-title-wrap">
@@ -118,7 +150,7 @@ export function PdfHistoryDrawer({
             className="pdf-history-close"
             aria-label="Close history drawer"
             title="Close"
-            onClick={onClose}
+            onClick={closeAndRestoreFocus}
           >
             <X size={14} aria-hidden="true" />
           </button>

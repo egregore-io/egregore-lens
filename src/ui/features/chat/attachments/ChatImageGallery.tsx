@@ -62,7 +62,8 @@ export function ChatImageGallery({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
+      if (event.target instanceof HTMLVideoElement) return;
       if (event.key === "ArrowRight") step(1);
       else if (event.key === "ArrowLeft") step(-1);
       else return;
@@ -241,8 +242,10 @@ export function ChatImageGallery({
             onError={video.refuse}
             src={video.src}
           />
+        ) : video.problem ? (
+          <span className="lens-chat-gallery-loading" role="alert">{video.problem}</span>
         ) : (
-          <span className="lens-chat-gallery-loading" role="status">{video.problem ?? "Loading video…"}</span>
+          <span className="lens-chat-gallery-loading" role="status" aria-busy="true">Loading video…</span>
         ) : src && !unavailable ? (
           <img
             ref={imageRef}
@@ -255,9 +258,9 @@ export function ChatImageGallery({
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
           />
         ) : unavailable ? (
-          <span className="lens-chat-gallery-loading" role="status">Image no longer available</span>
+          <span className="lens-chat-gallery-loading" role="alert">Image no longer available</span>
         ) : (
-          <span className="lens-chat-gallery-loading" role="status">Loading image…</span>
+          <span className="lens-chat-gallery-loading" role="status" aria-busy="true">Loading image…</span>
         )}
       </div>
       {many ? (

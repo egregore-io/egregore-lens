@@ -145,7 +145,19 @@ export function PdfSignDrawer({
   };
 
   return (
-    <div className="pdf-sign-drawer" role="region" aria-label="Visual signature drawer">
+    <div
+      className="pdf-sign-drawer"
+      role="region"
+      aria-label="Visual signature drawer"
+      onKeyDown={(event) => {
+        if (disabled || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div className="pdf-sign-row">
         <div className="pdf-tb-grp">
           <strong>Sign</strong>
@@ -215,6 +227,13 @@ export function PdfSignDrawer({
             disabled={disabled}
             value={typedName}
             onChange={(e) => setTypedName(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter" && typedName.trim()) {
+                event.preventDefault();
+                handlePlace();
+              }
+            }}
             placeholder="Type your signature…"
             aria-label="Typed visual signature"
           />

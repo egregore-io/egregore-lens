@@ -76,6 +76,19 @@ it("walks with Enter and Escape puts a field back", () => {
   expect(field("role, row 1").value).toContain("\n");
 });
 
+it("leaves composing Enter and Escape keys to the input method", () => {
+  render(<File editable />);
+  const cell = field("role, row 1");
+  cell.focus();
+  fireEvent.change(cell, { target: { value: "draft" } });
+  for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+    fireEvent.keyDown(cell, { key: "Enter", ...composing });
+    expect(document.activeElement).toBe(cell);
+    fireEvent.keyDown(cell, { key: "Escape", ...composing });
+    expect(cell.value).toBe("draft");
+  }
+});
+
 it("takes back one field at a time, and gives it again", () => {
   let handle: { undo(): void; canUndo(): boolean } | null = null;
   render(<File editable onUndoReady={(next) => { handle = next; }} />);

@@ -60,7 +60,9 @@ export function PromptDialog({
       title={title}
       note={description}
       onClose={onCancel}
-      closeOnOverlayMouseDown
+      closeDisabled={busy}
+      closeOnEscape={!busy}
+      closeOnOverlayMouseDown={!busy}
       footer={
         <>
           <Button
@@ -93,6 +95,7 @@ export function PromptDialog({
             ref={textareaRef}
             value={draft}
             placeholder={placeholder}
+            disabled={busy}
             rows={8}
             spellCheck={false}
             onChange={(event) => setDraft(event.target.value)}
@@ -102,9 +105,11 @@ export function PromptDialog({
             ref={inputRef}
             value={draft}
             placeholder={placeholder}
+            disabled={busy}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
                 submit();
               }
@@ -155,7 +160,8 @@ export function ConfirmDialog({
       note={description}
       onClose={onCancel}
       closeDisabled={busy}
-      closeOnOverlayMouseDown
+      closeOnEscape={!busy}
+      closeOnOverlayMouseDown={!busy}
       footer={
         <>
           <Button

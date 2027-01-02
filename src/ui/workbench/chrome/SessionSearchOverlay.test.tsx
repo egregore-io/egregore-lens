@@ -100,4 +100,52 @@ describe("SessionSearchOverlay", () => {
     );
     expect(closeMock).toHaveBeenCalledTimes(1);
   });
+
+  it("supports combobox/listbox roles, Home/End, empty ArrowDown, and IME Enter guard", async () => {
+    render(
+      <SessionSearchOverlay overlayRef={overlayRef} close={closeMock} />,
+    );
+    const input = screen.getByRole("combobox", { name: "Search conversations" });
+    const listbox = screen.getByRole("listbox", { name: "Matching conversations" });
+    expect(input.getAttribute("aria-controls")).toBe(listbox.id);
+
+    const options = await screen.findAllByRole("option");
+    expect(options.length).toBeGreaterThanOrEqual(2);
+    for (const option of options) {
+      expect(option.tabIndex).toBe(-1);
+    }
+
+    fireEvent.keyDown(input, { key: "End" });
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    // Modified Home/End and composing navigation stay with the input.
+    const shiftHome = new KeyboardEvent("keydown", { key: "Home", shiftKey: true, cancelable: true, bubbles: true });
+    fireEvent(input, shiftHome);
+    expect(shiftHome.defaultPrevented).toBe(false);
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    const composingHome = new KeyboardEvent("keydown", { key: "Home", isComposing: true, keyCode: 229, cancelable: true, bubbles: true });
+    fireEvent(input, composingHome);
+    expect(composingHome.defaultPrevented).toBe(false);
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "Home" });
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+
+    const shiftEnd = new KeyboardEvent("keydown", { key: "End", shiftKey: true, cancelable: true, bubbles: true });
+    fireEvent(input, shiftEnd);
+    expect(shiftEnd.defaultPrevented).toBe(false);
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(mockTo).not.toHaveBeenCalled();
+    expect(closeMock).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "no-match-xyz-999" } });
+    await screen.findByText("No matching conversations.");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.change(input, { target: { value: "architecture" } });
+    const matched = await screen.findAllByRole("option");
+    expect(matched[0]!.getAttribute("aria-selected")).toBe("true");
+  });
 });

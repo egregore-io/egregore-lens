@@ -16,6 +16,7 @@ export interface StorageSnapshot {
   entries: StorageEntry[];
   measuredAt: number;
   incomplete?: boolean;
+  nexusStatus?: "ok" | "unsupported" | "unavailable";
   disk: { localBytes: number; total: number; free: number } | null;
 }
 export function readStorage(refresh = false) {

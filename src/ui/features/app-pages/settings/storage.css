@@ -5,6 +5,7 @@
 .st-sum b { display: block; font-size: 4.25rem; font-weight: 420; line-height: .95; letter-spacing: -.055em; font-variant-numeric: tabular-nums; }
 .st-sum b small { margin-inline-start: .35rem; font-size: 1.5rem; letter-spacing: -.02em; color: var(--lens-text-secondary); font-weight: 420; }
 .st-sum span { display: block; margin-block-start: .625rem; color: var(--lens-text-secondary); font-size: .9375rem; }
+.st-note { margin: .375rem 0 0; color: var(--lens-text-secondary); font-size: .875rem; }
 .st-sum[data-tight] span { color: var(--lens-warning); }
 .st-go { display: flex; align-items: center; gap: 1rem; text-align: end; font-size: .875rem; line-height: 1.45; color: var(--lens-text-secondary); & b { display: block; color: var(--t); font-size: 1rem; font-weight: 520; } }
 .st-disk { grid-column: 1 / -1; display: flex; gap: 2px; block-size: 6px; border-radius: var(--lens-radius-pill); overflow: hidden; background: color-mix(in srgb, var(--t) 7%, transparent); & [data-part=lens] { background: var(--t); } & [data-part=rest] { background: color-mix(in srgb, var(--t) 30%, transparent); } }

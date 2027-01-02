@@ -89,6 +89,17 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     expect(online).toHaveBeenCalledTimes(3);
     expect(recovered).not.toBe(fresh);
     expect(recovered.incomplete).toBe(false);
+    expect(recovered.nexusStatus).toBe("ok");
     expect(recovered.entries.find(e => e.key === "lens:attachments")?.bytes).toBe(9);
+
+    const unsupported = vi.fn(async () => ({ entries: [], unsupported: true }));
+    const oldNexus = await service.read(unsupported, true);
+    expect(oldNexus.nexusStatus).toBe("unsupported");
+    expect(oldNexus.entries.some(e => e.label === "Nexus unavailable")).toBe(false);
+    expect(oldNexus.entries.find(e => e.key === "lens:attachments")?.bytes).toBe(9);
+    // Unsupported snapshots stay uncacheable so upgrading Nexus takes effect without manual refresh.
+    const afterUpgrade = await service.read(online, false);
+    expect(online).toHaveBeenCalledTimes(4);
+    expect(afterUpgrade.nexusStatus).toBe("ok");
   } finally { await rm(root, { recursive:true, force:true }); }
 });

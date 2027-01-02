@@ -1403,7 +1403,11 @@ ipcMain.handle("lens:invoke", (event, command, args) => {
       });
       return storageService.read(async () => {
         const { Storage } = await loadNexusObjects();
+        if (!Storage?.list) return { entries: [], unsupported: true };
         const answer = await nexusWindows.readLocal(event, binding => Storage.list(binding));
+        if (answer.state === "refused" && /method not found|unknown method/i.test(answer.reason)) {
+          return { entries: [], unsupported: true };
+        }
         if (answer.state !== "done") throw new Error("Storage unavailable");
         return answer.value;
       }, args?.refresh === true);

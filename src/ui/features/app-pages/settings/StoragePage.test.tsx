@@ -40,3 +40,22 @@ it("groups former single-file harness histories under former agents and marks in
   fireEvent.click(screen.getByLabelText("Open Former agents"));
   expect(screen.getByText("Old Harness")).toBeTruthy();
 });
+
+it("shows Lens parts and one plain line when Nexus lacks storage.list, with no delete text", async () => {
+  const lensCache = { key:"lens:cache", label:"Cached data", owner:null, former:false, files:2, kind:"cache", inUse:null, modifiedAt:1000, bytes:4096 };
+  const lensProjects = { key:"lens:projects:p1", label:"Project 1", owner:"p1", former:false, files:1, kind:"projects", inUse:null, modifiedAt:1000, bytes:2048 };
+  vi.mocked(readStorage).mockResolvedValue({
+    entries:[lensCache, lensProjects],
+    disk:null,
+    measuredAt:789,
+    nexusStatus:"unsupported",
+  });
+  render(<StoragePage/>);
+  expect(await screen.findByText("Nexus sizes come with the next Nexus.")).toBeTruthy();
+  expect(screen.getByText("Caches")).toBeTruthy();
+  expect(screen.getByText("Projects")).toBeTruthy();
+  expect(screen.queryByText("Nexus unavailable")).toBeNull();
+  fireEvent.click(screen.getByLabelText("What is Projects?"));
+  fireEvent.click(screen.getByLabelText("What is Caches?"));
+  expect(screen.queryByText(/delete/i)).toBeNull();
+});

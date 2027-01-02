@@ -18,9 +18,8 @@ function Lines({ index }: { index: number }) {
     })}
   </svg>;
 }
-function explained(entry: readonly [string, string]) {
-  const [what, gone] = entry;
-  return <><p>{what}</p>{gone && (gone.startsWith("Here") ? <p>{gone}</p> : <p><b>If you delete it:</b> {gone}</p>)}</>;
+function explained(entry: string) {
+  return <p>{entry}</p>;
 }
 function amount(item: Item) {
   return (item.partial && item.size != null ? "≥ " : "") + formatBytes(item.size);
@@ -44,6 +43,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const items = at?.children ?? top;
   const largest = items[0]?.size || 1;
   const measured = total(top);
+  const nexusUnsupported = snapshot.nexusStatus === "unsupported";
   const incomplete = Boolean(snapshot.incomplete) || top.some(n => n.partial);
   const disk = snapshot.disk;
   const used = disk?.localBytes ?? 0;
@@ -66,7 +66,11 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   };
   const sections: readonly (readonly [string, string, string])[] = at
     ? [["all", "Largest first", ""]]
-    : [["yours", "Yours", ""], ["ours", "Needed by Lens and Nexus", ""], ["go", "Can go", "Nothing of yours is in here"]];
+    : [
+      ["yours", "Yours", ""],
+      ["ours", nexusUnsupported ? "Needed by Lens" : "Needed by Lens and Nexus", ""],
+      ["go", "Temporary", "Nothing of yours is in here"],
+    ];
   const freeNote = disk && disk.total > 0
     ? (tight ? " Only " : " ") + formatBytes(disk.free) + " is free on this disk."
     : "";
@@ -74,7 +78,8 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   return <>
     <section className="st-top">
       <div className="st-sum" data-tight={tight || undefined}><b>{number}{unit && <small>{unit}</small>}</b>
-        <span>{incomplete ? "Measured so far. Unknown sizes are left out." : "Used by Lens, Nexus and your agents."}{freeNote}</span></div>
+        <span>{incomplete ? "Measured so far. Unknown sizes are left out." : nexusUnsupported ? "Used by Lens." : "Used by Lens, Nexus and your agents."}{freeNote}</span>
+        {nexusUnsupported && <p className="st-note">Nexus sizes come with the next Nexus.</p>}</div>
       {disk && disk.total > 0 && used <= disk.total - disk.free && <>
         <div className="st-disk" role="img" aria-label="Space on the Lens data disk">
           <i data-part="lens" style={{ width: (used > 0 ? Math.max(0.6, used / disk.total * 100) : 0) + "%" }} />
@@ -97,7 +102,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
           const size = width > 230 && height > 130 ? "l" : width > 150 && height > 66 ? "s" : "xs";
           return <button type="button" className="st-plate" key={item.id} data-size={size} data-kind={item.group}
             data-lit={lit === item.id || undefined} data-tall={height > 62 || undefined} data-rest={item.rest || undefined}
-            style={{left,top,width,height}} title={descriptions[item.name]?.[0] ?? item.note}
+            style={{left,top,width,height}} title={descriptions[item.name] ?? item.note}
             aria-label={item.rest ? "Show all " + items.filter(n => n.size && n.size > 0).length + ", " + item.name + ", " + amount(item) : item.name + ", " + amount(item)}
             onClick={() => open(item)} onMouseEnter={() => highlight(item.id)} onMouseLeave={() => highlight("")}>
             <span>{size === "l" && !item.rest && item.group !== "go" && <Lines index={i}/>}<b>{item.name}</b><small>{amount(item)}</small></span>

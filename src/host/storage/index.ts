@@ -9,7 +9,7 @@ interface Roots {
   plugins: string;
   runtime: string;
 }
-type NexusRead = () => Promise<{ entries: readonly StorageEntry[]; incomplete?: boolean }>;
+type NexusRead = () => Promise<{ entries: readonly StorageEntry[]; incomplete?: boolean; unsupported?: boolean }>;
 const uiCacheFiles = [
   "ui-cache.sqlite3",
   "ui-cache.sqlite3-wal",
@@ -194,15 +194,16 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
     } catch { await add("plugin", id, "Plugin data", [], id); }
   }
   const result = await remote;
-  if (result) entries.push(...result.entries);
-  else for (const kind of ["recording","harness","search","plugin","logs"])
+  const nexusStatus = result == null ? "unavailable" : result.unsupported ? "unsupported" : "ok";
+  if (nexusStatus === "ok" && result) entries.push(...result.entries);
+  else if (nexusStatus === "unavailable") for (const kind of ["recording","harness","search","plugin","logs"])
     await add(kind, "unavailable:" + kind, "Nexus unavailable", []);
   const disk = await statfs(roots.data).then(s => ({
     localBytes, total: s.blocks * s.bsize, free: s.bavail * s.bsize,
   })).catch(() => null);
   return {
-    snapshot: { entries, disk, measuredAt: Date.now(), incomplete: Boolean(result?.incomplete) },
-    cacheable: result !== null,
+    snapshot: { entries, disk, measuredAt: Date.now(), incomplete: Boolean(result?.incomplete), nexusStatus },
+    cacheable: nexusStatus === "ok",
   };
 }
 

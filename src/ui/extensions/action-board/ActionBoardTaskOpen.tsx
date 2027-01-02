@@ -7,6 +7,7 @@
 // in `ActionDetail`. A subtask is a ticket like any other: it opens in place
 // as the same card, and its own subtasks open in turn.
 import { BarFill } from "@/ui/design/motion/Rolls";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -418,6 +419,7 @@ export function TaskSubtasks({
   const adding = Boolean(addingWith && boardIntentCurrent(addingWith) && addingWith.scope === (story.egregoreProjectId || ""));
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const submit = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

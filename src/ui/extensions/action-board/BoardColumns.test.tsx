@@ -228,4 +228,11 @@ describe("reads and writes are fenced", () => {
     expect(parentKeyDown).not.toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add column" })));
   });
+
+  it("keeps the Add column form while a word is still being composed", async () => {
+    render(<KanbanBoard scope={SCOPE} items={[]} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add column" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Column name" }), { key: "Escape", isComposing: true });
+    expect(screen.getByRole("textbox", { name: "Column name" })).toBeTruthy();
+  });
 });

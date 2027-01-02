@@ -26,6 +26,7 @@ import {
   Input,
   Select,
 } from "@/ui/design/primitives";
+import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import {
   COLUMN_COLOURS,
   COLUMN_KIND_LABEL,
@@ -154,6 +155,7 @@ export function ColumnRename({ column, admin, state }: {
       onFocus={() => { focused.current = true; }}
       onBlur={(event) => { if (focused.current) save(event.currentTarget.value); }}
       onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+        if (isImeComposing(event)) return;
         if (event.key === "Enter") save(event.currentTarget.value);
         if (event.key === "Escape") {
           event.preventDefault();
@@ -274,7 +276,7 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
       role="group"
       aria-label={`Delete ${column.name}`}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !isImeComposing(event)) {
           event.preventDefault();
           event.stopPropagation();
           state.setDeleting(null);
@@ -326,7 +328,7 @@ export function RekindColumnPanel({ column, board, admin, state }: {
       role="group"
       aria-label={`Change the kind of ${column.name}`}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !isImeComposing(event)) {
           event.preventDefault();
           event.stopPropagation();
           state.setRekinding(null);
@@ -378,7 +380,7 @@ export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: 
       className="lens-board-column-add lens-board-column-add-form"
       onSubmit={submit}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !isImeComposing(event)) {
           event.preventDefault();
           event.stopPropagation();
           setOpen(false);

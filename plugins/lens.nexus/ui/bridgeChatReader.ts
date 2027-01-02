@@ -11,6 +11,7 @@ import {
   BridgeTurnTable,
   LOADING_STEPS,
   UNSAVED_STEPS,
+  type RenderedTurn,
   addCoveredInteger,
   asTimestampMs,
   hasCoveredInteger,
@@ -532,6 +533,52 @@ const MAX_BRIDGE_SEEN_BOOTS = 16;
 /** The proxy and the program's file may begin the same turn this far apart. */
 const SAME_TURN_MS = 10_000;
 
+type TurnContents = {
+  answer: readonly string[]; asked: string; calls: ReadonlySet<string>; messages: ReadonlySet<string>; shortened: boolean;
+};
+
+const plainWords = (text: string) => text.replace(/\s+/g, " ").trim();
+
+function turnContents(turns: readonly RenderedTurn[]): TurnContents {
+  const answer: string[] = [];
+  const asked: string[] = [];
+  const calls = new Set<string>();
+  const messages = new Set<string>();
+  let shortened = false;
+  let goesOn = false;
+  for (const segment of turns.flatMap((turn) => turn.segments)) {
+    if (segment.kind === "hole" || segment.systemLine) continue;
+    if (segment.tool) calls.add(segment.tool.id);
+    else if (segment.role === "user") {
+      asked.push(segment.text);
+      if (segment.clientMessageId) messages.add(segment.clientMessageId);
+    } else if (segment.role === "assistant" && !segment.channel && segment.text) {
+      if (goesOn) answer[answer.length - 1] += segment.text;
+      else answer.push(segment.text);
+      shortened ||= segment.truncated;
+      goesOn = true;
+      continue;
+    }
+    goesOn = false;
+  }
+  return { answer, asked: plainWords(asked.join(" ")), calls, messages, shortened };
+}
+
+/** Whether a saved turn is the held one. Steps may stand between the parts of an answer on one side only. */
+function holds(saved: TurnContents, held: TurnContents, sameTime: boolean): boolean {
+  const forms = (contents: TurnContents) => ["", " "].map((gap) => plainWords(contents.answer.join(gap)));
+  const savedForms = forms(saved);
+  const heldForms = forms(held);
+  const heldAnswered = heldForms[0] !== "";
+  if (heldAnswered && savedForms[0] === "") return false;
+  if ([...held.calls].some((id) => saved.calls.has(id))) return true;
+  if ([...held.messages].some((id) => saved.messages.has(id)) && (!held.calls.size || saved.calls.size)) return true;
+  if (!sameTime || held.calls.size) return false;
+  if (!heldAnswered) return held.asked !== "" && held.asked === saved.asked;
+  if (held.asked && saved.asked && !held.asked.includes(saved.asked) && !saved.asked.includes(held.asked)) return false;
+  return heldForms.some((text) => savedForms.some((other) => text === other || (saved.shortened && text.startsWith(other))));
+}
+
 export class BridgeChatReader {
   readonly agentId: string;
   readonly sessionId: string;
@@ -548,6 +595,11 @@ export class BridgeChatReader {
   private recordedTurns: readonly TurnTableHistoryTurn[] = [];
   /** Saved turns, as they were read, that were compared with what is shown. */
   private readonly matchedTurns = new WeakSet<TurnTableHistoryTurn>();
+  private readonly contentsOfRecord = new WeakMap<TurnTableHistoryTurn, TurnContents>();
+  /** Saved turn to the held turn it stands for. */
+  private readonly recordClaims = new Map<string, string>();
+  /** Turns the live stream told of by the ID the record may use too. */
+  private readonly liveTurnIds = new Set<string>();
   private maxStep = 0;
   private liveTurnActive = false;
   private activeExplicitTurnId: string | null = null;
@@ -954,6 +1006,7 @@ export class BridgeChatReader {
       }
       return false;
     }
+    if (piece.explicitTurnId) this.noteLiveTurn(piece.explicitTurnId);
 
     // All numbered/identified turns route strictly through the additive BridgeTurnTable
     // (never wiping prior unsaved turns or prefixes on daemon boot changes).
@@ -1396,6 +1449,7 @@ export class BridgeChatReader {
     source: "wal" | "snapshot" = "wal",
   ): number {
     let applied = 0;
+    for (const entry of replay) if (entry.turnId) this.noteLiveTurn(entry.turnId);
     for (const entry of replay) {
       // The live copy only completes a turn this chat already shows, or one the record does not have.
       if (source === "snapshot" && entry.ended && !(entry.turnId && this.turnTable.hasTurn(entry.turnId)) &&
@@ -1426,36 +1480,67 @@ export class BridgeChatReader {
     return applied;
   }
 
+  private noteLiveTurn(turnId: string): void {
+    this.liveTurnIds.add(turnId);
+    if (this.liveTurnIds.size > MAX_BRIDGE_SEEN_ENTRIES) this.liveTurnIds.delete(this.liveTurnIds.values().next().value!);
+  }
+
   noteRecordedTurns(turns: readonly TurnTableHistoryTurn[]): void {
     this.recordedTurns = turns;
   }
 
   /**
-   * Whether the record has a finished turn. It can hold it under another ID, so the time and the
-   * contents decide: a turn from the same time, with every word and step of the live copy.
+   * Whether the record has a finished turn. It can hold it under another ID: then a shared step or
+   * message ID decides, or the whole answer from the same time. One saved turn stands for one held
+   * turn, so an answer given twice and saved once stays on screen until the second is saved too.
    */
   isRecorded(held: { turnId?: string | null; startedAt?: number | null; frames: readonly BridgeFrame[] }): boolean {
     if (this.recordedTurns.some((turn) => turn.turnId === held.turnId)) return true;
-    const pieces = held.frames.flatMap((frame) => normalizeBridgeFrame(frame) ?? []);
-    const times = [asTimestampMs(held.startedAt), ...pieces.map((piece) => piece.occurredAt)].filter((at) => at > 0);
-    const began = Math.min(...times);
-    const ended = Math.max(...times);
-    const blocks = this.recordedTurns.filter((turn) => {
-      const start = asTimestampMs(turn.startedAt);
-      return turn.complete !== false && !turn.dropped && turn.finalizedAt &&
-        start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
-    }).flatMap((turn) => turn.messages.flatMap((message) => message.blocks));
-    if (!pieces.length || !blocks.length) return blocks.length > 0;
     const copy = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId });
     for (const frame of held.frames) copy.addLiveFrame(frame, "snapshot");
-    const letters = (text: string) => text.replace(/\s+/g, "");
-    const words = letters(blocks.map((block) => block.text).join(""));
-    const calls = new Set(blocks.map((block) => block.callId));
-    const said = copy.renderTurns().flatMap((turn) => turn.segments.flatMap((segment) =>
-      segment.kind === "piece" && !segment.systemLine && (segment.tool || letters(segment.text)) ? [segment] : []));
-    const answer = said.filter((one) => one.tool || (one.role === "assistant" && !one.channel));
-    return said.length > 0 && (answer.length ? answer : said).every((one) =>
-      one.tool ? calls.has(one.tool.id) : words.includes(letters(one.text)));
+    const times = held.frames.map((frame) => normalizeBridgeFrame(frame)?.occurredAt ?? 0);
+    return this.claimRecord(held.turnId ?? null, turnContents(copy.renderTurns()), [asTimestampMs(held.startedAt), ...times]);
+  }
+
+  /** Takes away what the live stream left of finished turns that the record has under another ID. */
+  dropRecordedPreviews(): number {
+    const dropped = this.turnTable.dropFinishedPreviews((turn) => this.claimRecord(turn.turnId, turnContents([turn]), [
+      turn.startedAt, ...turn.segments.map((segment) => segment.kind === "piece" ? segment.occurredAt : 0),
+    ]));
+    if (dropped) {
+      this.cachedRows = null;
+      this.cachedRowsKey = "";
+    }
+    return dropped;
+  }
+
+  private claimRecord(heldId: string | null, held: TurnContents, at: readonly number[]): boolean {
+    const times = at.filter((time) => time > 0);
+    const began = Math.min(...times);
+    const ended = Math.max(...times);
+    const holder = heldId ?? `began:${began}`;
+    const claims = this.recordedTurns.flatMap((turn) => {
+      if (turn.complete === false || turn.dropped || !turn.finalizedAt) return [];
+      const owner = this.recordClaims.get(turn.turnId) ?? (this.liveTurnIds.has(turn.turnId) ? turn.turnId : holder);
+      if (owner !== holder) return [];
+      const start = asTimestampMs(turn.startedAt);
+      const sameTime = start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
+      return holds(this.recordContents(turn), held, sameTime) ? [{ id: turn.turnId, away: Math.abs(start - began) }] : [];
+    });
+    const nearest = claims.sort((a, b) => a.away - b.away)[0];
+    if (!nearest) return false;
+    this.recordClaims.set(nearest.id, holder);
+    return true;
+  }
+
+  private recordContents(turn: TurnTableHistoryTurn): TurnContents {
+    let contents = this.contentsOfRecord.get(turn);
+    if (!contents) {
+      const table = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId });
+      table.addHistoryTurn(turn);
+      this.contentsOfRecord.set(turn, contents = turnContents(table.renderTurns()));
+    }
+    return contents;
   }
 
   recordGap(): void {

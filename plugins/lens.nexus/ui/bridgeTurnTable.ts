@@ -1305,6 +1305,19 @@ export class BridgeTurnTable {
     return pruned;
   }
 
+  /** Drops ended turns of the live stream that the record has under another ID. */
+  dropFinishedPreviews(isRecorded: (turn: RenderedTurn) => boolean): number {
+    let dropped = 0;
+    for (const [turnId, turn] of [...this.turns]) {
+      if (turn.saved || !turn.ended || this.hasPactPiece(turn) || !isRecorded(this.renderInternalTurn(turn))) continue;
+      this.turns.delete(turnId);
+      this.earlyCompleteTurnIds.delete(turnId);
+      this.rememberEvictedTurn(turn);
+      dropped++;
+    }
+    return dropped;
+  }
+
   private getOrCreateTurn(turnId: string, startedAt: number, step: number | null, bootId = ""): InternalTurn {
     let turn = this.turns.get(turnId);
     if (!turn) {

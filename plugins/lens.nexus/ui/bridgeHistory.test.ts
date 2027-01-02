@@ -10529,3 +10529,37 @@ it("counts a finished turn against its record, and loads again only the one that
     hub.stop();
   }
 });
+
+it.each([
+  ["a saved question alone", [["Reply only peach", null]], [[1000, "Reply only peach", "peach"]], ["peach"]],
+  ["another answer that contains the held one", [["Is it done?", "not done"]], [[1000, "Is it done?", "done"]], ["not done", "done"]],
+  ["one saved answer for two held ones", [["Reply only peach", "peach"]], [[1000, "", "peach"], [1050, "", "peach"]], ["peach", "peach"]],
+  ["the same answer", [["Reply only peach", "peach"]], [[1000, "Reply only peach", "peach"]], ["peach"]],
+] as const)("keeps a held turn until the record has it: %s", (_name, saved, held, answers) => {
+  for (const order of ["before", "after"]) {
+    const reader = new BridgeChatReader("a_held", "s_held");
+    const turns = saved.map(([asked, answer], index) => ({
+      turnId: `seen-turn-${index}`, complete: true, startedAt: 1000, finalizedAt: 1100,
+      messages: [asked, answer].flatMap((text, at) => text === null ? [] : [{
+        id: `m-${index}-${at}`, ordinal: at, role: at ? "assistant" : "user", createdAt: 1000 + at,
+        blocks: [{ blockId: `b-${index}-${at}`, type: "text", pieceSeq: at + 1, text, finished: true, createdAt: 1000 + at }],
+      }]),
+    })) as unknown as Parameters<BridgeChatReader["addHistoryTurn"]>[0][];
+    const replay = held.map(([startedAt, asked, answer], index) => ({
+      walKey: "", turnId: `turn_${index}`, startedAt, ended: true,
+      frames: [["user_input", asked], ["text", answer], ["turn_end", ""]].flatMap(([pieceKind, text], at) => pieceKind === "user_input" && !text ? [] : [{
+        event: "live.piece", bootId: "boot_held", liveSeq: index * 3 + at + 1, agentId: "a_held", sessionId: "s_held", step: 1,
+        occurredAt: startedAt + at, data: { pieceKind, turnId: `turn_${index}`, pieceSeq: asked ? at + 1 : at, payload: { text } },
+      }]),
+    }));
+    const record = () => {
+      reader.noteRecordedTurns(turns);
+      turns.forEach((turn) => reader.addHistoryTurn(turn));
+      reader.dropRecordedPreviews();
+    };
+    if (order === "after") record();
+    reader.ingestReplay(replay, "snapshot");
+    if (order === "before") record();
+    expect([order, ...reader.rows().filter((row) => !row.mine && !row.systemLine).map((row) => row.body)]).toEqual([order, ...answers]);
+  }
+});

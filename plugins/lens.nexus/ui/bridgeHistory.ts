@@ -2172,6 +2172,7 @@ export class BridgeHistoryController {
         this.syncHistoryTurnsIntoTable(current, current.turns, { evict: true });
         // A turn the record has only in part is completed by what Nexus still holds of it.
         this.hub.confirmPactSessionAndApplySnapshot(current.agentId, current.sessionId);
+        reader.dropRecordedPreviews();
         this.hub.pruneStaleLiveTurns(
           current.agentId,
           current.sessionId,

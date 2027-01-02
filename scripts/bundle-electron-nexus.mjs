@@ -557,19 +557,65 @@ export function parseSha256Sums(text) {
 
 export async function verifyLinuxRelease(stage, dest, sourceCommit, release) {
   const expectedGateway = release?.gatewaySourceCommit ?? release?.sourceCommit;
-  if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit, expectedGateway)) {
-    throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
-  }
   const sums = await fs.readFile(path.join(stage, "SHA256SUMS"));
   if (crypto.createHash("sha256").update(sums).digest("hex") !== release.checksumsSha256) {
     throw new Error("Unrecognized Linux x64 SHA256SUMS");
   }
   const expected = parseSha256Sums(sums.toString("utf8"));
+  const hasSeparateGatewayCommit =
+    expected.has("GATEWAY-COMMIT") || await pathExists(path.join(stage, "GATEWAY-COMMIT"));
+  const strictSeparateCommits =
+    hasSeparateGatewayCommit ||
+    Boolean(release?.traySourceCommit) ||
+    Boolean(release?.mcpHubSourceCommit);
+  if (strictSeparateCommits) {
+    const actualSource = typeof sourceCommit === "string" ? sourceCommit.trim() : "";
+    const expectedSource = typeof release?.sourceCommit === "string" ? release.sourceCommit.trim() : "";
+    if (!/^[0-9a-f]{40}$/i.test(actualSource) || actualSource.toLowerCase() !== expectedSource.toLowerCase()) {
+      throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
+    }
+  } else if (!matchesLinuxSourceCommit(sourceCommit, release?.sourceCommit, expectedGateway)) {
+    throw new Error("SOURCE-COMMIT does not match the locked Linux x64 release");
+  }
   for (const name of ["SOURCE-COMMIT", "NEXUS-VERSION"]) {
     if (await sha256File(path.join(stage, name)) !== expected.get(name)) {
       throw new Error("Release mismatch: " + name);
     }
     expected.delete(name);
+  }
+  const partCommitChecks = [
+    ["GATEWAY-COMMIT", expectedGateway, strictSeparateCommits],
+    ["TRAY-COMMIT", release?.traySourceCommit, Boolean(release?.traySourceCommit)],
+    ["MCP-HUB-COMMIT", release?.mcpHubSourceCommit, Boolean(release?.mcpHubSourceCommit)],
+    ["ACCOUNTS-PLUGIN-COMMIT", release?.accountsSourceCommit, Boolean(release?.accountsSourceCommit)],
+    ["IDENTITIES-COMMIT", release?.identitiesSourceCommit, Boolean(release?.identitiesSourceCommit)],
+    ["PROXY-COMMIT", release?.proxySourceCommit, Boolean(release?.proxySourceCommit)],
+    ["RECORDER-COMMIT", release?.recorderSourceCommit, Boolean(release?.recorderSourceCommit)],
+    ["PACT-MEMORY-COMMIT", release?.pactMemorySourceCommit, Boolean(release?.pactMemorySourceCommit)],
+    ["BRIDGE-COMMIT", release?.bridgeSourceCommit, Boolean(release?.bridgeSourceCommit)],
+  ];
+  for (const [fileName, expectedSha, required] of partCommitChecks) {
+    const inStage = expected.has(fileName) || await pathExists(path.join(stage, fileName));
+    if (!required && !inStage) continue;
+    const stagePath = path.join(stage, fileName);
+    if (!expected.has(fileName) || !(await pathExists(stagePath))) {
+      throw new Error(`Missing required per-part commit file: ${fileName}`);
+    }
+    if (await sha256File(stagePath) !== expected.get(fileName)) {
+      throw new Error("Release mismatch: " + fileName);
+    }
+    const actualSha = (await readOptionalTrimmed(stagePath)) || "";
+    if (!/^[0-9a-f]{40}$/i.test(actualSha)) {
+      throw new Error(`Invalid 40-char commit SHA in ${fileName}`);
+    }
+    if (typeof expectedSha === "string" && expectedSha.trim()) {
+      if (actualSha.toLowerCase() !== expectedSha.trim().toLowerCase()) {
+        throw new Error(`${fileName} does not match the locked Linux x64 release`);
+      }
+    }
+    if (!(await pathExists(path.join(dest, fileName)))) {
+      expected.delete(fileName);
+    }
   }
   // The upstream inventory omits the nested checksum list.
   expected.set("acp/SHA256SUMS", release.acpChecksumsSha256);

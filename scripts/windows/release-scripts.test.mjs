@@ -39,8 +39,10 @@ test("the upgrade needs the installed runtime even when two builds share a versi
 
 test("parseNexusVersion and assertExactNexusVersion reject substring matches like 0.3.8 vs 0.3.80", () => {
   assert.equal(parseNexusVersion("nexus 0.3.8\n"), "0.3.8");
+  assert.equal(parseNexusVersion(`nexus 0.3.10 (${COMMIT_A})\n`), "0.3.10");
   assert.equal(parseNexusVersion("nexus 0.3.80"), "0.3.80");
   assert.equal(assertExactNexusVersion("nexus 0.3.8", "0.3.8"), "0.3.8");
+  assert.equal(assertExactNexusVersion(`nexus 0.3.10 (${COMMIT_A})`, "0.3.10"), "0.3.10");
   assert.throws(() => assertExactNexusVersion("nexus 0.3.80", "0.3.8"), /mismatch/);
   assert.throws(() => assertExactNexusVersion("version unknown", "0.3.8"), /Could not parse/);
 });
@@ -57,6 +59,14 @@ test("validateBuildStamps requires both stamps, exact SHA, exact version, and ma
     expectedCommit: COMMIT_A,
   };
   assert.deepEqual(validateBuildStamps(valid), { version: "0.3.8", commit: COMMIT_A });
+  assert.deepEqual(
+    validateBuildStamps({ ...valid, reportedVersionText: `nexus 0.3.8 (${COMMIT_A})` }),
+    { version: "0.3.8", commit: COMMIT_A },
+  );
+  assert.throws(
+    () => validateBuildStamps({ ...valid, reportedVersionText: `nexus 0.3.8 (${COMMIT_B})` }),
+    /commit mismatch/,
+  );
 
   assert.throws(() => validateBuildStamps({ ...valid, builtCommitFile: "" }), /SOURCE-COMMIT/);
   assert.throws(() => validateBuildStamps({ ...valid, builtCommitFile: COMMIT_B }), /SOURCE-COMMIT mismatch/);

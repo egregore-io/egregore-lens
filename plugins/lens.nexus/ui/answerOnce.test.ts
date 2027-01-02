@@ -187,6 +187,23 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   ];
   expect(recordedOnce([...pair(1, 1_000), ...pair(2, 61_000)]).map((one) => one.key))
     .toEqual(["sent-1", "wrapped-1", "seen-reply-1", "sent-2", "wrapped-2", "seen-reply-2"]);
+  // A quoting message comes wrapped as a paste from the proxy: it stands once, as it was sent. One with more in it stays.
+  const quoting = (wrapped: string) => [
+    asked("quote", "turn_7", "> Yesterday\n\nWhy?", 1_000), asked("quote-2", "seen-turn-7", wrapped, 5_000), row("because", "seen-turn-7", "Because.", { when: 6_000 }),
+  ];
+  const paste = '<pasted_content id="x1">\n> Yesterday\n\nWhy?\n</pasted_content id="x1">';
+  expect(recordedOnce(quoting(paste)).map((one) => one.key)).toEqual(["quote", "because"]);
+  expect(recordedOnce(quoting(`${paste}\nAnd when?`))).toHaveLength(3);
+  const ownSends = [
+    { ...asked("next", "turn_8", "Next", 1_000), clientMessageId: "lens:nexus:x:1" }, { ...asked("second", "turn_8", "> Yesterday\n\nWhy?", 2_000), clientMessageId: "lens:nexus:x:2" },
+    { ...asked("next-2", "seen-turn-8", "Next", 1_500), clientMessageId: "lens:nexus:x:1" }, { ...asked("third", "seen-turn-8", paste, 3_000), clientMessageId: "lens:nexus:x:3" },
+  ];
+  for (const rows of [ownSends, [...ownSends].reverse()]) {
+    expect(recordedOnce(inputsOnce(rows), rows).map((one) => one.clientMessageId).sort()).toEqual(["lens:nexus:x:1", "lens:nexus:x:2", "lens:nexus:x:3"]);
+  }
+  // Some copies carry the ID of the sent message only as their own.
+  const ownIds = [ownSends[1]!, ownSends[3]!].map(({ clientMessageId, ...one }) => ({ ...one, messageId: clientMessageId }));
+  for (const rows of [ownIds, [...ownIds].reverse()]) expect(recordedOnce(inputsOnce(rows), rows)).toHaveLength(2);
   // The file brings its copies late, one after the other: each still belongs to its own message.
   const late = (["a", "b"] as const).flatMap((name, at) => [["seen-turn-", 1_000 + at * 8_000], ["turn_", 16_000 + at * 8_000]].map(([side, when]) => [
     row(`${side}${name}-q`, `${side}${name}`, `Go ${name}`, { mine: true, when: Number(when), clientMessageId: `lens:nexus:x:${name}` }),

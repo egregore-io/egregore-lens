@@ -118,6 +118,13 @@ export function resolveStripTabSurfaceAtContextEvent(
   const hasPointerCoords = event.clientX !== 0 || event.clientY !== 0;
   const hasStripLayout = rectHasSize(stripRect);
 
+  // What lies under the pointer is the answer. A theme may draw its tabs outside the box of the strip.
+  const pressed = targetEl?.closest<HTMLElement>(RAIL_TAB_SELECTOR);
+  if (hasPointerCoords && pressed && stripEl.contains(pressed) &&
+    pressed.contains(pressed.ownerDocument.elementFromPoint?.(event.clientX, event.clientY) ?? null)) {
+    return surfaces.find((surface) => surface.id === pressed.dataset.paneTabId) ?? null;
+  }
+
   if (hasPointerCoords && hasStripLayout) {
     if (
       event.clientX < stripRect.left ||

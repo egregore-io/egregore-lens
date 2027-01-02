@@ -208,9 +208,11 @@ function OpenCodeKeysSettings({ ui }: { ui: NexusUi }) {
 
 function HostedMcpAccessSettings({
   ui,
+  deco,
   params,
 }: {
   ui: NexusUi;
+  deco: boolean;
   params: SurfaceRenderProps["params"];
 }) {
   const snapshot = useNexusSnapshot(ui.store);
@@ -238,11 +240,12 @@ function HostedMcpAccessSettings({
         intent?.provider ??
         (typeof params.provider === "string" ? params.provider : undefined)
       }
+      requestKey={intent?.requestKey}
       onBack={() => {
         if (
           !openSettingsLink({
             pageId: NEXUS_SETTINGS_PAGE_ID,
-            section: "general",
+            section: deco ? "general" : "gateway",
           })
         ) {
           ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
@@ -333,10 +336,10 @@ export function makeNexusSettings(ui: NexusUi) {
     }
 
     if (params.sectionId === "mcp-access") {
-      return <HostedMcpAccessSettings ui={ui} params={params} />;
+      return <HostedMcpAccessSettings ui={ui} deco={deco} params={params} />;
     }
 
-    if (deco && (params.sectionId === "sessions" || params.sectionId === "activity")) {
+    if (params.sectionId === "sessions" || params.sectionId === "activity") {
       return (
         <NexusDirectory
           ui={ui}
@@ -346,11 +349,11 @@ export function makeNexusSettings(ui: NexusUi) {
       );
     }
 
-    if (deco && params.sectionId === "archived-threads") {
+    if (params.sectionId === "archived-threads") {
       return <ArchivedThreads params={params} updateParams={updateParams} active />;
     }
 
-    if (deco && params.sectionId === "secrets") {
+    if (params.sectionId === "secrets") {
       return (
         <DetailPage data-testid="nexus-settings-secrets">
           <PageHeader
@@ -377,11 +380,11 @@ export function makeNexusSettings(ui: NexusUi) {
       );
     }
 
-    if (deco && params.sectionId === "opencode-keys") {
+    if (params.sectionId === "opencode-keys") {
       return <OpenCodeKeysSettings ui={ui} />;
     }
 
-    if (deco && params.sectionId === "memory-limits") {
+    if (params.sectionId === "memory-limits") {
       return (
         <NexusSettingsView
           key="memory"
@@ -393,7 +396,7 @@ export function makeNexusSettings(ui: NexusUi) {
             if (
               !openSettingsLink({
                 pageId: NEXUS_SETTINGS_PAGE_ID,
-                section: "ram",
+                section: deco ? "ram" : "memory",
               })
             ) {
               ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });

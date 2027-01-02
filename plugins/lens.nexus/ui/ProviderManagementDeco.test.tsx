@@ -517,12 +517,30 @@ describe("ProviderManagementDeco", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "Change" }));
     const input = within(detail).getByLabelText("Address") as HTMLInputElement;
     expect(input.value).toBe("");
-    fireEvent.change(input, {
+    // Untouched blank Save exits without clearing the saved password-protected proxy
+    fireEvent.click(within(detail).getByRole("button", { name: "Save" }));
+    expect(within(detail).queryByRole("dialog", { name: "Own way to the provider" })).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("accounts_set_proxy", expect.anything());
+
+    // Masked paste is rejected
+    fireEvent.click(within(detail).getByRole("button", { name: "Change" }));
+    const retryInput = within(detail).getByLabelText("Address") as HTMLInputElement;
+    fireEvent.change(retryInput, {
       target: { value: "http://proxy-user:•••@proxy.internal:9090" },
     });
     fireEvent.click(within(detail).getByRole("button", { name: "Save" }));
     expect(within(detail).getByRole("alert").textContent).toMatch(/password/i);
     expect(invoke).not.toHaveBeenCalledWith("accounts_set_proxy", expect.anything());
+
+    // Explicit "Use direct" clears the password-protected proxy
+    await act(async () => {
+      fireEvent.click(within(detail).getByRole("button", { name: "Use direct" }));
+      await Promise.resolve();
+    });
+    expect(invoke).toHaveBeenCalledWith("accounts_set_proxy", {
+      id: "acc-codex-tight",
+      proxyUrl: null,
+    });
 
     // Passwordless proxy: seeds current URL and saves port-only edit
     fireEvent.click(screen.getByRole("button", { name: /Studio/i }));

@@ -814,6 +814,21 @@ function AccountDetailContent({
                   >
                     Save
                   </button>
+                  {savedProxy ? (
+                    <button
+                      type="button"
+                      className="nx-pm-btn"
+                      data-size="sm"
+                      disabled={busyKey !== null}
+                      onClick={() => {
+                        setProxyError(null);
+                        setProxyOpen(false);
+                        void actions.setAccountProxy(account.id, null);
+                      }}
+                    >
+                      Use direct
+                    </button>
+                  ) : null}
                 </div>
                 {proxyError ? (
                   <p className="nx-pm-fa" role="alert">

@@ -656,7 +656,9 @@ describe("More in Nexus settings routing and reactive MCP targeting", () => {
     }
   });
 
-  it("renders McpAccessView in classic mode and updates target reactively while mounted (A -> B)", async () => {
+  it("renders McpAccessView in classic mode, resets A -> B -> A via requestKey, and sends Back to gateway", async () => {
+    const settingsLinks = await import("@/ui/features/app-pages/settings/settingsLinks");
+    const openLinkSpy = vi.spyOn(settingsLinks, "openSettingsLink").mockReturnValue(true);
     const { makeNexusSettings } = await import("./components/NexusSettingsSurface");
     const { setPendingMcpAccessIntent } = await import("./nexusSettingsCommands");
     const { ui } = makeMockUi();
@@ -679,26 +681,108 @@ describe("More in Nexus settings routing and reactive MCP targeting", () => {
       return {};
     });
 
-    const Surface = makeNexusSettings(ui);
-    setPendingMcpAccessIntent({ agentId: "a_one", tab: "by-agent", provider: "prov_a" });
-    await act(async () => {
-      render(
-        <Surface
-          params={{ pageId: "plugin:lens.nexus:settings", sectionId: "mcp-access" }}
-          updateParams={vi.fn()}
-          active
-        />,
-      );
-      await Promise.resolve();
-    });
-    expect(screen.getByTestId("nexus-mcp-access-view")).toBeTruthy();
+    try {
+      const Surface = makeNexusSettings(ui);
+      setPendingMcpAccessIntent({ agentId: "a_one", tab: "by-agent", provider: "prov_a" });
+      await act(async () => {
+        render(
+          <Surface
+            params={{ pageId: "plugin:lens.nexus:settings", sectionId: "mcp-access" }}
+            updateParams={vi.fn()}
+            active
+          />,
+        );
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("nexus-mcp-access-view")).toBeTruthy();
+      expect((screen.getByLabelText("Select agent") as HTMLSelectElement).value).toBe("a_one");
 
-    await act(async () => {
-      setPendingMcpAccessIntent({ agentId: "a_two", tab: "by-tool", provider: "prov_b" });
-      await Promise.resolve();
-    });
-    const byToolTab = screen.getByRole("button", { name: "By tool" });
-    expect(byToolTab.getAttribute("aria-current")).toBe("page");
-    expect(screen.getByTestId("nexus-mcp-by-tool")).toBeTruthy();
+      // User manually switches agent to B and tab to By tool
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText("Select agent"), { target: { value: "a_two" } });
+        fireEvent.click(screen.getByRole("button", { name: "By tool" }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "By tool" }).getAttribute("aria-current")).toBe("page");
+      expect(screen.getByTestId("nexus-mcp-by-tool")).toBeTruthy();
+
+      // Re-request A with identical props while mounted — requestKey must reset tab and agent back to A
+      await act(async () => {
+        setPendingMcpAccessIntent({ agentId: "a_one", tab: "by-agent", provider: "prov_a" });
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "By agent" }).getAttribute("aria-current")).toBe("page");
+      expect((screen.getByLabelText("Select agent") as HTMLSelectElement).value).toBe("a_one");
+
+      // Back in Classic mode targets valid Classic section "gateway", never "general"
+      fireEvent.click(screen.getByRole("button", { name: "Nexus" }));
+      expect(openLinkSpy).toHaveBeenCalledWith({
+        pageId: "plugin:lens.nexus:settings",
+        section: "gateway",
+      });
+
+      // Back in Deco mode targets "general"
+      openLinkSpy.mockClear();
+      cleanup();
+      document.documentElement.dataset.lensLayout = "quiet";
+      try {
+        await act(async () => {
+          render(
+            <Surface
+              params={{ pageId: "plugin:lens.nexus:settings", sectionId: "mcp-access" }}
+              updateParams={vi.fn()}
+              active
+            />,
+          );
+          await Promise.resolve();
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Nexus" }));
+        expect(openLinkSpy).toHaveBeenCalledWith({
+          pageId: "plugin:lens.nexus:settings",
+          section: "general",
+        });
+      } finally {
+        delete document.documentElement.dataset.lensLayout;
+      }
+    } finally {
+      openLinkSpy.mockRestore();
+    }
+  });
+
+  it("mounts all six More in Nexus sections in Classic mode without hitting unavailable", async () => {
+    const { makeNexusSettings } = await import("./components/NexusSettingsSurface");
+    const { ui } = makeMockUi();
+    (ui as unknown as { archivedThreadNames: () => string[]; onArchiveChange: () => () => void }).archivedThreadNames = () => [];
+    (ui as unknown as { archivedThreadNames: () => string[]; onArchiveChange: () => () => void }).onArchiveChange = () => () => {};
+    const Surface = makeNexusSettings(ui);
+
+    const cases: Array<{ sectionId: string; testId?: string; text?: RegExp }> = [
+      { sectionId: "sessions", text: /sessions/i },
+      { sectionId: "activity", text: /activity|delegat/i },
+      { sectionId: "archived-threads", testId: "nexus-archived-threads" },
+      { sectionId: "memory-limits", testId: "nexus-settings-memory" },
+      { sectionId: "secrets", testId: "nexus-settings-secrets" },
+      { sectionId: "opencode-keys", testId: "nexus-settings-opencode-keys" },
+    ];
+
+    for (const c of cases) {
+      cleanup();
+      await act(async () => {
+        render(
+          <Surface
+            params={{ pageId: "plugin:lens.nexus:settings", sectionId: c.sectionId }}
+            updateParams={vi.fn()}
+            active
+          />,
+        );
+        await Promise.resolve();
+      });
+      if (c.testId) {
+        expect(screen.getByTestId(c.testId), c.sectionId).toBeTruthy();
+      } else if (c.text) {
+        expect(document.body.textContent, c.sectionId).toMatch(c.text);
+      }
+      expect(document.body.textContent, c.sectionId).not.toMatch(/not available in this build/i);
+    }
   });
 });

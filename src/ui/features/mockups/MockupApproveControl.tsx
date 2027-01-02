@@ -110,7 +110,10 @@ export function MockupApproveControl({
                   aria-label="Ticket"
                   className="mockups-popover-select"
                   id={ticketSelectId}
-                  onChange={(event) => setSelectedTicketId(event.target.value)}
+                  onChange={(event) => {
+                    setSelectedTicketId(event.target.value);
+                    if (error) setError("");
+                  }}
                   value={selectedTicketId}
                 >
                   <option value="">Choose a ticket…</option>

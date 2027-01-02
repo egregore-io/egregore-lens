@@ -121,4 +121,26 @@ describe("MockupApproveControl", () => {
 
     expect((await screen.findByRole("alert")).textContent).toBe("Ticket was updated elsewhere.");
   });
+
+  it("clears a prior approval error when the user chooses a different ticket", async () => {
+    const first = ticket({ id: "item-1", ref: "ITEM-A", title: "First" });
+    const second = ticket({ id: "item-2", ref: "ITEM-B", title: "Second" });
+    const onApprove = vi.fn(async () => {
+      throw new Error("Ticket was updated elsewhere.");
+    });
+    render(
+      <MockupApproveControl
+        {...props({ linkedTicket: null, availableTickets: [first, second], onApprove })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    const select = screen.getByLabelText("Ticket");
+    fireEvent.change(select, { target: { value: "item-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Ticket was updated elsewhere.");
+
+    fireEvent.change(select, { target: { value: "item-2" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

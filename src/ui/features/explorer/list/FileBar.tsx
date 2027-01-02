@@ -36,11 +36,22 @@ export type EditStep = Readonly<{
 export type BarComments = Readonly<{ label: string; count: number; shown: boolean; toggle(): void }>;
 
 function walkMenu(event: KeyboardEvent<HTMLElement>) {
-  if (event.defaultPrevented || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+  if (
+    event.defaultPrevented ||
+    (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End")
+  ) return;
   if ((event.target as HTMLElement).closest("input, textarea")) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-files-menu-row]:not(:disabled)")];
   if (!rows.length) return;
   event.preventDefault();
+  if (event.key === "Home") {
+    rows[0]?.focus();
+    return;
+  }
+  if (event.key === "End") {
+    rows[rows.length - 1]?.focus();
+    return;
+  }
   const at = rows.indexOf(document.activeElement as HTMLButtonElement);
   rows[(at + (event.key === "ArrowDown" ? 1 : rows.length - (at < 0 ? 0 : 1))) % rows.length]?.focus();
 }
@@ -124,7 +135,10 @@ function PathField({ path, onSubmit, onLeave }: {
           event.stopPropagation();
           onLeave(true);
         }}
-        onBlur={() => onLeave(false)}
+        onBlur={() => {
+          // Another window came in front: what was typed waits.
+          if (document.hasFocus()) onLeave(false);
+        }}
       />
       {problem ? <span id={problemId} role="alert">{problem}</span> : null}
     </form>

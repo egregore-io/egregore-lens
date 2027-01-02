@@ -364,4 +364,29 @@ describe("the bar of the Files pane", () => {
     fireEvent.click(screen.getByRole("button", { name: "New file" }));
     expect(rail.bar!.onNew).toHaveBeenCalledOnce();
   });
+
+  it("supports Home and End navigation in Files menus and keeps PathField open on window blur", () => {
+    show();
+    more();
+    const menu = screen.getByRole("dialog", { name: "More" });
+    const rows = [...menu.querySelectorAll<HTMLButtonElement>("[data-files-menu-row]:not(:disabled)")];
+    expect(rows.length).toBeGreaterThan(2);
+    rows[1]!.focus();
+    fireEvent.keyDown(rows[1]!, { key: "End" });
+    expect(document.activeElement).toBe(rows[rows.length - 1]);
+    fireEvent.keyDown(rows[rows.length - 1]!, { key: "Home" });
+    expect(document.activeElement).toBe(rows[0]);
+    fireEvent.keyDown(menu, { key: "Escape" });
+
+    fireEvent.click(bar().getByRole("button", { name: "Full path" }));
+    const pathInput = screen.getByRole("textbox", { name: "Full path" }) as HTMLInputElement;
+    fireEvent.change(pathInput, { target: { value: "/repo/docs/draft.txt" } });
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    try {
+      fireEvent.blur(pathInput);
+      expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Full path" }).value).toBe("/repo/docs/draft.txt");
+    } finally {
+      hasFocus.mockRestore();
+    }
+  });
 });

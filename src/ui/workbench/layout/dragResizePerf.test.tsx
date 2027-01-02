@@ -469,12 +469,19 @@ describe("drag/resize/floating-chat perf invariants", () => {
 
       fireEvent.keyDown(handle, { key: "ArrowRight" });
       expect(onResizeRatio).toHaveBeenLastCalledWith(0.45);
+      expect(handle.getAttribute("aria-valuenow")).toBe("45");
       fireEvent.keyDown(handle, { key: "ArrowLeft" });
       expect(onResizeRatio).toHaveBeenLastCalledWith(0.35);
+      expect(handle.getAttribute("aria-valuenow")).toBe("35");
       fireEvent.keyDown(handle, { key: "Home" });
       expect(onResizeRatio).toHaveBeenLastCalledWith(0.2);
+      expect(handle.getAttribute("aria-valuenow")).toBe("20");
       fireEvent.keyDown(handle, { key: "End" });
       expect(onResizeRatio).toHaveBeenLastCalledWith(0.8);
+      expect(handle.getAttribute("aria-valuenow")).toBe("80");
+      onResizeRatio.mockReturnValueOnce(false);
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(handle.getAttribute("aria-valuenow")).toBe("80");
       fireEvent.keyDown(handle, { key: "Enter" });
       expect(onDoubleClick).toHaveBeenCalledTimes(1);
     });

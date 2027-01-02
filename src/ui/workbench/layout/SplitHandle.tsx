@@ -1,6 +1,8 @@
 import {
+  useCallback,
   useEffect,
   useRef,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -31,9 +33,48 @@ export function SplitHandle({
   /** Shows where to take hold, also at rest. */
   grip?: boolean;
 }) {
+  const handleRef = useRef<HTMLDivElement | null>(null);
   const rafId = useRef<number | null>(null);
   const draggingRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const [valueNow, setValueNow] = useState(50);
+
+  const readCurrentRatio = useCallback((handle: HTMLElement): number => {
+    const container = handle.parentElement;
+    if (!container) return 0.5;
+    const prevEl = handle.previousElementSibling;
+    const rect = container.getBoundingClientRect();
+    const handleRect = handle.getBoundingClientRect();
+    const mirrored = Boolean(
+      axis === "row" &&
+        prevEl instanceof HTMLElement &&
+        prevEl.classList.contains("lens-tiled-rail") &&
+        prevEl.getBoundingClientRect().left > handleRect.left,
+    );
+    if (axis === "row" && rect.width > 0) {
+      const raw = (handleRect.left - rect.left) / rect.width;
+      return Math.min(0.98, Math.max(0.02, mirrored ? 1 - raw : raw));
+    }
+    if (axis === "column" && rect.height > 0) {
+      return Math.min(0.98, Math.max(0.02, (handleRect.top - rect.top) / rect.height));
+    }
+    return 0.5;
+  }, [axis]);
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    const container = handle?.parentElement;
+    if (!handle || !container) return;
+    const sync = () => {
+      const next = Math.round(readCurrentRatio(handle) * 100);
+      setValueNow((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [readCurrentRatio]);
 
   useEffect(() => {
     return () => {
@@ -213,6 +254,8 @@ export function SplitHandle({
         if (onResizeRatio(finalRatio) === false) {
           if (prevEl) prevEl.style.flex = prevFlex;
           if (nextEl) nextEl.style.flex = nextFlex;
+        } else {
+          setValueNow(Math.round(finalRatio * 100));
         }
         notifyEdgeMoved(false);
       }
@@ -280,7 +323,6 @@ export function SplitHandle({
     const container = handle.parentElement;
     if (!container) return;
     const prevEl = handle.previousElementSibling;
-    const rect = container.getBoundingClientRect();
     const handleRect = handle.getBoundingClientRect();
     const mirrored = Boolean(
       axis === "row" &&
@@ -288,16 +330,7 @@ export function SplitHandle({
         prevEl.classList.contains("lens-tiled-rail") &&
         prevEl.getBoundingClientRect().left > handleRect.left,
     );
-    const current = (() => {
-      if (axis === "row" && rect.width > 0) {
-        const raw = (handleRect.left - rect.left) / rect.width;
-        return Math.min(0.98, Math.max(0.02, mirrored ? 1 - raw : raw));
-      }
-      if (axis === "column" && rect.height > 0) {
-        return Math.min(0.98, Math.max(0.02, (handleRect.top - rect.top) / rect.height));
-      }
-      return 0.5;
-    })();
+    const current = readCurrentRatio(handle);
     const step = event.shiftKey ? 0.1 : 0.05;
     const dir = event.key === increaseKey ? 1 : -1;
     const next =
@@ -308,16 +341,22 @@ export function SplitHandle({
           : Math.round(Math.min(0.98, Math.max(0.02, current + (mirrored ? -dir : dir) * step)) * 1000) / 1000;
     event.preventDefault();
     event.stopPropagation();
-    onResizeRatio(next);
+    if (onResizeRatio(next) !== false) {
+      setValueNow(Math.round(next * 100));
+    }
   };
 
   return (
     <div
+      ref={handleRef}
       className={`lens-tile-split-handle lens-tile-split-handle-${axis}`}
       data-grip={grip ? "" : undefined}
       role="separator"
       aria-label={axis === "row" ? "Resize horizontal panes" : "Resize vertical panes"}
       aria-orientation={axis === "row" ? "vertical" : "horizontal"}
+      aria-valuemin={2}
+      aria-valuemax={98}
+      aria-valuenow={valueNow}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}

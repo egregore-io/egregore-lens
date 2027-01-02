@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -143,5 +145,51 @@ describe("RailRegion", () => {
     expect(markup).toContain('role="separator"');
     expect(markup).toContain('data-pane="files"');
     expect(markup).toContain('data-pane="outline"');
+  });
+
+  it("keeps a single roving tab stop and restores focus to a surviving tab after Delete close", () => {
+    function Harness() {
+      const [panes, setPanes] = useState([
+        { surfaceId: "files", title: "Files", closable: true },
+        { surfaceId: "logs", title: "Logs", closable: true },
+        { surfaceId: "notes", title: "Notes", closable: true },
+      ]);
+      const [activePaneId, setActivePaneId] = useState("logs");
+      const contract = buildRailContract({
+        id: "right",
+        label: "Rail",
+        composition: {
+          kind: "tabs",
+          panes,
+          activePaneId,
+          paneChrome: "tabs",
+          backdrop: "framed",
+        },
+        header,
+        regionChrome: { safeAreaClassName: "lens-region-header-offset", title: "Rail" },
+        controls: "tabs",
+        capabilities,
+        actions: {
+          focusPane: (id) => setActivePaneId(id),
+          closePane: (id) => {
+            setPanes((prev) => {
+              const next = prev.filter((pane) => pane.surfaceId !== id);
+              if (activePaneId === id && next[0]) setActivePaneId(next[0].surfaceId);
+              return next;
+            });
+          },
+        },
+      });
+      return <RailRegion contract={contract} renderPane={(pane) => <div>{pane.title}</div>} />;
+    }
+
+    const view = render(<Harness />);
+    const tabs = view.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
+    tabs[1]!.focus();
+    fireEvent.keyDown(tabs[1]!, { key: "Delete" });
+    const remaining = view.getAllByRole("tab");
+    expect(remaining).toHaveLength(2);
+    expect(document.activeElement).toBe(remaining[1]);
   });
 });

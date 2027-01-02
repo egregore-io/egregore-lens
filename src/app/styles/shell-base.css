@@ -615,6 +615,7 @@
 
   .lens-header-side-tabs .lens-button[role="tab"] .lens-header-pane-tab-label {
     max-inline-size: 100%;
+    min-block-size: 24px;
     overflow: hidden;
   }
 

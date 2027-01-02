@@ -812,7 +812,7 @@ test("unavailable surface, pane, and extension fallbacks state why they cannot o
       id: "surf_missing_ext",
       kind: "extension",
       title: "Uninstalled plugin",
-      closePolicy: "closable",
+      closePolicy: "close-leaf",
       regionAffinity: "right",
       extensionId: "plugin.missing",
       extensionSurfaceId: "panel",
@@ -829,7 +829,10 @@ test("unavailable surface, pane, and extension fallbacks state why they cannot o
   const missingPane: WorkbenchPane = {
     id: "pane_missing",
     kind: "extension",
+    slot: "main",
+    chrome: "main",
     title: "Missing pane",
+    active: true,
     extensionId: "plugin.missing",
     extensionSurfaceId: "drawer",
   };

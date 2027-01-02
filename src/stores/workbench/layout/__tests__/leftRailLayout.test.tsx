@@ -84,8 +84,11 @@ describe("left rail panes and railShell chrome unified inside LayoutStore", () =
     ).toBe(true);
     expect(capturedWindows!.slots.left).toBe(capturedLayout!.state.regions.left.leftPanes);
     expect(capturedWindows!.activePaneId).toBe("left-nav-test");
+    const afterOpen = JSON.parse(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY)!);
+    expect(afterOpen.regions.left.leftPanes?.find((p: { id: string }) => p.id === "left-nav-test")?.title).toBe("Test Nav");
 
     // Updating params through WindowPort delegates directly to LayoutStore.
+    // Same-ID pane edits stay debounced rather than persisting synchronously.
     act(() => {
       capturedWindows!.updatePaneParams("left-nav-test", { section: "b" }, { title: "Test Nav B" });
     });
@@ -94,20 +97,28 @@ describe("left rail panes and railShell chrome unified inside LayoutStore", () =
     );
     expect(updated?.params).toEqual({ section: "b" });
     expect(updated?.title).toBe("Test Nav B");
+    const afterParamEdit = JSON.parse(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY)!);
+    expect(afterParamEdit.regions.left.leftPanes?.find((p: { id: string }) => p.id === "left-nav-test")?.title).toBe("Test Nav");
 
-    // RailShell mutations flow into LayoutStore without writing the retired legacy key.
+    // RailShell mutations flow into LayoutStore and persist immediately without writing the retired legacy key.
     act(() => {
       activateRailDomain("agents");
     });
     expect(capturedLayout!.state.regions.left.railDomain).toBe("agents");
     expect(capturedLayout!.state.regions.left.chromeMode).toBe("expanded");
     expect(capturedRail).toEqual({ mode: "expanded", domain: "agents" });
+    const afterDomain = JSON.parse(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY)!);
+    expect(afterDomain.regions.left.railDomain).toBe("agents");
+    expect(afterDomain.regions.left.chromeMode).toBe("expanded");
 
     act(() => {
       setRailShellMode("spine");
     });
     expect(capturedLayout!.state.regions.left.chromeMode).toBe("spine");
     expect(capturedRail).toEqual({ mode: "spine", domain: "agents" });
+    const afterSpine = JSON.parse(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY)!);
+    expect(afterSpine.regions.left.chromeMode).toBe("spine");
+    expect(afterSpine.regions.left.railDomain).toBe("agents");
 
     // Wait past the 250ms LayoutStore persistence debounce and prove ONLY the unified layout and surface-state keys are written.
     await act(async () => {

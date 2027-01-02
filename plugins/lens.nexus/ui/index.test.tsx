@@ -889,6 +889,8 @@ describe("dashboard", () => {
       responses:{...CONNECTED,threads:{threads:[{name:"core-leads",members:["principal","integrator"],lastAt:123}]}}
     });
     plugin.activate(ctx);
+    bound.commands.get("open-dashboard")!();
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agents", {}, { title: "Agents" });
     const Dashboard=bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={()=>{}} active />);
     await screen.findByTestId("nexus-agents");
@@ -896,6 +898,59 @@ describe("dashboard", () => {
     expect(screen.queryByRole("button",{name:"Open inbox"})).toBeNull();
     rerender(<Dashboard params={{view:"manager"}} updateParams={()=>{}} active />);
     expect(await screen.findByTestId("nexus-manager-view")).toBeTruthy();
+  });
+
+  it("keeps offline, signed-out, and empty home states when opened via nexus-agents", async () => {
+    // Disconnected with no saved data -> OfflineHome with Try again
+    {
+      const { ctx, bound } = fakeCtx({
+        identity: { name: "Principal" },
+        responses: {
+          ...CONNECTED,
+          status: { configured: true, connected: false, gatewayUrl: "http://g", error: "unreachable" },
+        },
+      });
+      plugin.activate(ctx);
+      const Agents = bound.surfaces.get("nexus-agents")!;
+      render(<Agents params={{}} updateParams={() => {}} active />);
+      expect(await screen.findByTestId("nexus-home-offline")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      cleanup();
+    }
+    // Connected, signed out -> ReadOnlyHome with Sign in and Keep reading
+    {
+      const { ctx, bound } = fakeCtx({
+        identity: { name: "Principal" },
+        responses: {
+          ...CONNECTED,
+          status: { ...CONNECTED.status, writeAuthenticated: false },
+        },
+      });
+      plugin.activate(ctx);
+      const Agents = bound.surfaces.get("nexus-agents")!;
+      render(<Agents params={{}} updateParams={() => {}} active />);
+      expect(await screen.findByTestId("nexus-home-read-only")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Keep reading" }));
+      expect(await screen.findByTestId("nexus-agents")).toBeTruthy();
+      cleanup();
+    }
+    // Connected, empty -> FirstConversationHome
+    {
+      const { ctx, bound } = fakeCtx({
+        identity: { name: "Principal" },
+        responses: {
+          ...CONNECTED,
+          members: { members: [] },
+          threads: { threads: [] },
+        },
+      });
+      plugin.activate(ctx);
+      const Agents = bound.surfaces.get("nexus-agents")!;
+      render(<Agents params={{}} updateParams={() => {}} active />);
+      expect(await screen.findByTestId("nexus-home-empty")).toBeTruthy();
+      expect(screen.getByRole("heading", { level: 1, name: "Your first conversation" })).toBeTruthy();
+    }
   });
 
   it("opens the global Loops view and the Nexus rail", async () => {

@@ -66,6 +66,43 @@ it("shows the not-available state when the probe command is missing, and saves a
   fireEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
   expect(openSurface).not.toHaveBeenCalledWith("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
   expect(screen.getByTestId("nexus-setup")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("nexus-setup-passkey"));
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  expect(openSurface).toHaveBeenCalledWith("nexus", { view: "devices", page: "signup" }, { title: "Nexus" });
+  expect(onDevices).toHaveBeenCalledTimes(1);
+});
+
+it("does not queue the sign-in wizard when clicking Reconnect while offline", () => {
+  let connected = false;
+  const listeners = new Set<() => void>();
+  const openSurface = vi.fn();
+  const ui = {
+    ctx: { backend: { invoke: vi.fn(async () => ({ node: null, links: [] })) }, nav: { openSurface } },
+    store: {
+      getSnapshot: () => ({
+        members: [],
+        threads: [],
+        runtimes: [],
+        gatewayOffline: !connected,
+        status: { configured: true, connected, gatewayUrl: "http://127.0.0.1:4197" },
+      }),
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    },
+    suggestedIdentityName: () => null,
+    completeFirstBoot: vi.fn().mockResolvedValue(null),
+  } as unknown as NexusUi;
+  const { rerender } = render(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  const reconnect = screen.getByRole("button", { name: /Reconnect/ });
+  expect((reconnect as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(reconnect);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  connected = true;
+  for (const cb of listeners) cb();
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
 });
 
 it("shows the offline lead and tells local from remote Gateways", () => {

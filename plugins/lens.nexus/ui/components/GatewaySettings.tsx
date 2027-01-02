@@ -82,8 +82,8 @@ export function GatewaySettings({
     setAddress((prev) => (prev ? prev : current ?? ""));
   }, [current]);
   useEffect(() => {
-    if (writeAuthenticated) setSignInOpen(false);
-  }, [writeAuthenticated]);
+    if (writeAuthenticated || snapshot.gatewayOffline) setSignInOpen(false);
+  }, [writeAuthenticated, snapshot.gatewayOffline]);
 
   const target = mode === "auto" ? current : address.trim();
   const runTest = async () => {
@@ -125,7 +125,10 @@ export function GatewaySettings({
       }`
     : "Lens keeps trying. Check the address below.";
   const openLinks = () => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" });
-  const signIn = () => setSignInOpen(true);
+  const signIn = () => {
+    if (snapshot.gatewayOffline) return;
+    setSignInOpen(true);
+  };
   const signInWizard =
     signInOpen && !snapshot.gatewayOffline ? (
       <Wizard
@@ -133,7 +136,11 @@ export function GatewaySettings({
         onDismiss={() => setSignInOpen(false)}
         onSetUpPasskey={() => {
           setSignInOpen(false);
-          onDevices();
+          ui.ctx.nav.openSurface(
+            "nexus",
+            { view: "devices", page: "signup" },
+            { title: "Nexus" },
+          );
         }}
       />
     ) : null;
@@ -170,7 +177,7 @@ export function GatewaySettings({
         <RowGroup title="Also here" rowId="options">
           <SettingLine label="Remote access" hint="Phones and browsers." lead={<Smartphone />} onOpen={onDevices} />
           <SettingLine label="Linked computers" hint="Other computers that run Nexus." lead={<Network />} onOpen={openLinks} />
-          <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={signIn} />
+          <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={snapshot.gatewayOffline ? undefined : signIn} />
         </RowGroup>
         {signInWizard}
       </div>
@@ -301,6 +308,7 @@ export function GatewaySettings({
             leading={<LogIn size={17} aria-hidden="true" />}
             title="Reconnect"
             subtitle="Sign in to send messages"
+            disabled={Boolean(snapshot.gatewayOffline)}
             chevron
             onClick={signIn}
           />

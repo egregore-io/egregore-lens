@@ -365,7 +365,9 @@ export function ProjectsRail({
     activeMainSurface.extensionId === "lens.nexus" &&
     (activeMainSurface.extensionSurfaceId === "nexus-agents" ||
       (activeMainSurface.extensionSurfaceId === "nexus" &&
-        activeMainSurface.params?.view === "agents"));
+        (!activeMainSurface.params?.view ||
+          activeMainSurface.params.view === "dashboard" ||
+          activeMainSurface.params.view === "agents")));
 
   const openJobsPage = () => {
     finishNarrowNav();

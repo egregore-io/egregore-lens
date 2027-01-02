@@ -515,6 +515,113 @@ export function makeDashboard(ui: NexusUi) {
   };
 }
 
+/**
+ * The Agents surface with all home states (offline, read-only sign-in, empty
+ * first conversation, and first-boot sign-in wizard). Every desktop entry point
+ * (rail, open-dashboard command, back buttons, saved nexus tabs) routes here.
+ */
+export function AgentsHome({
+  ui,
+  signInParam = false,
+}: {
+  ui: NexusUi;
+  signInParam?: boolean;
+}) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const deco = useQuietLayout();
+  useIdentityVersion(ui);
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [keepReading, setKeepReading] = useState(false);
+  const openView = (nextParams: Record<string, string>) => {
+    if (nextParams.view === "settings" && !nextParams.model && ui.ctx.nav.openSettings?.("settings", nextParams.section)) return;
+    ui.ctx.nav.openSurface("nexus", nextParams, { title: "Nexus" });
+  };
+  useEffect(() => {
+    if (snapshot.status == null || (!snapshot.gatewayOffline && snapshot.status.connected !== false)) {
+      void ui.store.refresh();
+    }
+  }, []);
+  const writeAuthenticated = snapshot.status?.writeAuthenticated === true;
+  useEffect(() => {
+    if (writeAuthenticated) setSignInOpen(false);
+  }, [writeAuthenticated]);
+  useEffect(() => {
+    if (signInParam && !snapshot.gatewayOffline) setSignInOpen(true);
+  }, [signInParam, snapshot.gatewayOffline]);
+  useEffect(() => {
+    if (snapshot.gatewayOffline) setSignInOpen(false);
+  }, [snapshot.gatewayOffline]);
+
+  const agents = agentMembers(snapshot.members, snapshot.runtimes);
+  const archived = ui.archivedThreadNames?.();
+  const liveThreads = snapshot.threads.filter((t) => !archived?.has(t.name));
+  const wizard =
+    !snapshot.gatewayOffline && (ui.showFirstBootWizard() || signInOpen) ? (
+      <Wizard
+        ui={ui}
+        onDismiss={() => {
+          setSignInOpen(false);
+          ui.dismissFirstBoot();
+        }}
+        onSetUpPasskey={() => {
+          setSignInOpen(false);
+          ui.dismissFirstBoot();
+          openView({ view: "devices", page: "signup" });
+        }}
+      />
+    ) : null;
+  const state = homeState({
+    offline:
+      !snapshot.gatewayOffline &&
+      snapshot.status != null &&
+      !snapshot.status.connected,
+    connected: snapshot.status?.connected === true,
+    writeAuthenticated,
+    keepReading,
+    agents: agents.length,
+    channels: liveThreads.length,
+    loading: snapshot.loading,
+  });
+  if (state === "offline")
+    return (
+      <OfflineHome
+        onCheckConnection={() => openView({ view: "settings", section: "gateway" })}
+        onSavedMessages={() => openView({ view: "sessions" })}
+        onTryAgain={() => ui.store.refresh()}
+      />
+    );
+  if (state === "read-only")
+    return (
+      <>
+        {wizard}
+        <ReadOnlyHome
+          onSignIn={() => {
+            if (!snapshot.gatewayOffline) setSignInOpen(true);
+          }}
+          onKeepReading={() => setKeepReading(true)}
+        />
+      </>
+    );
+  if (state === "empty")
+    return (
+      <>
+        {wizard}
+        <FirstConversationHome
+          ui={ui}
+          onNewChat={deco ? () => openView({ view: "new-agent" }) : undefined}
+          onConnectGateway={() => openView({ view: "settings", section: "gateway" })}
+          onAcceptInvite={() => openView({ view: "links" })}
+        />
+      </>
+    );
+  return (
+    <>
+      {wizard}
+      <AgentsView ui={ui} />
+    </>
+  );
+}
+
 /** Five of them stand beside each other on the phone. */
 const PHONE_WORD: Record<string, string> = { loops: "Jobs", harnesses: "Programs" };
 

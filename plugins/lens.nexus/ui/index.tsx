@@ -488,13 +488,13 @@ const plugin: LensPlugin = {
       async () => (await import("./components/Dashboard")).makeDashboard(ui),
     ));
     ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
-      const { AgentsView } = await import("./components/AgentDirectory");
+      const { AgentsHome } = await import("./components/Dashboard");
       return function AgentsWindow({ inMain = true, close }: SurfaceRenderProps) {
         const beside = useMemo(() => (inMain ? null : (agentKey: string) => {
           openAgentChatBeside(ui, agentKey);
           close?.();
         }), [inMain, close]);
-        return <AgentChatBeside.Provider value={beside}><AgentsView ui={ui} /></AgentChatBeside.Provider>;
+        return <AgentChatBeside.Provider value={beside}><AgentsHome ui={ui} /></AgentChatBeside.Provider>;
       };
     }));
     ctx.surfaces.bind("nexus-channels", deferredSurface(

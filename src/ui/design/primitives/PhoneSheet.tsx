@@ -110,6 +110,11 @@ export function PhoneSheet({ label, subtitle, mark, onClose, children, sheetGest
         {...sheetGesture} onClick={event => { event.stopPropagation(); onClose(); }} />
       <Dialog.Content ref={contentRef} tabIndex={-1} {...useThemeScopeProps()} className="lens-phone-sheet" aria-modal="true" data-phone-history-overlay="" data-tall={tall || undefined} data-at={place}
         aria-describedby={undefined} {...sheetGesture} {...drag}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) {
+            event.preventDefault();
+          }
+        }}
         onPointerDownOutside={event => event.preventDefault()}
         onClick={event => event.stopPropagation()} onPointerDown={event => { event.stopPropagation(); drag.onPointerDown(event); }}
         onKeyDown={handleKeyDown}>

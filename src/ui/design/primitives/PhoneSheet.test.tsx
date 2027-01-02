@@ -107,3 +107,11 @@ it("traps Tab and Shift+Tab focus inside the sheet and restores previous focus o
   expect(document.activeElement).toBe(trigger);
   trigger.remove();
 });
+
+it("ignores Escape during IME composition and dismisses on plain Escape", () => {
+  const { dialog, close } = sheet();
+  fireEvent.keyDown(dialog, { key: "Escape", isComposing: true, keyCode: 229 });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});

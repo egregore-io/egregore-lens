@@ -609,3 +609,53 @@ describe("CommandPalette legacy entries with the switch", () => {
     expect(labels.some((label) => label.includes("Switch profile"))).toBe(false);
   });
 });
+
+describe("CommandPalette keyboard and combobox semantics", () => {
+  it("exposes combobox/listbox roles, jumps with Home/End, and ignores Enter during IME composition", () => {
+    const runFirst = vi.fn();
+    const runLast = vi.fn();
+    registerPaletteItemSource("lens.nexus", {
+      getSnapshot: () => [
+        { id: "agent:aaa", kind: "person", label: "aaa", run: runFirst },
+        { id: "agent:zzz", kind: "person", label: "zzz", run: runLast },
+      ],
+      subscribe: () => () => {},
+    });
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+    const input = screen.getByRole("combobox", { name: "Command palette" });
+    const listbox = screen.getByRole("listbox", { name: "Commands" });
+    expect(input.getAttribute("aria-controls")).toBe(listbox.id);
+
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBeGreaterThanOrEqual(2);
+    for (const option of options) {
+      expect(option.tabIndex).toBe(-1);
+    }
+    fireEvent.keyDown(input, { key: "End" });
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    // Modified Home/End and composing navigation stay with the input.
+    const shiftHome = new KeyboardEvent("keydown", { key: "Home", shiftKey: true, cancelable: true, bubbles: true });
+    fireEvent(input, shiftHome);
+    expect(shiftHome.defaultPrevented).toBe(false);
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    const composingHome = new KeyboardEvent("keydown", { key: "Home", isComposing: true, keyCode: 229, cancelable: true, bubbles: true });
+    fireEvent(input, composingHome);
+    expect(composingHome.defaultPrevented).toBe(false);
+    expect(options[options.length - 1]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "Home" });
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+
+    const shiftEnd = new KeyboardEvent("keydown", { key: "End", shiftKey: true, cancelable: true, bubbles: true });
+    fireEvent(input, shiftEnd);
+    expect(shiftEnd.defaultPrevented).toBe(false);
+    expect(options[0]!.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(closeMock).not.toHaveBeenCalled();
+    expect(runFirst).not.toHaveBeenCalled();
+    expect(runLast).not.toHaveBeenCalled();
+  });
+});

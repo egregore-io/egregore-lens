@@ -2,6 +2,7 @@ import { humanSessionName } from "@/lib/humanLabels";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -253,6 +254,10 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
     [close],
   );
 
+  const listboxId = useId();
+  const activeOptionId =
+    activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined;
+
   return (
     <ModalDialog
       overlay={false}
@@ -265,6 +270,12 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           <Search className="lens-shell-palette-search-icon u-shrink-0" />
           <Input
             ref={inputRef}
+            role="combobox"
+            aria-label="Command palette"
+            aria-autocomplete="list"
+            aria-expanded={commands.length > 0}
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
             value={query}
             placeholder={egregoreChatEnabled
               ? "Type a command, person, channel, or session…"
@@ -276,6 +287,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
               setSelection({ mode: "auto" });
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "ArrowDown") {
                 event.preventDefault();
                 if (commands.length === 0) return;
@@ -292,6 +304,26 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
                     ? commands.length - 1
                     : Math.max(activeIndex - 1, 0);
                 setSelection({ mode: "explicit", id: commands[prevIndex]!.id });
+              } else if (
+                event.key === "Home" &&
+                !event.shiftKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.altKey
+              ) {
+                if (commands.length === 0) return;
+                event.preventDefault();
+                setSelection({ mode: "explicit", id: commands[0]!.id });
+              } else if (
+                event.key === "End" &&
+                !event.shiftKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.altKey
+              ) {
+                if (commands.length === 0) return;
+                event.preventDefault();
+                setSelection({ mode: "explicit", id: commands[commands.length - 1]!.id });
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 if (activeIndex < 0) return;
@@ -303,7 +335,13 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             esc
           </kbd>
         </div>
-        <div ref={listRef} className="lens-shell-palette-list">
+        <div
+          ref={listRef}
+          id={listboxId}
+          role="listbox"
+          aria-label="Commands"
+          className="lens-shell-palette-list"
+        >
           {commands.length === 0 ? (
             <EmptyState
               data-testid="palette-empty"
@@ -319,7 +357,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
               return (
                 <button
                   key={command.id}
+                  id={`${listboxId}-opt-${index}`}
                   type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === activeIndex}
                   data-active={index === activeIndex ? "true" : "false"}
                   data-palette-kind={command.kind}
                   data-testid="palette-item"

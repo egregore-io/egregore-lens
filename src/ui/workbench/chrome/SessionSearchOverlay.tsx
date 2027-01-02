@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -94,6 +95,12 @@ export function SessionSearchOverlay({
     [close, navigation],
   );
 
+  const listboxId = useId();
+  const activeOptionId =
+    results.length > 0 && activeIndex >= 0
+      ? `${listboxId}-opt-${activeIndex}`
+      : undefined;
+
   return (
     <ModalDialog
       overlay={false}
@@ -106,6 +113,12 @@ export function SessionSearchOverlay({
         <Search className="lens-shell-palette-search-icon u-shrink-0" />
         <Input
           ref={inputRef}
+          role="combobox"
+          aria-label="Search conversations"
+          aria-autocomplete="list"
+          aria-expanded={results.length > 0}
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
           value={query}
           placeholder="Search conversations by title, provider, profile, project, or id..."
           data-testid="session-search-input"
@@ -115,14 +128,37 @@ export function SessionSearchOverlay({
             setActiveIndex(0);
           }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
+              if (results.length === 0) return;
               setActiveIndex((current) =>
                 Math.min(current + 1, results.length - 1),
               );
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
+              if (results.length === 0) return;
               setActiveIndex((current) => Math.max(current - 1, 0));
+            } else if (
+              event.key === "Home" &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
+              if (results.length === 0) return;
+              event.preventDefault();
+              setActiveIndex(0);
+            } else if (
+              event.key === "End" &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
+              if (results.length === 0) return;
+              event.preventDefault();
+              setActiveIndex(results.length - 1);
             } else if (event.key === "Enter") {
               event.preventDefault();
               openSession(results[activeIndex]);
@@ -131,7 +167,13 @@ export function SessionSearchOverlay({
         />
         <kbd className="lens-shell-palette-kbd u-shrink-0">esc</kbd>
       </div>
-      <div ref={listRef} className="lens-shell-palette-list">
+      <div
+        ref={listRef}
+        id={listboxId}
+        role="listbox"
+        aria-label="Matching conversations"
+        className="lens-shell-palette-list"
+      >
         {loading ? (
           <LoadingPlaceholder
             className="lens-shell-palette-empty"
@@ -153,7 +195,11 @@ export function SessionSearchOverlay({
             return (
               <button
                 key={session.id}
+                id={`${listboxId}-opt-${index}`}
                 type="button"
+                role="option"
+                tabIndex={-1}
+                aria-selected={index === activeIndex}
                 data-active={index === activeIndex ? "true" : "false"}
                 data-testid="session-search-result"
                 className="lens-shell-palette-item lens-session-search-item"

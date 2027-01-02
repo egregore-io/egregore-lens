@@ -564,19 +564,38 @@ function turnContents(turns: readonly RenderedTurn[]): TurnContents {
   return { answer, asked: plainWords(asked.join(" ")), calls, messages, shortened };
 }
 
-/** Whether a saved turn is the held one. Steps may stand between the parts of an answer on one side only. */
+/** The IDs Nexus gives a message it finds in the program's own file. They tell nothing about which one was sent. */
+const FOUND_IN_FILE = /^(?:claude|codex|agy)_user[:_]/;
+const LONG_ENOUGH = 80;
+
+/** Whether a saved turn is the held one, with every word and step of it. */
 function holds(saved: TurnContents, held: TurnContents, sameTime: boolean): boolean {
+  const sent = (contents: TurnContents) => [...contents.messages].filter((id) => !FOUND_IN_FILE.test(id));
+  const heldSent = sent(held);
+  const savedSent = sent(saved);
+  if (heldSent.length && savedSent.length && !heldSent.some((id) => savedSent.includes(id))) return false;
+  if ([...held.calls].some((id) => !saved.calls.has(id))) return false;
+  // Steps may stand between the parts of an answer on one side only.
   const forms = (contents: TurnContents) => ["", " "].map((gap) => plainWords(contents.answer.join(gap)));
   const savedForms = forms(saved);
   const heldForms = forms(held);
-  const heldAnswered = heldForms[0] !== "";
-  if (heldAnswered && savedForms[0] === "") return false;
-  if ([...held.calls].some((id) => saved.calls.has(id))) return true;
-  if ([...held.messages].some((id) => saved.messages.has(id)) && (!held.calls.size || saved.calls.size)) return true;
-  if (!sameTime || held.calls.size) return false;
-  if (!heldAnswered) return held.asked !== "" && held.asked === saved.asked;
-  if (held.asked && saved.asked && !held.asked.includes(saved.asked) && !saved.asked.includes(held.asked)) return false;
-  return heldForms.some((text) => savedForms.some((other) => text === other || (saved.shortened && text.startsWith(other))));
+  const answered = heldForms[0] !== "";
+  const whole = heldForms.some((text) => savedForms.some((other) =>
+    text === other || (saved.shortened && other !== "" && text.startsWith(other))));
+  if (held.calls.size || [...held.messages].some((id) => saved.messages.has(id))) {
+    // The held copy of a long turn can lack its beginning or its end.
+    return !answered || whole || heldForms.some((text) => savedForms.some((other) => other.startsWith(text))) ||
+      held.answer.map(plainWords).every((text) => !text || saved.answer.some((other) => plainWords(other) === text) ||
+        (text.length >= LONG_ENOUGH && savedForms.some((other) => other.includes(text))));
+  }
+  if (!sameTime) return false;
+  if (!answered) return held.asked !== "" && held.asked === saved.asked;
+  // The proxy sees the question with what the program wrapped around it, and a Nexus message written in another way.
+  const brought = (asked: string) => [...asked.matchAll(/<nexus (?:[^<>]*? )?id="([^"]+)"/g)].map((found) => found[1]);
+  const known = new Set(brought(saved.asked));
+  if (held.asked && saved.asked && !held.asked.includes(saved.asked) && !saved.asked.includes(held.asked) &&
+      !brought(held.asked).some((id) => known.has(id))) return false;
+  return whole;
 }
 
 export class BridgeChatReader {

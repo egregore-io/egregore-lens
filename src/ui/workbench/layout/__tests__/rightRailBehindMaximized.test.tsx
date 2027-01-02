@@ -6,6 +6,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
+import { useSurfaceVisible } from "../surfaceVisibility";
 import { TiledLayout } from "../TiledLayout";
 
 //: with the chat expanded, the Files rail's toolbar painted
@@ -21,6 +22,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function Pane({ id, title }: { id: string; title: string }) {
+  return <div data-pane={id} data-seen={useSurfaceVisible()}>{title}</div>;
+}
+
 function mount() {
   const ids = createIdFactory();
   const base = createDefaultLayout(ids);
@@ -30,7 +35,7 @@ function mount() {
   let layout!: ReturnType<typeof useLayoutPort>;
   function Workbench() {
     layout = useLayoutPort();
-    return <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />;
+    return <TiledLayout port={layout} renderSurface={(surface) => <Pane id={surface.id} title={surface.title} />} />;
   }
   const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>
@@ -87,4 +92,15 @@ it("keeps an expanded pane's Restore capsule open at rest, and lets it fold agai
   expect(expanded.querySelector('[aria-label="Restore"]')).not.toBeNull();
   act(() => harness.layout.restoreMaximizedSurface());
   expect(capsule()?.getAttribute("data-always-visible")).toBeNull();
+});
+
+it("tells a pane that nobody sees it while another one stands large", () => {
+  const harness = mount();
+  const seen = (id: string) => harness.view.container.querySelector(`[data-pane="${id}"]`)!.getAttribute("data-seen");
+  const chatId = harness.layout.state.regions.main.activeSurfaceId!;
+  expect([seen(chatId), seen(harness.filesId)]).toEqual(["true", "true"]);
+  act(() => harness.layout.maximizeSurface(chatId));
+  expect([seen(chatId), seen(harness.filesId)]).toEqual(["true", "false"]);
+  act(() => harness.layout.restoreMaximizedSurface());
+  expect(seen(harness.filesId)).toBe("true");
 });

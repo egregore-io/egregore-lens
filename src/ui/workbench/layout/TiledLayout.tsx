@@ -842,6 +842,7 @@ export function TiledLayout({
             data-behind-maximized={mainBehindMaximized || undefined}
             ref={node => { if (node) node.inert = filesDrawer || mainBehindMaximized; }}
             style={hideMain ? { display: "none" } : { flex: "1 1 0%" }}>
+            <SurfaceVisibilityProvider visible={!hideMain}>
             <RegionFrame
               chrome={mainChrome}
               header={chrome.header}
@@ -849,6 +850,7 @@ export function TiledLayout({
               port={port}
               renderSurface={renderSurface}
             />
+            </SurfaceVisibilityProvider>
           </div>
           {/* A saved pop-out or a view that claims both regions can still own
               a floating reference. On phones it is a page, never a window.
@@ -950,6 +952,7 @@ export function TiledLayout({
                   />
                 ) : null}
                 <PhoneDrawerContext.Provider value={filesDrawer ? closePhoneFilesDrawer : null}>
+                  <SurfaceVisibilityProvider visible={!rightStashed}>
                   <RegionFrame
                     chrome={rightChrome}
                     header={chrome.header}
@@ -957,6 +960,7 @@ export function TiledLayout({
                     port={port}
                     renderSurface={renderSurface}
                   />
+                  </SurfaceVisibilityProvider>
                 </PhoneDrawerContext.Provider>
               </div>
             </>

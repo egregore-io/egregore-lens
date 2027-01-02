@@ -409,3 +409,33 @@ it("opens a ticket that a chat named with its history already there, and asks an
   await waitFor(() => expect(api.listUpdates).toHaveBeenCalledTimes(2));
   vi.unstubAllGlobals();
 });
+
+it("reads a named ticket once the board has loaded it, and no further one after the chat is hidden", async () => {
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run));
+  vi.stubGlobal("cancelIdleCallback", (timer: number) => clearTimeout(timer));
+  const loaded = vi.spyOn(store, "readActionBoardItems").mockReturnValue([]);
+  let boardChanged = () => {};
+  vi.spyOn(store, "subscribeActionBoardItems").mockImplementation((listener) => { boardChanged = listener; return () => {}; });
+  let answer = () => {};
+  const listBoardActivity = vi.fn(async (_request: unknown) => {
+    await new Promise<void>((done) => { answer = done; });
+    return { events: [], nextCursor: null };
+  });
+  const settle = () => act(() => new Promise<void>((done) => { setTimeout(done, 20); }));
+  const stop = readTicketsAhead(["T-31", "T-32"], runtime({
+    listUpdates: vi.fn(async () => ({ updates: [] })),
+    listBoardEvents: vi.fn(async () => ({ events: [] })),
+    listReviewRounds: vi.fn(async () => ({ rounds: [] })),
+    listBoardActivity,
+  }));
+  await settle();
+  expect(listBoardActivity).not.toHaveBeenCalled();
+  loaded.mockReturnValue([{ ...item, id: "late-first", ref: "T-31" }, { ...item, id: "late-second", ref: "T-32" }]);
+  boardChanged();
+  await waitFor(() => expect(listBoardActivity).toHaveBeenCalledTimes(1));
+  stop();
+  answer();
+  await settle();
+  expect(listBoardActivity).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});

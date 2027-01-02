@@ -1,7 +1,7 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, Clock, ChevronRight, Library } from "lucide-react";
 import { Identicon, identiconMark } from "@/ui/design/primitives";
-import { LoadingPlaceholder } from "@/ui/design/patterns";
+import { PageComing } from "@/ui/design/patterns";
 import type { ProjectDocSummary } from "@/ui/extensions/host";
 import type { Appearance } from "../projects-dashboard/projectAppearance";
 import { HorizonSky } from "../projects-dashboard/HorizonSky";
@@ -113,7 +113,7 @@ export function NerveShowcase({
     <section className="lens-nerve-recent" aria-label="Recently updated">
       <h2>{deco ? <><Clock size={16} /> Recently updated
         {groups.has("reports") && <button type="button" onClick={() => onOpenSection("reports")}>Reports</button>}</> : "Recently updated pages"}</h2>
-      {!loaded ? failed ? <p>Not read.</p> : <LoadingPlaceholder label="Loading pages..." />
+      {!loaded ? failed ? <p role="alert">Not read.</p> : <PageComing shape="rows" label="Loading pages…" />
         : !docs.length ? <p>Nothing written yet.</p> : (
           <ul className="lens-nerve-recent-list">
             {docs.slice(0, limit).map(doc => {

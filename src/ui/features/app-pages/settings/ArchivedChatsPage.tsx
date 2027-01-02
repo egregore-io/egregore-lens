@@ -7,7 +7,7 @@ import {
   ClickableRow,
   ConfirmDialog,
   EmptyState,
-  LoadingPlaceholder,
+  PageComing,
 } from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { humanErrorMessage } from "@/lib/humanErrors";
@@ -37,7 +37,7 @@ export function ArchivedChatsPage() {
   const archivePort = useSessionArchivePort();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deletingAll, setDeletingAll] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<
@@ -294,26 +294,36 @@ export function ArchivedChatsPage() {
 
       <section className="lens-settings-section">
         {error && (
-          <div className="lens-settings-inline-error">
-            {error}
+          <div className="lens-settings-inline-error u-row u-gap-2" role="alert">
+            <span className="u-flex-1">{error}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={loading}
+              onClick={() => void refresh()}
+            >
+              Retry
+            </Button>
           </div>
         )}
         <AsyncListBoundary
           loading={loading}
           isEmpty={matches.length === 0}
           loadingFallback={
-            quiet ? <div className="lens-settings-state-row" data-lens-opening-pending="" /> : <LoadingPlaceholder
+            <PageComing
               className="lens-settings-state-row"
-              label="Loading archived chats"
-              spinner
-              spinnerSize="lg"
+              shape="rows"
+              label="Loading archived chats…"
             />
           }
           emptyFallback={
-            <EmptyState
-              className="lens-settings-empty-row"
-              body={archivedSessions.length ? quiet ? "No chat like that." : "No matching chats." : "No archived chats."}
-            />
+            error ? null : (
+              <EmptyState
+                className="lens-settings-empty-row"
+                body={archivedSessions.length ? quiet ? "No chat like that." : "No matching chats." : "No archived chats."}
+              />
+            )
           }
         >
           <div className="lens-settings-archived-list">
@@ -458,11 +468,10 @@ function ArchivedChatTranscript({
         </div>
 
         {loading ? (
-          <LoadingPlaceholder
-            className="u-row u-gap-2 lens-settings-empty-row"
-            label="Loading transcript"
-            spinner
-            spinnerSize="lg"
+          <PageComing
+            className="lens-settings-empty-row"
+            shape="rows"
+            label="Loading transcript…"
           />
         ) : null}
         {!loading && !error && messages.length === 0 ? (

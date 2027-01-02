@@ -1,6 +1,7 @@
 // Settings, Voice, as rows: every choice counts at once.
 import { useEffect, useRef, useState } from "react";
 import { Mic, Play, Plus, Square, Volume2 } from "lucide-react";
+import { PageComing } from "@/ui/design/patterns/layout/PageComing";
 import { OneOf, OnOff, RowButton, RowGroup, SettingLine, StateWord } from "@/ui/design/patterns/settingRows";
 import { chooseDictationSource, useDictationSource } from "../phoneDictation";
 import { saveDictationCleanup, useDictationCleanup } from "../dictationCleanup";
@@ -108,6 +109,7 @@ export function VoiceRows({ models, nameOf, cleanup, stateOf, failed, loaded, on
       {problem ? <p className="lens-rows-after" role="alert" data-tone="bad">{problem}</p> : null}
       <RowGroup title="Voice models" rowId="models" action={onAdd ? <RowButton aria-label="Add a voice model" onClick={onAdd}><Plus aria-hidden="true" />Add</RowButton> : undefined}>
         {failed ? <SettingLine label="The voice models do not answer."><RowButton onClick={onRetry}>Try again</RowButton></SettingLine>
+          : !loaded ? <PageComing shape="rows" label="Loading voice models…" />
           : models.map((model, index) => {
             const state = stateOf(model, index);
             return (

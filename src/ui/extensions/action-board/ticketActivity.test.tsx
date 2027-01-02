@@ -385,4 +385,43 @@ describe("activity deduplication, human labels, and compact follow-up", () => {
     // Ensure TicketProjectAudit compiles and is covered via the same humanizers.
     expect(TicketProjectAudit).toBeTypeOf("function");
   });
+
+  it("shows row-shaped loading placeholders while ticket activity is pending", async () => {
+    let resolveUpdates!: (value: { updates: ActionItemUpdate[] }) => void;
+    render(
+      <LensRuntimeProvider
+        runtime={makeRuntime({
+          listUpdates: () => new Promise((resolve) => { resolveUpdates = resolve; }),
+          listBoardEvents: () => new Promise(() => {}),
+          listBoardActivity: () => new Promise(() => {}),
+        })}
+      >
+        <TicketActivity item={baseItem} />
+      </LensRuntimeProvider>,
+    );
+
+    const placeholder = screen.getByRole("status");
+    expect(placeholder.getAttribute("aria-busy")).toBe("true");
+    expect(placeholder.getAttribute("data-shape")).toBe("rows");
+    expect(placeholder.textContent).toContain("Loading activity…");
+    expect(screen.queryByText("No activity yet.")).toBeNull();
+
+    resolveUpdates({
+      updates: [
+        {
+          itemId: baseItem.id,
+          id: "upd_loaded_1",
+          kind: "note",
+          body: "Ready for verification.",
+          findings: [],
+          author: "user",
+          source: "ui",
+          auto: false,
+          createdAt: 6_000,
+        },
+      ],
+    });
+    expect(await screen.findByText("Ready for verification.")).toBeTruthy();
+    expect(screen.queryByText("Loading activity…")).toBeNull();
+  });
 });

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { Button } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns";
 import { DialogFrame } from "@/ui/design/patterns/frames";
 import {
   capturePendingProjectPages, enrollProjectPages, finishPartialProjectPage,
@@ -177,7 +178,7 @@ function History({project_id, kind, slug, path, close, returnTo, current}: Proje
       )}
       {error && <p role="alert">{error}</p>}
       {deferred.length > 0 && <p role="status">Git ignored {deferred.length} pages. Their history is unavailable.</p>}
-      {!history && !error && <p role="status">Loading versions…</p>}
+      {!history && !error && <PageComing shape="rows" label="Loading versions…" />}
       {history?.state === "unavailable" && <p>{history.reason || "History is unavailable."}</p>}
       {history?.state === "not_enrolled" && <section>
         <h3>Start tracking page history?</h3>
@@ -248,7 +249,7 @@ function Version({page,entry,current,busy,restore,onCurrent}: {
     if (diff?.content != null && diff.content === current?.source) onCurrent();
   }, [diff, current?.source, onCurrent]);
   if (error) return <p role="alert">{error}</p>;
-  if (!diff) return <p role="status">Loading changes…</p>;
+  if (!diff) return <PageComing shape="code" label="Loading changes…" />;
   const canCompare = current != null && diff.content != null && diff.content !== current.source;
   const comparing = canCompare && !commitPatch && !snapshot;
   return <section className="lens-history-version">

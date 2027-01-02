@@ -8,6 +8,7 @@ import { readActionBoardItems, useActionItemUpdates } from "./actionBoardStore";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
 import { useBoardActivity, useBoardEvents } from "./ticketHistory";
 import { activityGroup, filters, statusChangeOf, ticketEventKindLabel, ticketEvents, type TicketEvent } from "./ticketEvents";
+import { PageComing } from "@/ui/design/patterns";
 import { StatusBadge } from "./ActionBoardShared";
 import "./ticketHistory.css";
 
@@ -99,9 +100,11 @@ export function TicketActivityRows({ item, activity }: { item: ActionItem; activ
     {history.error && <p role="alert">{history.error} <button type="button" onClick={history.refresh}>Retry</button></p>}
     {activity.error && <p role="alert">{activity.error} <button type="button" onClick={activity.more ?? activity.refresh}>Retry</button></p>}
     {updates.error && <p role="alert">Could not load updates. <button type="button" onClick={updates.refresh}>Retry</button></p>}
-    {!visible.length && !history.error && !updates.error && !activity.error && <p role="status">
-      {history.loading || updates.loading || activity.loading ? "Loading activity…" : filter === "All" ? "No activity yet." : "No matching events."}
-    </p>}
+    {!visible.length && !history.error && !updates.error && !activity.error && (
+      history.loading || updates.loading || activity.loading
+        ? <PageComing shape="rows" label="Loading activity…" />
+        : <p role="status">{filter === "All" ? "No activity yet." : "No matching events."}</p>
+    )}
     <ol>{visible.slice(0, limit).map(event =>
       <ActivityRow key={event.eventId} event={event} item={item} />)}</ol>
     {(visible.length > limit || (activity.more && !activity.error)) && <button type="button" disabled={activity.paging}

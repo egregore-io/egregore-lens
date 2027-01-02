@@ -180,4 +180,31 @@ describe("ArchivedChatsPage silent-failure surfacing", () => {
       expect.objectContaining({ failed_count: 1, target_count: 2 }),
     );
   });
+
+  it("shows row placeholders on initial mount and lets the user retry a failed list load", async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    archivePort.listSessions.mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectFirst = reject; }),
+    );
+    archivePort.listSessions.mockResolvedValueOnce([
+      archivedSession({ id: "arch-retry", title: "Recovered chat" }),
+    ]);
+
+    render(<ArchivedChatsPage />);
+
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-busy")).toBe("true");
+    expect(status.getAttribute("data-shape")).toBe("rows");
+    expect(status.textContent).toContain("Loading archived chats…");
+    expect(screen.queryByText("No archived chats.")).toBeNull();
+
+    rejectFirst(new Error("storage offline"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("storage offline");
+    expect(screen.queryByText("No archived chats.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Recovered chat")).toBeTruthy();
+    expect(archivePort.listSessions).toHaveBeenCalledTimes(2);
+  });
 });

@@ -80,3 +80,38 @@ it("uses the Deco shelf with real counts, document targets and contributor total
   expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "scope" }));
   expect(screen.getByLabelText("Who writes here").textContent).toContain("one 2 pages");
 });
+
+it("shows row placeholders while loading pages and marks load failures as an alert", () => {
+  const { rerender } = render(
+    <NerveShowcase
+      layout="horizon"
+      docs={[]}
+      groups={new Map()}
+      sections={SEEDED_SECTIONS}
+      loaded={false}
+      failed={false}
+      onOpenDocument={vi.fn()}
+      onOpenSection={vi.fn()}
+      onCreate={vi.fn()}
+    />,
+  );
+  const status = screen.getByRole("status");
+  expect(status.getAttribute("aria-busy")).toBe("true");
+  expect(status.getAttribute("data-shape")).toBe("rows");
+  expect(status.textContent).toContain("Loading pages…");
+
+  rerender(
+    <NerveShowcase
+      layout="horizon"
+      docs={[]}
+      groups={new Map()}
+      sections={SEEDED_SECTIONS}
+      loaded={false}
+      failed={true}
+      onOpenDocument={vi.fn()}
+      onOpenSection={vi.fn()}
+      onCreate={vi.fn()}
+    />,
+  );
+  expect(screen.getByRole("alert").textContent).toBe("Not read.");
+});

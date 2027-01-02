@@ -164,3 +164,28 @@ it("in the rows of Settings a choice counts at once, and a changed model waits f
   await waitFor(() => expect(ui.ctx.backend.invoke).toHaveBeenCalledWith("voice_configure",
     { cleanupModel: "codex", models: [listen, { ...speak, endpoint: "https://other.test/v1" }] }));
 });
+
+it("shows row-shaped loading placeholders while voice models load in both looks", async () => {
+  for (const quiet of [false, true]) {
+    let resolveModels!: (value: unknown) => void;
+    const { ui } = makeUi((cmd) =>
+      cmd === "voice_models"
+        ? new Promise((resolve) => { resolveModels = resolve; })
+        : Promise.resolve(registry([])),
+    );
+    const tree = <VoiceSettings ui={ui} />;
+    render(quiet ? <SettingsLookContext.Provider value={{ rows: {} }}>{tree}</SettingsLookContext.Provider> : tree);
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-busy")).toBe("true");
+    expect(status.getAttribute("data-shape")).toBe("rows");
+    expect(status.textContent).toContain("Loading voice models…");
+
+    resolveModels({
+      models: [{ type: "text-to-speech", name: "kokoro", endpoint: "https://node.test/v1" }],
+      cleanupModel: "codex",
+    });
+    expect((await screen.findAllByText("Kokoro")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Loading voice models…")).toBeNull();
+    cleanup();
+  }
+});

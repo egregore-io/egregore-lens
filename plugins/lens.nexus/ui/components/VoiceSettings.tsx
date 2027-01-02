@@ -4,6 +4,7 @@
 import { WorkWord } from "@/ui/design/motion/WorkWord";
 import { AccessLead, InsetBox } from "./access/AccessKit";
 import { FormField } from "@/ui/design/patterns/forms";
+import { PageComing } from "@/ui/design/patterns/layout/PageComing";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, AudioLines, Check, KeyRound, Mic, MoreHorizontal, Plus, Volume2 } from "lucide-react";
 import {
@@ -452,7 +453,7 @@ function VoiceMain({
               actions={<Button variant="outline" onClick={onRetry}>Retry</Button>}
             />
           ) : (phone ? !registry : !settings) ? (
-            <p className="nx-panel-note">Loading voice models…</p>
+            <PageComing shape="rows" label="Loading voice models…" />
           ) : !models.length ? (
             <p className="nx-panel-note">No voice models. Voice is off.</p>
           ) : (

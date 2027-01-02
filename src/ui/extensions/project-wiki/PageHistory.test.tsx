@@ -222,3 +222,34 @@ it("offers explicit retry for pending captures and explicit finish for partial c
   await waitFor(() => expect(api.finishPartial).toHaveBeenCalledWith("a", "act-part-1"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Finish incomplete capture" })).toBeNull());
 });
+
+it("shows row and code placeholders while page versions and diffs load", async () => {
+  let resolveHistory!: (value: unknown) => void;
+  let resolveDiff!: (value: unknown) => void;
+  api.history.mockImplementationOnce(() => new Promise((resolve) => { resolveHistory = resolve; }));
+  api.diff.mockImplementationOnce(() => new Promise((resolve) => { resolveDiff = resolve; }));
+
+  open();
+  const versionsStatus = screen.getByRole("status");
+  expect(versionsStatus.getAttribute("aria-busy")).toBe("true");
+  expect(versionsStatus.getAttribute("data-shape")).toBe("rows");
+  expect(versionsStatus.textContent).toContain("Loading versions…");
+
+  resolveHistory(versions);
+  await screen.findByText("Jo");
+  const diffStatus = screen.getByRole("status");
+  expect(diffStatus.getAttribute("aria-busy")).toBe("true");
+  expect(diffStatus.getAttribute("data-shape")).toBe("code");
+  expect(diffStatus.textContent).toContain("Loading changes…");
+
+  resolveDiff({
+    commit: "a1",
+    path: "plans/demo.md",
+    text: "@@ -1 +1 @@\n-before\n+after",
+    added: 1,
+    removed: 1,
+    content: "after",
+  });
+  expect(await screen.findByText("+after")).toBeTruthy();
+  expect(screen.queryByText("Loading changes…")).toBeNull();
+});

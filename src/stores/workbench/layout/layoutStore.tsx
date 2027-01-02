@@ -156,7 +156,11 @@ function layoutStructureKey(state: WorkbenchLayoutState): string {
   const regions = (["left", "main", "right", "bottom"] as const)
     .map((id) => {
       const r = state.regions[id];
-      return `${id}:${r.mode}:${r.activeSurfaceId ?? ""}:${r.previousActiveSurfaceId ?? ""}:${tileTreeStructureKey(r.tree)}:${tileTreeStructureKey(r.previousTree)}`;
+      const leftMeta =
+        id === "left"
+          ? `:lp=${(r.leftPanes ?? []).map((p) => p.id).join(",")}:al=${r.activeLeftPaneId ?? ""}:cm=${r.chromeMode ?? ""}:rd=${r.railDomain ?? ""}`
+          : "";
+      return `${id}:${r.mode}:${r.activeSurfaceId ?? ""}:${r.previousActiveSurfaceId ?? ""}:${tileTreeStructureKey(r.tree)}:${tileTreeStructureKey(r.previousTree)}${leftMeta}`;
     })
     .join(";");
   const max = state.maximized

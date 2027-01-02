@@ -48,6 +48,22 @@ export function resolveSurface(
   );
 }
 
+function renderMissingSurface(surface: SurfaceInstance, reason: string): ReactNode {
+  return (
+    <div className="lens-surface-missing" data-surface-kind={surface.kind}>
+      <div>This view isn&apos;t available right now.</div>
+      <div className="lens-surface-missing-reason">{reason}</div>
+    </div>
+  );
+}
+
+function missingSurfaceReason(surface: SurfaceInstance): string {
+  if (surface.extensionId) {
+    return `Extension "${surface.extensionId}" (${surface.extensionSurfaceId ?? surface.kind}) is not loaded.`;
+  }
+  return `No registered view for "${surface.kind}".`;
+}
+
 function renderResolvedContribution(
   surface: SurfaceInstance,
   options: ResolveSurfaceOptions,
@@ -58,11 +74,7 @@ function renderResolvedContribution(
     return <SurfacePending />;
   }
   if (!contribution) {
-    return (
-      <div className="lens-surface-missing" data-surface-kind={surface.kind}>
-        This view isn&apos;t available right now.
-      </div>
-    );
+    return renderMissingSurface(surface, missingSurfaceReason(surface));
   }
   const { active, contract } = resolveSurfaceContract(
     surface,
@@ -105,7 +117,9 @@ function ResolvedSurface({
   );
   const contribution = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const instanceState = useOptionalSurfaceInstanceStateContract(surface.id);
-  if (!instanceState) return null;
+  if (!instanceState) {
+    return renderMissingSurface(surface, "Its saved state could not be opened.");
+  }
   return renderResolvedContribution(surface, options, instanceState, contribution);
 }
 

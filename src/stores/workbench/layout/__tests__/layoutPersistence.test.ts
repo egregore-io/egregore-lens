@@ -1720,9 +1720,10 @@ test("deserialize prunes dangling optional-region surface IDs without discarding
   const expanded = maximizeSurface(logsShown, mainId);
 
   const raw = JSON.parse(serializeLayout(expanded));
-  // Drop only the shown `logs` tab from the surfaces map and inject a stale docked id.
+  // Drop only the shown `logs` tab from the surfaces map and inject stale docked and stashed ids.
   delete raw.surfaces[logs.surfaceId];
   raw.maximized.wholeScreenRestore.dockedRightSurfaceIds = [logs.surfaceId, browser.surfaceId];
+  raw.maximized.wholeScreenRestore.stashedRightSurfaceIds = ["surf_dangling_stashed", browser.surfaceId];
 
   const restored = deserializeLayout(JSON.stringify(raw));
   assert.ok(restored, "a dangling right-rail surface must not discard the entire layout");
@@ -1730,6 +1731,7 @@ test("deserialize prunes dangling optional-region surface IDs without discarding
   assert.deepEqual(surfaceIdsInTree(restored.regions.right.tree), [files.surfaceId, browser.surfaceId]);
   assert.equal(restored.regions.right.activeSurfaceId, files.surfaceId);
   assert.deepEqual(restored.maximized?.wholeScreenRestore?.dockedRightSurfaceIds, [browser.surfaceId]);
+  assert.deepEqual(restored.maximized?.wholeScreenRestore?.stashedRightSurfaceIds, [browser.surfaceId]);
 });
 
 test("deserialize keeps an unavailable extension tab when its surface record exists", () => {

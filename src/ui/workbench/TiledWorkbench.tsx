@@ -384,7 +384,8 @@ function MissingRailPane({ surfaceId }: { surfaceId: string }) {
   }
   return (
     <div className="lens-pane-unknown" data-surface-id={surfaceId}>
-      This view isn&apos;t available right now.
+      <div>This view isn&apos;t available right now.</div>
+      <div className="lens-surface-missing-reason">{`No registered rail view for "${surfaceId}".`}</div>
     </div>
   );
 }

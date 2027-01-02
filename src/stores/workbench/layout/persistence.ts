@@ -432,15 +432,26 @@ export function deserializeLayout(
       }
     }
   }
-  const dockedIds = candidate.maximized?.wholeScreenRestore?.dockedRightSurfaceIds;
-  if (candidate.maximized?.wholeScreenRestore && Array.isArray(dockedIds)) {
-    const filteredDocked = dockedIds.filter((id) => typeof id === "string" && Boolean(surfaces[id]));
-    if (filteredDocked.length !== dockedIds.length) {
+  const restore = candidate.maximized?.wholeScreenRestore;
+  if (restore) {
+    const dockedIds = restore.dockedRightSurfaceIds;
+    const stashedIds = restore.stashedRightSurfaceIds;
+    const filteredDocked = Array.isArray(dockedIds)
+      ? dockedIds.filter((id) => typeof id === "string" && Boolean(surfaces[id]))
+      : dockedIds;
+    const filteredStashed = Array.isArray(stashedIds)
+      ? stashedIds.filter((id) => typeof id === "string" && Boolean(surfaces[id]))
+      : stashedIds;
+    if (
+      (Array.isArray(dockedIds) && filteredDocked!.length !== dockedIds.length) ||
+      (Array.isArray(stashedIds) && filteredStashed!.length !== stashedIds.length)
+    ) {
       candidate.maximized = {
-        ...candidate.maximized,
+        ...candidate.maximized!,
         wholeScreenRestore: {
-          ...candidate.maximized.wholeScreenRestore,
-          dockedRightSurfaceIds: filteredDocked,
+          ...restore,
+          ...(Array.isArray(dockedIds) ? { dockedRightSurfaceIds: filteredDocked } : {}),
+          ...(Array.isArray(stashedIds) ? { stashedRightSurfaceIds: filteredStashed } : {}),
         },
       };
     }

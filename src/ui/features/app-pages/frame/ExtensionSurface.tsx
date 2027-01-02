@@ -20,10 +20,24 @@ export function ExtensionSurface({
   updateParams: (patch: Record<string, unknown>) => void;
 }) {
   const target = parseExtensionSurfaceRenderRef(surfaceId);
-  if (!target) return null;
+  if (!target) {
+    return (
+      <div className="lens-surface-missing" data-surface-kind="extension">
+        <div>This view isn&apos;t available right now.</div>
+        <div className="lens-surface-missing-reason">{`Invalid plugin view reference "${surfaceId}".`}</div>
+      </div>
+    );
+  }
 
   const match = getExtensionSurface(target.extensionId, target.surfaceId);
-  if (!match) return null;
+  if (!match) {
+    return (
+      <div className="lens-surface-missing" data-surface-kind="extension">
+        <div>This view isn&apos;t available right now.</div>
+        <div className="lens-surface-missing-reason">{`Extension "${target.extensionId}" (${target.surfaceId}) is not loaded.`}</div>
+      </div>
+    );
+  }
 
   const pane = extensionPane(surfaceId, match.surface.label, target, params);
   const contract = extensionContract(pane, match.surface.label, target);

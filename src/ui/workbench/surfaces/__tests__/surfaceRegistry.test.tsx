@@ -24,6 +24,7 @@ import {
   unregisterWorkbenchView,
 } from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing";
+import { ExtensionSurface } from "@/ui/features/app-pages/frame/ExtensionSurface";
 import * as tauriDomains from "@/runtime/implementations/tauriDomains";
 import { useReportPluginsOff } from "@/plugin/runtime/reportPluginsOff";
 import {
@@ -801,4 +802,62 @@ test("async manifest plugin registration delayed by three seconds keeps quiet pl
     __resetPluginActivations();
     if (originalFiles) registerSurface(originalFiles);
   }
+});
+
+test("unavailable surface, pane, and extension fallbacks state why they cannot open", () => {
+  const originalExt = getSurfaceContribution("extension");
+  try {
+    unregisterSurface("extension");
+    const missingSurface: SurfaceInstance = {
+      id: "surf_missing_ext",
+      kind: "extension",
+      title: "Uninstalled plugin",
+      closePolicy: "close-leaf",
+      regionAffinity: "right",
+      extensionId: "plugin.missing",
+      extensionSurfaceId: "panel",
+    };
+    const surfaceMarkup = renderResolvedSurface(missingSurface);
+    assert.ok(surfaceMarkup.includes("isn&#x27;t available right now") || surfaceMarkup.includes("isn't available right now"));
+    assert.ok(surfaceMarkup.includes("plugin.missing"));
+    assert.ok(surfaceMarkup.includes("panel"));
+    assert.ok(surfaceMarkup.includes("not loaded"));
+  } finally {
+    if (originalExt) registerSurface(originalExt);
+  }
+
+  const missingPane: WorkbenchPane = {
+    id: "pane_missing",
+    kind: "extension",
+    slot: "main",
+    chrome: "main",
+    title: "Missing pane",
+    active: true,
+    extensionId: "plugin.missing",
+    extensionSurfaceId: "drawer",
+  };
+  const paneMarkup = renderToStaticMarkup(<>{resolvePane(missingPane)}</>);
+  assert.ok(paneMarkup.includes("plugin.missing"));
+  assert.ok(paneMarkup.includes("drawer"));
+  assert.ok(paneMarkup.includes("not loaded"));
+
+  const invalidRefMarkup = renderToStaticMarkup(
+    <ExtensionSurface
+      surfaceId="not-an-extension-ref"
+      params={{}}
+      updateParams={() => undefined}
+    />,
+  );
+  assert.ok(invalidRefMarkup.includes("Invalid plugin view reference"));
+
+  const missingExtMarkup = renderToStaticMarkup(
+    <ExtensionSurface
+      surfaceId="extension:plugin.missing:overview"
+      params={{}}
+      updateParams={() => undefined}
+    />,
+  );
+  assert.ok(missingExtMarkup.includes("plugin.missing"));
+  assert.ok(missingExtMarkup.includes("overview"));
+  assert.ok(missingExtMarkup.includes("not loaded"));
 });

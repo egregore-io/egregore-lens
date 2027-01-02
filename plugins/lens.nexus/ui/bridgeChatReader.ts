@@ -542,6 +542,7 @@ export class BridgeChatReader {
   private readonly turnExpectedPieces = new Map<string, number>();
   private nextArrivalOrder = 0;
   private gapCount = 0;
+  private readonly endedElsewhere = new Set<string>();
   private maxStep = 0;
   private liveTurnActive = false;
   private activeExplicitTurnId: string | null = null;
@@ -1381,6 +1382,12 @@ export class BridgeChatReader {
   ): number {
     let applied = 0;
     for (const entry of replay) {
+      // A finished turn is read from the record, which can hold it under another ID.
+      // The live copy only completes a turn this chat already shows.
+      if (source === "snapshot" && entry.ended && !(entry.turnId && this.turnTable.hasTurn(entry.turnId))) {
+        if (entry.turnId) this.endedElsewhere.add(entry.turnId);
+        continue;
+      }
       for (const frame of entry.frames) {
         if (this.ingest(frame, source)) applied += 1;
       }
@@ -1405,6 +1412,14 @@ export class BridgeChatReader {
       }
     }
     return applied;
+  }
+
+  /** A turn that had ended before this chat was opened, as long as the record does not have it. */
+  endedButNotRecorded(recorded: ReadonlySet<string>): string | null {
+    for (const turnId of this.endedElsewhere) {
+      if (recorded.has(turnId)) this.endedElsewhere.delete(turnId);
+    }
+    return this.endedElsewhere.values().next().value ?? null;
   }
 
   recordGap(): void {
@@ -2746,6 +2761,7 @@ export class BridgeLiveHub {
           frame.snapshotTurnEnded === true || rec(frame.data)?.snapshotTurnEnded === true;
         const agentId = typeof frame.agentId === "string" ? frame.agentId : "";
         const sessionId = typeof frame.sessionId === "string" ? frame.sessionId : "";
+        this.noteSnapshotTurnEnd(frame);
         if (sessionId) {
           let delivered = false;
           for (const [key, reader] of this.readers.entries()) {
@@ -2753,6 +2769,8 @@ export class BridgeLiveHub {
             if (agentId && reader.agentId && reader.agentId !== agentId) continue;
             delivered = true;
             if (isSnapshotBackfill) {
+              const turnId = normalizeBridgeFrame(frame)?.explicitTurnId;
+              if (isSnapshotTurnEnded && !(turnId && reader.hasTableTurn(turnId))) continue;
               if (this.skipClosedSessionBuffering) {
                 if (!this.pactConfirmedSessions.has(key)) continue;
               } else if (isSnapshotTurnEnded) {
@@ -3037,6 +3055,15 @@ export class BridgeLiveHub {
   hasTableTurn(agentId: string, sessionId: string, turnId: string): boolean {
     const reader = this.readers.get(sessionKey(agentId, sessionId));
     return reader ? reader.hasTableTurn(turnId) : false;
+  }
+
+  /** A chat opened later must not take a turn for running that ended since the snapshot. */
+  private noteSnapshotTurnEnd(frame: BridgeFrame): void {
+    if (!this.latestSnapshotOpenTurns.length) return;
+    const piece = normalizeBridgeFrame(frame);
+    if (!piece?.explicitTurnId || (piece.pieceKind !== "turn_end" && piece.pieceKind !== "turn_recorded")) return;
+    this.latestSnapshotOpenTurns = this.latestSnapshotOpenTurns.map((entry) =>
+      entry.turnId === piece.explicitTurnId && !entry.ended ? { ...entry, ended: true } : entry);
   }
 
   /** Confirm PACT history for this session and apply all buffered snapshot openTurns (running + ended unconfirmed). */

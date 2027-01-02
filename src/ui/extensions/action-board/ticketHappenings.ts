@@ -76,7 +76,14 @@ export function ticketHappenings(
   }
   out.sort((a, b) => a.at - b.at);
   const joined: Happening[] = [];
-  for (const row of out) {
+  const verdicts = new Set(out.flatMap((row) => row.kind === "review" && row.text ? [oneLine(row.text)] : []));
+  for (const found of out) {
+    let row = found;
+    if (row.kind === "note" && DONE_CHECK.test(row.event.summary)) {
+      // The review says the same right beside it. Otherwise it stays, without the name of its round.
+      if (verdicts.has(oneLine(row.event.summary.replace(DONE_CHECK, "")))) continue;
+      row = { ...row, event: { ...row.event, summary: row.event.summary.replace(DONE_CHECK, "Done-check $1. ").trim() } };
+    }
     const last = joined.at(-1);
     if (row.kind === "work" && last?.kind === "work" && last.group === row.group && last.who === row.who && sameDay(last.at, row.at)) {
       last.rows.push(...row.rows);
@@ -85,6 +92,9 @@ export function ticketHappenings(
   }
   return joined;
 }
+
+const DONE_CHECK = /^Done-check (\w+) \[[^\]]*\]\s*/;
+const oneLine = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
 
 export const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
 

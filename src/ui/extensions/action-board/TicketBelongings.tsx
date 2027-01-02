@@ -13,7 +13,7 @@ import {
 import { formatAssociationError, KIND_LABEL, LINK_KINDS, parseDocInput } from "./ActionBoardAssociations";
 import { captureBoardIntent, isOpen, type BoardIntent } from "./actionBoardColumns";
 import { activeBoardLinks, boardDocumentKind, boardTags } from "./actionBoardListModel";
-import { actionDisplayTitle, humanAttributionRuleLabel, shortSha, type ActionItem, type DraftAction } from "./actionBoardModel";
+import { actionDisplayTitle, humanAttributionRuleLabel, isCommitReceipt, linkVersion, shortSha, type ActionItem, type DraftAction } from "./actionBoardModel";
 import { addManualBoardLink, readActionBoardItems, useActionItemAssociations } from "./actionBoardStore";
 import { designKindNames, documentKind, documentKindNames, linkName, ticketLinkNames } from "./BoardLinkPicker";
 import { MarkerMenu } from "./MarkerMenu";
@@ -167,6 +167,7 @@ export function TicketBelongings({ item, tests, dropped, onPatch, onAddSubtask }
     new Map([...activeBoardLinks(item), ...board.rows].map((row) => [row.id, row])).values()].filter((row) =>
     !known.has(row.id) && row.state !== "pruned" && row.state !== "removed" && row.toRef.trim() &&
     !["reviewed_by", "review_round", "verdict", "discussed_in", "in_project", "built_by"].includes(row.kind) &&
+    !isCommitReceipt(row) &&
     (row.fromId === item.id || row.kind === "decides" || (row.toType === "item" && row.toRef === item.id)));
   // Its parts and its story have places of their own on the page.
   const family = new Set([item.parent_id, ...readActionBoardItems().flatMap((row) => row.parent_id === item.id ? [row.id, row.ref] : row.id === item.parent_id ? [row.ref] : [])]);
@@ -383,7 +384,7 @@ function boardMark(row: BoardLink, item: ActionItem): { group: Group; mark: Reac
     const design = what === "mockup" || what === "design";
     const shownKind = design || ["documented_by", "document", "doc", "file", ""].includes(what) ? "" : linkName(what).toLowerCase();
     return {
-      group: design ? "Mock-ups" : "Documents", name: said || file, hint: words(shownKind, row.toVersion && `at ${shortSha(row.toVersion)}`, state),
+      group: design ? "Mock-ups" : "Documents", name: said || file, hint: words(shownKind, linkVersion(row) && `at ${linkVersion(row)}`, state),
       mark: /^(?:https?|lens):\/\//i.test(target) ? <MarkdownPathLink href={target}>{said || file}</MarkdownPathLink>
         : <FileChip path={target} written={target} label={said || file} documentKind={design ? "mockup" : documentKind(what)} />,
     };

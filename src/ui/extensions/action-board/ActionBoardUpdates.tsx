@@ -28,7 +28,7 @@ import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMa
 import { useUpdateText } from "./useActionBoardDraft";
 import { usePhoneBoard } from "./usePhoneBoard";
 import { TicketOwnerNamesSource, useTicketOwnerDisplay } from "./ticketOwnerNames";
-import { formatActorDisplay, formatUpdateSummary, isLegacyCliDuplicateNote, type ActionItem } from "./actionBoardModel";
+import { formatActorDisplay, formatUpdateSummary, isCommitHash, isLegacyCliDuplicateNote, type ActionItem } from "./actionBoardModel";
 
 const DEFAULT_VISIBLE_UPDATES = 3;
 
@@ -425,7 +425,8 @@ type RecordedReview = NonNullable<ActionItem["activeReview"]>;
 
 function reviewNote(review: RecordedReview | null | undefined) {
   if (review?.verdict !== "PASS" && review?.verdict !== "HOLD") return null;
-  const { reviewerId, round, verdict, receipt } = review;
+  const { reviewerId, round, verdict } = review;
+  const receipt = review.receipt && !isCommitHash(review.receipt) ? review.receipt : null;
   const badge = [verdict, round ? `R${round}` : "", reviewerId ? `@${reviewerId.replace(/^@/, "")}` : ""]
     .filter(Boolean).join(" · ");
   return (

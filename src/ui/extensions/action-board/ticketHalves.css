@@ -505,6 +505,7 @@
 
 .ticket-belongings dd > span {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.44rem;
   min-width: 0;
@@ -512,6 +513,8 @@
 }
 
 .ticket-belongings dd small {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--lens-text-faint);
   font-size: var(--lens-text-note);
 }
@@ -521,6 +524,10 @@
   align-items: center;
   min-width: 0;
   max-width: 100%;
+}
+
+.ticket-marker > * {
+  min-width: 0;
 }
 
 .ticket-word {

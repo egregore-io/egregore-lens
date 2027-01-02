@@ -14,7 +14,7 @@ import { MANUAL_UPDATE_KINDS, updateKindSpec } from "./ActionBoardLatestUpdateMa
 import { StatusRing } from "./ActionBoardShared";
 import { TaskCut } from "./ActionBoardTaskOpen";
 import { cleanUpdateError, parseFindingsInput } from "./ActionBoardUpdates";
-import { formatActorDisplay, formatUpdateSummary, statusLabel, type ActionItem } from "./actionBoardModel";
+import { formatActorDisplay, formatUpdateSummary, isCommitHash, statusLabel, type ActionItem } from "./actionBoardModel";
 import { readActionBoardItems, useActionItemUpdates } from "./actionBoardStore";
 import { FileFollowUp } from "./FileFollowUp";
 import { statusChangeOf, ticketEventKindLabel, type TicketEvent } from "./ticketEvents";
@@ -82,6 +82,7 @@ function Told({ row, item }: { row: Exclude<Happening, { kind: "line" | "work" }
     ? formatUpdateSummary(row.event.kind, row.event.summary, (id) => display(project, id), item).text : "";
   const findings = review ? review.findings : row.kind === "note" ? row.event.detailLines ?? [] : [];
   const source = review ? review.source : row.id;
+  const receipt = review?.receipt && !isCommitHash(review.receipt) ? review.receipt : null;
   return <Who id={row.who} item={item}>{(name) => <>
     {review ? <StatusRing status={review.passed ? "done" : "blocked"} /> : <TicketFace id={row.who} name={name} projectId={project} />}
     <div>
@@ -96,9 +97,9 @@ function Told({ row, item }: { row: Exclude<Happening, { kind: "line" | "work" }
       </header>
       {text ? <TaskCut cut><ReferenceText text={text} code projectId={project} /></TaskCut> : null}
       {findings.length ? <ul>{findings.map((finding, index) => <li key={index}><ReferenceText text={finding} code projectId={project} /></li>)}</ul> : null}
-      {review?.repro || review?.receipt ? <div className="ticket-happened-sources">
-        {review.repro ? <Source path={review.repro}>How to see it</Source> : null}
-        {review.receipt ? <Source path={review.receipt}>The full review</Source> : null}
+      {review?.repro || receipt ? <div className="ticket-happened-sources">
+        {review?.repro ? <Source path={review.repro}>How to see it</Source> : null}
+        {receipt ? <Source path={receipt}>The full review</Source> : null}
       </div> : null}
     </div>
   </>}</Who>;

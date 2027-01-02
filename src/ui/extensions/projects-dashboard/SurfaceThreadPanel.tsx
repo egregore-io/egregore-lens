@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns/layout";
 import {
   CommentThreads, ReadOnlyCommentThreads, useFileOwnership, useProjectCommentDelivery,
   useRuntimeCommentsPort, type CommentSubjectInput, type TaskDiscussionSummaries,
@@ -87,7 +88,7 @@ function ReviewThread({ row, localAuthorLabel }: Props) {
   });
   return <>
     <p>Reply to this mark in the original review.</p>
-    {page === undefined ? <p role="status">Loading comments…</p> : page === null ? (
+    {page === undefined ? <PageComing shape="rows" label="Loading comments…" /> : page === null ? (
       <div role="status">Could not load review comments.{" "}
         <Button size="xs" variant="ghost" onClick={() => setRequest({ ...request })}>Retry</Button>
       </div>

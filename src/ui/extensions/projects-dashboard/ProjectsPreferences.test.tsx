@@ -60,3 +60,12 @@ it("follows a host section without duplicating navigation or fetching the genera
   expect(screen.queryByRole("slider")).toBeNull();
   expect(fixture.projects.list).not.toHaveBeenCalled();
 });
+
+it("renders a row-shaped PageComing status while loading projects", () => {
+  fixture.projects.list.mockReturnValue(new Promise(() => undefined));
+  render(<ProjectsPreferences />);
+  const status = screen.getByRole("status");
+  expect(status.getAttribute("aria-busy")).toBe("true");
+  expect(status.getAttribute("data-shape")).toBe("rows");
+  expect(status.textContent).toContain("Loading projects…");
+});

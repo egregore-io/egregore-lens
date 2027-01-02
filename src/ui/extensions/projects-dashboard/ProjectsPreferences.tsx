@@ -3,6 +3,7 @@ import { ArrowRight, Layers, RotateCcw } from "lucide-react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntime } from "@/runtime";
 import { Button } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns/layout";
 import { NumberField, OneOf, RowButton, RowGroup, SettingLine, useSettingsLook } from "@/ui/design/patterns/settingRows";
 import { type ProjectMeta, useNavigation } from "@/ui/extensions/host";
 import { useHomePins } from "./ProjectsHomeCardsModel";
@@ -43,7 +44,7 @@ function General() {
   }, [projects, retry]);
 
   if (error) return <div role="alert">Could not load projects. <Button onClick={() => setRetry(n => n + 1)}>Retry</Button></div>;
-  if (!list) return look ? <div className="pp-place" data-lens-opening-pending="" /> : <p role="status">Loading projects…</p>;
+  if (!list) return <PageComing shape="rows" label="Loading projects…" />;
   if (!list.length) return <Button onClick={() => nav.to(projectsDashboardViewRef(null))}>Open Project Center</Button>;
   function pin(id: string) {
     try {

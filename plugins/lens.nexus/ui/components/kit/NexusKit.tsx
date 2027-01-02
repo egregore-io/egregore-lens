@@ -307,6 +307,7 @@ export function StatePanel({
   body,
   actions,
   tone = "empty",
+  shape,
   className,
   ...rest
 }: Omit<HTMLAttributes<HTMLDivElement>, "title"> & {
@@ -314,9 +315,10 @@ export function StatePanel({
   body?: ReactNode;
   actions?: ReactNode;
   tone?: "empty" | "loading" | "offline" | "error" | "unavailable";
+  shape?: "rows" | "cards" | "text" | "code";
 }) {
   if (tone === "loading" && typeof title === "string") {
-    return <PageComing className={className} label={title} />;
+    return <PageComing className={className} label={title} shape={shape} />;
   }
   return (
     <EmptyState

@@ -16,6 +16,7 @@ import { HorizonPerson } from "./ProjectHorizon";
 import { ChevronRight, MessagesSquare, Plus, Rocket, Search, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button, Input, StatusRingGlyph } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns/layout";
 import { PhoneChips, PhoneGroup, PhoneMany, PhoneSegments } from "@/ui/design/patterns/phone";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import { ticketStage } from "@/ui/features/references/chips/ticketStatus";
@@ -301,7 +302,7 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
         <ReadProblem text={onRetry ? "Comment threads could not be read." : "Comment threads are unavailable."}
           retryLabel="Retry comment threads" onRetry={onRetry} />
       ) : rows === null ? (
-        <p className="lens-projects-home-empty" role="status">Loading comment threads…</p>
+        <PageComing shape="rows" label="Loading comment threads…" />
       ) : null}
       {decisions?.failed ? (
         <ReadProblem text="Decision threads could not be read." retryLabel="Retry decision threads" onRetry={decisions.retry} />

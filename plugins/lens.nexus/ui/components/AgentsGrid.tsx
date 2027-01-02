@@ -90,9 +90,10 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
       {search && !matching.length && <StatePanel title="No matching agents." />}
       {!search && !members.length && (
         snapshot.loading ? (
-          <StatePanel tone="loading" title="Loading agents…" />
+          <StatePanel tone="loading" shape="cards" title="Loading agents…" />
         ) : (
           <StatePanel
+            tone={offline ? "offline" : "empty"}
             title={offline ? "Nexus is offline" : "No agents yet"}
             body={offline ? "Reconnect to see your agents." : "Launch an agent to see it here."}
           />

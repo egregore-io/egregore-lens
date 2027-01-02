@@ -316,8 +316,16 @@ it("clears and closes member search on Escape without closing the modal and expl
   const searchToggle = within(dialog).getByRole("button", { name: "Search people" });
   fireEvent.click(searchToggle);
   const searchInput = within(dialog).getByRole("textbox", { name: "Search people" }) as HTMLInputElement;
+  searchInput.focus();
   fireEvent.change(searchInput, { target: { value: "nobody" } });
   expect(within(dialog).getByText("No people match “nobody”.")).toBeTruthy();
+
+  // Composing Escape must keep the search query, input focus, and modal open.
+  fireEvent.keyDown(searchInput, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(searchInput, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(dialog);
+  expect(searchInput.value).toBe("nobody");
+  expect(document.activeElement).toBe(searchInput);
 
   fireEvent.keyDown(searchInput, { key: "Escape" });
   expect(screen.getByRole("dialog", { name: "Add members" })).toBe(dialog);

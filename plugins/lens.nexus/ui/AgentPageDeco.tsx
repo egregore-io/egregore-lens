@@ -400,7 +400,7 @@ export function AgentPageDeco({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (attachOverlay || switchingAccount) return;
       if (promptEditorOpen) {
         event.preventDefault();

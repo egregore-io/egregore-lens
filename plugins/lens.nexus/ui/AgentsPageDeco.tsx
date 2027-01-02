@@ -2185,6 +2185,7 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
   );
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" && query) {
       event.preventDefault();
       event.stopPropagation();

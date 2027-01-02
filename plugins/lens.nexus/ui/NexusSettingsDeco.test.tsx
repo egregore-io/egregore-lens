@@ -660,8 +660,7 @@ describe("More in Nexus settings routing and reactive MCP targeting", () => {
     const { makeNexusSettings } = await import("./components/NexusSettingsSurface");
     const { setPendingMcpAccessIntent } = await import("./nexusSettingsCommands");
     const { ui } = makeMockUi();
-    installStores(ui);
-    (ui.store.getSnapshot() as { members: unknown[] }).members = [
+    (ui.store.getSnapshot() as unknown as { members: unknown[] }).members = [
       { agentId: "a_one", name: "Alpha", sessionId: "s_1", agent: "codex", presence: "online" },
       { agentId: "a_two", name: "Beta", sessionId: "s_2", agent: "claude", presence: "online" },
     ];

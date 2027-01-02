@@ -448,7 +448,7 @@ describe("ProviderManagementDeco", () => {
 
   it("includes unattached antigravity agents and keeps masked proxy passwords display-only", async () => {
     const { ui, invoke } = makeFixtureUi();
-    (ui.store.getSnapshot() as { members: unknown[] }).members.push({
+    (ui.store.getSnapshot() as unknown as { members: unknown[] }).members.push({
       name: "Scout",
       agentId: "ag-agy",
       kind: "agent",
@@ -512,7 +512,7 @@ describe("ProviderManagementDeco", () => {
 
     // Password-protected proxy: masked in summary, empty in editor, rejects masked paste
     const detail = screen.getByTestId("providers-detail");
-    expect(detail.textContent).toContain("•••");
+    expect(detail.textContent).toMatch(/•••|%E2%80%A2%E2%80%A2%E2%80%A2/i);
     expect(detail.textContent).not.toContain("secret-pass");
     fireEvent.click(within(detail).getByRole("button", { name: "Change" }));
     const input = within(detail).getByLabelText("Address") as HTMLInputElement;

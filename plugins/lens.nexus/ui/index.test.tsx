@@ -895,7 +895,7 @@ describe("dashboard", () => {
     expect(screen.queryByTestId("nexus-dashboard")).toBeNull();
     expect(screen.queryByRole("button",{name:"Open inbox"})).toBeNull();
     rerender(<Dashboard params={{view:"manager"}} updateParams={()=>{}} active />);
-    expect(await screen.findByTestId("nexus-manager")).toBeTruthy();
+    expect(await screen.findByTestId("nexus-manager-view")).toBeTruthy();
   });
 
   it("opens the global Loops view and the Nexus rail", async () => {

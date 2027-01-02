@@ -145,10 +145,10 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
   else await add("projects", "ui-cache", "Local UI cache database", uiCacheFound);
   try {
     await plain(cacheDir);
-    await add("cache", "cache", "Cached data", [cacheDir], null, path => uiCachePaths.has(path));
+    await add("other", "cache", "Lens working data", [cacheDir], null, path => uiCachePaths.has(path));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") addEmpty("cache", "cache", "Cached data");
-    else await add("cache", "cache", "Cached data", []);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") addEmpty("other", "cache", "Lens working data");
+    else await add("other", "cache", "Lens working data", []);
   }
   for (const [kind, file, label] of browser) await add(kind, file, label, [join(roots.userData, file)]);
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {

@@ -32,6 +32,7 @@ export const descriptions: Record<string, string> = {
   "Caches": "Copies that make Lens faster: small pictures, lists and pages it has already drawn once.",
   "Logs": "Notes about what Lens and Nexus did. They help to find the cause when something goes wrong.",
   "Local UI cache database": "Local database stored inside the cache folder, kept separate from ordinary cached files.",
+  "Lens working data": "Databases, settings and working state that Lens keeps on this computer.",
   "Installed versions": "Current and previous versions kept for rollback.",
   "Backups": "Saved copies of local data.",
   "Downloads": "Updates downloaded by Lens.",

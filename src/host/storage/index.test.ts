@@ -47,7 +47,7 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     expect(first).toBe(same);
     expect(first.entries.find(e=>e.key==="lens:attachments")?.details).toMatchObject([{label:"one",bytes:5}]);
     expect(first.entries.find(e=>e.key==="lens:ui-cache")).toMatchObject({ kind:"projects", bytes:13, files:2 });
-    expect(first.entries.find(e=>e.key==="lens:cache")).toMatchObject({ kind:"cache", bytes:4, files:1 });
+    expect(first.entries.find(e=>e.key==="lens:cache")).toMatchObject({ kind:"other", label:"Lens working data", bytes:4, files:1 });
     expect(first.entries.find(e=>e.key==="lens:cache")?.details).toMatchObject([{label:"plain-cache",bytes:4}]);
     expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(41);
     expect(first.entries.filter(e=>e.key.startsWith("lens:projects:")).map(e=>e.owner)).toEqual(["alpha"]);

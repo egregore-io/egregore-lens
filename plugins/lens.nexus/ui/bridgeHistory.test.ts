@@ -10588,3 +10588,85 @@ it("keeps a held turn with a message sent while it ran that the record does not 
   expect(isRecorded(message(1, "Next", "one"), message(2, "yes"))).toBe(false);
   expect(isRecorded(message(1, "Next", "one"), message(2, "Also save it", "two"), message(3, "yes"))).toBe(true);
 });
+
+it.each([
+  ["still open, up to the words", false, 5],
+  ["still open, up to the last message", false, 8],
+  ["finished, up to the words", true, 5],
+  ["finished, up to the last message", true, 8],
+])("shows words once when a chat connects again during a turn and the record has its beginning under another ID, %s", async (_name, finished, reach) => {
+  const lane = { agentId: "a_again", sessionId: "s_again", gatewayUrl: "http://127.0.0.1:4100" };
+  const words = "The tests of the connection pass. I am sending both repairs now and then look at the page on this computer.";
+  // Messages of others reach the agent in the middle of its turn.
+  const said = [
+    { call: "before" }, { input: "From a colleague", id: "bus:m_first" }, { input: "A task is done", id: "claude_user:note" },
+    { input: "From another colleague", id: "bus:m_second" }, { text: words }, { call: "after" }, { call: "last" },
+    { input: "Another task is done", id: "claude_user:later" }, { text: "Still writing" },
+  ];
+  const block = (one: typeof said[number], at: number) => ({
+    blockId: `block:${at}`, pieceSeq: at + 1, finished: true, createdAt: 1000 + at,
+    ...(one.call ? { type: "tool_call", callId: one.call, name: "Bash", input: { command: one.call }, output: "ok", status: "done" }
+      : { type: "text", text: one.input ?? one.text }),
+  });
+  const recorded = {
+    turnId: "seen-turn-again", complete: finished, startedAt: 1000, finalizedAt: finished ? 1100 : null,
+    messages: said.slice(0, reach).map((one, at) => ({
+      id: `pact_${at}`, ordinal: at, role: one.input ? "user" : "assistant", clientMessageId: one.id ?? null, blocks: [block(one, at)],
+    })),
+  };
+  // A call belongs to one of the two only, what was said to both.
+  const held = said.filter((one, at) => !one.call || at >= reach);
+  const frames = held.map((one, at) => ({
+    event: "live.piece", bootId: "boot_again", liveSeq: at + 1, agentId: lane.agentId, sessionId: lane.sessionId, step: 0, occurredAt: 1050 + at,
+    data: {
+      turnId: "turn_again", pieceSeq: at + 1, pieceKind: one.call ? "tool_call" : one.input ? "user_input" : "text",
+      payload: one.call ? { callId: one.call, name: "Bash", input: { command: one.call } }
+        : { text: one.input ?? one.text, ...(one.id ? { clientMessageId: one.id } : {}) },
+    },
+  }));
+  const mock = createMockTransport({ onRequest: async (_, params) => {
+    if (params?.method === "whoami") return { name: "person", project: "main", nodeId: "node_local" };
+    if (params?.method === "agents.roster") return { livePosition: { bootId: "boot_again", liveSeq: 20 }, agents: [{
+      ...lane, name: "worker", harness: "claude", mode: "headless", presence: "busy", turnActive: true,
+    }] };
+    if (params?.method !== "session.history") return {};
+    return { ...lane, livePosition: { bootId: "boot_again", liveSeq: 20 }, recordingSource: "pact", recordingSourceVersion: 1,
+      turns: [recorded], hasMore: false, nextBefore: null };
+  } });
+  const connected = () => {
+    mock.emitRef.current?.({ type: "status", status: { available: true, daemonBootId: "boot_again", capabilities: ["agents", "history", "live_wal"] } });
+    mock.emitRef.current?.({ type: "subscribed", daemonBootId: "boot_again", replay: [], snapshot: { event: "live.snapshot", bootId: "boot_again", data: {
+      openTurns: [{ agentId: lane.agentId, sessionId: lane.sessionId, turnId: "turn_again", startedAt: 1050, ended: false, frames }],
+    } } });
+  };
+  const invoke = vi.fn(async (verb: string) => verb === "status" ? {
+    configured: true, connected: true, gatewayUrl: lane.gatewayUrl, localGatewayUrl: lane.gatewayUrl,
+    nodeId: "node_local", recordingMode: "bridge", localOperatorName: "person", localOperatorProject: "main",
+  } : {});
+  const prev = window.lensElectron;
+  Object.defineProperty(window, "lensElectron", { configurable: true, value: { bridgeLive: mock.transport } });
+  window.localStorage.setItem(BRIDGE_SWITCH_KEYS.history, "1");
+  const ui = new NexusUi({ nexus: rosterFixture(), backend: { invoke },
+    storage: { get: (_: string, v: unknown) => v, set: () => {} },
+    events: { on: () => () => {} }, fail: vi.fn() } as unknown as PluginContext);
+  try {
+    await ui.store.refresh();
+    connected();
+    await vi.waitFor(() => expect(ui.store.getSnapshot().members).toHaveLength(1));
+    const close = ui.subscribeBridgeLiveSession(lane.agentId, lane.sessionId, () => {});
+    await ui.bootstrapSession("worker", lane.sessionId, true, lane);
+    const shown = () => ui.sessionConversationRows("worker", "person", lane).map((row) => row.tool?.id ?? row.body);
+    const all = said.map((one) => one.call ?? one.input ?? one.text);
+    await vi.waitFor(() => expect(shown()).toContain("before"));
+    expect(shown()).toEqual(all);
+    mock.emitRef.current?.({ type: "status", status: { available: false, reason: "connecting" } });
+    connected();
+    await vi.waitFor(() => expect(ui.bridgeSessionHistoryState(lane.agentId, lane.sessionId)?.status).toBe("ready"));
+    expect(shown()).toEqual(all);
+    close();
+  } finally {
+    ui.dispose();
+    window.localStorage.removeItem(BRIDGE_SWITCH_KEYS.history);
+    Object.defineProperty(window, "lensElectron", { configurable: true, value: prev });
+  }
+});

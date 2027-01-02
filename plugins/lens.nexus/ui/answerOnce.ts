@@ -57,20 +57,24 @@ function recordedShortReplies<Row extends NexusConversationRow>(rows: readonly R
   return copies;
 }
 
-/** Leaves out what is there already between two messages of the person: the same long words,
- * or their beginning while the rest is still coming. Two saved rows are two answers. */
+/** Leaves out what is there already after the same message of the person: the same long words,
+ * or their beginning while the rest is still coming. Two saved rows are two answers.
+ * A message that stands there twice is one message, so what follows each copy is compared. */
 export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
   const out: Row[] = [];
   // The words of each row in `out`, so a long turn does not read them again for every row.
   const said: string[] = [];
-  let since = 0;
+  // Where in `out` the long words after each message stand, by the place of that message.
+  const after = new Map<number, number[]>();
+  const inputs = copiedInputs(rows);
+  let message = -1;
   const copies = recordedShortReplies(rows);
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (copies?.has(row)) continue;
-    if (row.mine) since = out.length + 1;
+    if (row.mine) message = inputs.get(index) ?? index;
     const text = words(row);
     const same = (one: Row, other: string) => {
-      if (other.length < LONG_ENOUGH || (saved(one) && saved(row))) return false;
+      if (saved(one) && saved(row)) return false;
       if (!saved(one) && !saved(row)) {
         const oneId = one.messageId?.trim() || "";
         const rowId = row.messageId?.trim() || "";
@@ -81,13 +85,10 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
       }
       return other.startsWith(text) || text.startsWith(other);
     };
-    let at = -1;
-    if (text.length >= LONG_ENOUGH) {
-      for (let index = since; index < out.length && at < 0; index += 1) {
-        if (same(out[index]!, said[index]!)) at = index;
-      }
-    }
+    const long = text.length >= LONG_ENOUGH;
+    const at = (long ? after.get(message) : undefined)?.find((place) => same(out[place]!, said[place]!)) ?? -1;
     if (at < 0) {
+      if (long) after.set(message, [...after.get(message) ?? [], out.length]);
       out.push(row);
       said.push(text);
       continue;
@@ -327,9 +328,8 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
   return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
 }
 
-// One lane can contain a live turn and a recorded turn with different IDs.
-// Leave both turn tables intact. Only the input bubbles share an identity.
-export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
+/** The place of each copy of a message, with the place of the one that is drawn. */
+function copiedInputs(rows: readonly NexusConversationRow[]): ReadonlyMap<number, number> {
   const owners = new Map<string, number>();
   const parent = new Map<number, number>();
   function root(index: number): number {
@@ -340,7 +340,7 @@ export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[
   }
   const sent = new Map<string, number[]>();
   const found: number[] = [];
-  const rank = (row: Row) => saved(row) || row.pactOrder || row.order?.kind === "pact" ? 3
+  const rank = (row: NexusConversationRow) => saved(row) || row.pactOrder || row.order?.kind === "pact" ? 3
     : row.rowSource === "live" ? 2 : row.outgoingStatus ? 0 : 1;
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
@@ -375,16 +375,23 @@ export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[
     copied.add(original);
     parent.set(index, original);
   }
-  if (!parent.size) return rows;
+  return new Map([...parent.keys()].map((index) => [index, root(index)]));
+}
+
+// One lane can contain a live turn and a recorded turn with different IDs.
+// Leave both turn tables intact. Only the input bubbles share an identity.
+export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
+  const copied = copiedInputs(rows);
+  if (!copied.size) return rows;
   // Preserve the client correlation even when only the live copy carried it.
   const clients = new Map<number, string>();
-  for (const index of parent.keys()) {
+  for (const [index, drawn] of copied) {
     const client = rows[index]!.clientMessageId;
-    if (client) clients.set(root(index), client);
+    if (client) clients.set(drawn, client);
   }
   const kept: Row[] = [];
   rows.forEach((row, index) => {
-    if (parent.has(index)) return;
+    if (copied.has(index)) return;
     const client = clients.get(index);
     kept.push(client && !row.clientMessageId ? { ...row, clientMessageId: client } : row);
   });

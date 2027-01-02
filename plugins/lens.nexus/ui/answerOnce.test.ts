@@ -81,6 +81,14 @@ describe("what was really said twice", () => {
     const ambiguous = [...stored, ...live, ...turn("turn_repeat", "lens:nexus:second", false)];
     expect(answersOnce(ambiguous)).toBe(ambiguous);
   });
+  it("stays after another message, also when both messages come again with the live turn", () => {
+    const asked = (key: string, more: Partial<NexusConversationRow> = {}) => row(key, { mine: true, body: key, clientMessageId: `bus:${key}`, ...more });
+    const live = { rowSource: "live" } as const;
+    const rows = [asked("first"), row("a"), asked("second"), row("b"), asked("first", live), row("c", live), asked("second", live), row("d", live)];
+    expect(answersOnce(rows).filter((one) => !one.mine).map((one) => one.key)).toEqual(["a", "b"]);
+    const unsaved = rows.filter((one) => one.key !== "b");
+    expect(answersOnce(unsaved).filter((one) => !one.mine).map((one) => one.key)).toEqual(["a", "d"]);
+  });
   it("stays: in two turns, in the record, and short words", () => {
     for (const rows of [[row("a"), row("q", { mine: true, body: "Again" }), row("b", { rowSource: "live" })], [row("a"), row("b")], [row("a", { body: "Done." }), row("b", { body: "Done.", rowSource: "live" })]]) {
       expect(answersOnce(rows)).toBe(rows);

@@ -175,7 +175,11 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
   const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
   const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];
-  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened]) {
+  const approved = `approved for distribution ${"to everybody here ".repeat(6)}`;
+  const opposite = [row("no", "seen-turn-ef4e6ad7", `un${approved}`), row("yes", "turn_8eb181bb", approved)];
+  const code = ["if done:\n    write()\nclose()", "if done:\n    write()\n    close()"].map((end) => `${approved}\n${end}`);
+  const indented = [row("outside", "seen-turn-ef4e6ad7", code[0]!), row("inside", "turn_8eb181bb", code[1]!)];
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented]) {
     expect(recordedOnce(rows)).toBe(rows);
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);

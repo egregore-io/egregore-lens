@@ -104,44 +104,50 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
   return out.length === rows.length ? rows : out;
 }
 
-/** The letters of a text, and after which of them a space or a line break stood. */
-function withoutSpaces(body: string): { text: string; gaps: ReadonlySet<number> } {
-  const gaps = new Set<number>();
-  let length = 0;
-  const text = body.trim().split(/\s+/).map((word) => { length += word.length; gaps.add(length); return word; }).join("");
-  gaps.delete(length);
-  return { text, gaps };
-}
-
 /** Which texts of the program's file the proxy has too. Each text of the proxy stands for one copy. */
 function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] {
-  const starts = new Set<number>();
-  const gaps = new Set<number>();
-  let all = "";
-  for (const body of seen) {
-    const one = withoutSpaces(body);
-    starts.add(all.length);
-    for (const gap of one.gaps) gaps.add(all.length + gap);
-    all += one.text;
-  }
-  starts.add(all.length);
-  const taken: [number, number][] = [];
+  const plain = (body: string) => body.replace(/\r\n?/g, "\n").replace(/[ \t]+$/gm, "").trim();
+  const texts = seen.map(plain);
+  /** Where a text of the proxy is used up already, as [from, to]. */
+  const taken: [number, number][][] = texts.map(() => []);
+  const isFree = (at: number, from: number, to: number) => taken[at]!.every(([a, b]) => to <= a || from >= b);
+
+  /** The parts of the proxy's texts, from this place on, that make up exactly `text`. */
+  const partsOf = (text: string, first: number, start: number): [number, number, number][] | null => {
+    const parts: [number, number, number][] = [];
+    let rest = text;
+    for (let at = first, from = start; at < texts.length; at += 1, from = 0) {
+      const tail = texts[at]!.slice(from);
+      if (!tail) continue;
+      const whole = rest.startsWith(tail);
+      // It may end before the proxy's text does, at the end of a line.
+      const ends = !whole && tail.startsWith(`${rest}\n`) && text.length >= LONG_ENOUGH;
+      if (!whole && !ends) return null;
+      const to = from + (whole ? tail.length : rest.length);
+      if (!isFree(at, from, to)) return null;
+      parts.push([at, from, to]);
+      // Where two texts of the proxy meet, the file may have a break or none.
+      rest = whole ? rest.slice(tail.length).trimStart() : "";
+      if (!rest) return parts;
+    }
+    return null;
+  };
+
   return filed.map((body) => {
-    const { text, gaps: own } = withoutSpaces(body);
-    // The same words, not only the same letters. Where two texts of the proxy meet, the file may have a break or none.
-    const sameWords = (at: number) => {
-      for (let n = 1; n < text.length; n += 1) {
-        if (own.has(n) !== gaps.has(at + n) && !starts.has(at + n)) return false;
+    const text = plain(body);
+    for (let at = 0; at < texts.length; at += 1) {
+      const starts = [0];
+      // It may begin later in the proxy's text, at the beginning of a line.
+      if (text.length >= LONG_ENOUGH) {
+        const line = text.slice(0, text.indexOf("\n") < 0 ? text.length : text.indexOf("\n"));
+        for (let n = texts[at]!.indexOf(`\n${line}`); n >= 0; n = texts[at]!.indexOf(`\n${line}`, n + 1)) starts.push(n + 1);
       }
-      return true;
-    };
-    for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) {
-      const end = at + text.length;
-      // A few words can stand inside another text by chance.
-      if (text.length < LONG_ENOUGH && !(starts.has(at) && starts.has(end))) continue;
-      if (taken.some(([from, to]) => at < to && end > from) || !sameWords(at)) continue;
-      taken.push([at, end]);
-      return true;
+      for (const start of starts) {
+        const parts = partsOf(text, at, start);
+        if (!parts) continue;
+        for (const [one, from, to] of parts) taken[one]!.push([from, to]);
+        return true;
+      }
     }
     return false;
   });

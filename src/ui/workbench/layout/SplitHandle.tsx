@@ -305,7 +305,7 @@ export function SplitHandle({
         ? 0.2
         : event.key === "End"
           ? 0.8
-          : Math.min(0.98, Math.max(0.02, current + (mirrored ? -dir : dir) * step));
+          : Math.round(Math.min(0.98, Math.max(0.02, current + (mirrored ? -dir : dir) * step)) * 1000) / 1000;
     event.preventDefault();
     event.stopPropagation();
     onResizeRatio(next);

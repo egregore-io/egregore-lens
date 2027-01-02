@@ -235,18 +235,23 @@ it("gives Effort radiogroup one tab stop and navigates from the focused option",
   await open({
     harness_models: {
       kind: "claude",
+      status: "ok",
+      refreshing: false,
       defaultModel: "claude-opus-4-6",
       defaultEffort: "medium",
       models: [
         {
           id: "claude-opus-4-6",
-          label: "Opus 4.6",
+          name: "Opus 4.6",
+          free: false,
+          requiresSignIn: false,
           efforts: ["low", "medium", "high"],
           defaultEffort: "medium",
         },
       ],
     },
   });
+  await waitFor(() => expect(tile("Model").textContent).toContain("Opus 4.6"));
   fireEvent.click(tile("Model"));
   const effortGroup = await screen.findByRole("radiogroup", { name: "Effort" });
   const radios = within(effortGroup).getAllByRole("radio") as HTMLButtonElement[];

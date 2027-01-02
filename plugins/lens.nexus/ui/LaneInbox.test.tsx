@@ -568,7 +568,7 @@ describe("the quiet mark beside the conversation", () => {
   it("moves tab focus with ArrowRight, ArrowLeft, Home and End across inbox tabs", () => {
     render(<Harness />);
     fireEvent.click(tab());
-    const dmTab = screen.getByRole("tab", { name: /Direct messages/ });
+    const dmTab = screen.getByRole("tab", { name: /DMs/ });
     const channelsTab = screen.getByRole("tab", { name: /Channels/ });
     const notificationsTab = screen.getByRole("tab", { name: /Notifications/ });
 

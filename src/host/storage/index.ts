@@ -16,7 +16,6 @@ const uiCacheFiles = [
   "ui-cache.sqlite3-shm",
   "ui-cache.sqlite3-journal",
 ] as const;
-const reservedProjectDirs = new Set(["kernel", "review-snapshots"]);
 const folders = [
   ["files", "attachments", "Chat attachments"], ["files", "review-files", "Files under review"],
   ["files", "comment-files", "Files in comments"], ["cache", "review-renditions", "Review previews"],
@@ -155,8 +154,7 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
     const names = await children(dir).catch(() => null);
     if (!names) await add(kind, kind, kind === "versions" ? "Installed versions" : "Project files", []);
-    const visible = kind === "projects" ? (names ?? []).filter(name => !reservedProjectDirs.has(name)) : (names ?? []);
-    for (const [i,name] of visible.entries()) {
+    for (const [i,name] of (names ?? []).entries()) {
       const label = kind === "projects" ? "Project " + (i + 1) : name;
       await add(kind, kind + ":" + name, label, [join(dir, name)], name);
     }

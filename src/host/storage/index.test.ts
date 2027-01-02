@@ -14,15 +14,15 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     for (const dir of [
       join(data,"cache"),
       join(data,"attachments"),
-      join(data,"projects","kernel"),
-      join(data,"projects","review-snapshots"),
+      join(data,"kernel"),
+      join(data,"review-snapshots"),
       join(data,"projects","alpha"),
       join(plugins,"example"),
       join(data,"plugins","example","data"),
     ])
       await mkdir(dir, { recursive: true });
-    await writeFile(join(data,"projects","kernel","state.db"), "db");
-    await writeFile(join(data,"projects","review-snapshots","snap"), "s");
+    await writeFile(join(data,"kernel","state.db"), "db");
+    await writeFile(join(data,"review-snapshots","snap"), "s");
     await writeFile(join(data,"projects","alpha","page.md"), "p");
     await writeFile(file, "hello");
     await link(file, join(data,"cache","two"));

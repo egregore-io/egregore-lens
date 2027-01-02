@@ -403,4 +403,27 @@ describe("ProjectSettingsTeam", () => {
       expect(onStatus).toHaveBeenLastCalledWith(expect.stringMatching(/Could not clear the role on Gateway for Verifier/), true),
     );
   });
+
+  it("supports ArrowDown, Home, and End keyboard navigation inside the Add role popover menu", async () => {
+    render(
+      <ProjectSettingsTeam
+        projectId="p1"
+        projectName="Workspace"
+        board={false}
+        onOpenMember={vi.fn()}
+        onOpenTeamRoster={vi.fn()}
+        onStatus={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Add a role" }));
+    const menu = await screen.findByRole("menu");
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(items.length).toBeGreaterThanOrEqual(2);
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(items[items.length - 1]);
+  });
 });

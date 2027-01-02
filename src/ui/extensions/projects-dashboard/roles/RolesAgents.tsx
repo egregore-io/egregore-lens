@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Puzzle, Repeat, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
@@ -70,9 +70,38 @@ export function RoleMenu({
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    const active =
+      list?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]:not(:disabled)') ??
+      list?.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)');
+    active?.focus({ preventScroll: true });
+  }, [open]);
   const pick = (to: JobRoleDefinition | null) => {
     setOpen(false);
     if ((to?.id ?? null) !== (current?.id ?? null)) onPick(to, triggerRef.current);
+  };
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
+    );
+    if (items.length === 0) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(idx + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(idx - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -87,7 +116,7 @@ export function RoleMenu({
       </PopoverTrigger>
       <PopoverContent align="end" className="lens-roles-pop" aria-label={`Role for ${agent.name}`}>
         <div className="lens-roles-pop-title">Role for {agent.name}</div>
-        <div className="lens-roles-pop-list" role="menu">
+        <div ref={listRef} className="lens-roles-pop-list" role="menu" onKeyDown={onMenuKeyDown}>
           <button type="button" role="menuitemradio" aria-checked={!current} className="lens-roles-pop-row" onClick={() => pick(null)}>
             <RoleSwatch kind="none" />
             <span>No role</span>

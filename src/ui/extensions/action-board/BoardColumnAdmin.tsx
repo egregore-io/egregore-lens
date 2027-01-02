@@ -156,6 +156,8 @@ export function ColumnRename({ column, admin, state }: {
       onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
         if (event.key === "Enter") save(event.currentTarget.value);
         if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
           settled.current = true;
           state.setRenaming(null);
         }
@@ -267,7 +269,18 @@ export function DeleteColumnPanel({ column, board, count, admin, state }: {
   );
   const lastDone = onlyDoneColumn(board, column);
   return (
-    <div className="lens-board-column-delete" role="group" aria-label={`Delete ${column.name}`}>
+    <div
+      className="lens-board-column-delete"
+      role="group"
+      aria-label={`Delete ${column.name}`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          state.setDeleting(null);
+        }
+      }}
+    >
       {lastDone ? <LastDoneWarning /> : null}
       <span className="lens-board-column-delete-count">{said(state.scope, count === 1 ? "1 ticket" : `${count} tickets`)}</span>
       <Select aria-label={said(state.scope, "Move its tickets to")} value={destination} onChange={(event) => setDestination(event.target.value)}>
@@ -308,7 +321,18 @@ export function RekindColumnPanel({ column, board, admin, state }: {
   const choice = state.rekinding;
   if (!choice || choice.id !== column.id) return null;
   return (
-    <div className="lens-board-column-delete" role="group" aria-label={`Change the kind of ${column.name}`}>
+    <div
+      className="lens-board-column-delete"
+      role="group"
+      aria-label={`Change the kind of ${column.name}`}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          state.setRekinding(null);
+        }
+      }}
+    >
       {onlyDoneColumn(board, column) ? <LastDoneWarning /> : null}
       <span className="lens-board-column-delete-count">{COLUMN_KIND_LABEL[column.kind]} → {COLUMN_KIND_LABEL[choice.kind]}</span>
       <span className="lens-board-column-delete-actions">
@@ -329,12 +353,13 @@ export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: 
   const [openWith, setOpenWith] = useState<BoardIntent | null>(null);
   const open = Boolean(openWith && boardIntentCurrent(openWith, state.scope));
   const setOpen = (next: boolean) => setOpenWith(next ? state.intent("") : null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<ActionColumnKind>("active");
   if (!open) {
     return (
       <div className="lens-board-column-add">
-        <button type="button" className="lens-board-column-add-button" aria-label="Add column" title="Add column" onClick={() => setOpen(true)}>
+        <button ref={addButtonRef} type="button" className="lens-board-column-add-button" aria-label="Add column" title="Add column" onClick={() => setOpen(true)}>
           <Plus aria-hidden="true" />
         </button>
       </div>
@@ -349,7 +374,18 @@ export function AddColumn({ admin, state }: { admin: ActionColumnsAdmin; state: 
     setName("");
   };
   return (
-    <form className="lens-board-column-add lens-board-column-add-form" onSubmit={submit}>
+    <form
+      className="lens-board-column-add lens-board-column-add-form"
+      onSubmit={submit}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+          window.setTimeout(() => addButtonRef.current?.focus(), 0);
+        }
+      }}
+    >
       <Input autoFocus aria-label="Column name" placeholder="Column name" maxLength={64} value={name} onChange={(event) => setName(event.target.value)} />
       <fieldset className="lens-board-column-kinds">
         <legend className="lens-board-sr-only">Kind</legend>

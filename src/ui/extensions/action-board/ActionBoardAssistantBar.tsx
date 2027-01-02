@@ -31,6 +31,28 @@ export function ActionBoardAssistantBar({
   running: boolean;
 }) {
   const aidedBarRef = useRef<HTMLDivElement>(null);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  const restoreFabRef = useRef(false);
+
+  useEffect(() => {
+    if (mode === "idle" && restoreFabRef.current) {
+      restoreFabRef.current = false;
+      fabRef.current?.focus();
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (mode === "idle") return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      restoreFabRef.current = true;
+      onModeChange("idle");
+    };
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, [mode, onModeChange]);
 
   useEffect(() => {
     if (mode !== "aided") return;
@@ -57,6 +79,7 @@ export function ActionBoardAssistantBar({
     return (
       <div className="lens-board-fab-layer u-center">
         <Button
+          ref={fabRef}
           type="button"
           variant="secondary"
           size="sm"

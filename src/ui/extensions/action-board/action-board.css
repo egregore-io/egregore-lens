@@ -543,6 +543,7 @@
   }
 
   .lens-board-triage-fold {
+    position: relative;
     display: inline-grid;
     margin-left: auto;
     place-items: center;
@@ -554,8 +555,15 @@
     cursor: pointer;
   }
 
+  .lens-board-triage-fold::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+
   /* A finished Board column's fold control: the List fold's chevron. */
   .lens-board-kanban-col-fold {
+    position: relative;
     display: inline-grid;
     flex: 0 0 auto;
     place-items: center;
@@ -565,6 +573,12 @@
     background: transparent;
     color: var(--lens-text-secondary);
     cursor: pointer;
+  }
+
+  .lens-board-kanban-col-fold::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
 
   .lens-board-kanban-col-fold[aria-expanded="false"] .lens-board-triage-fold-icon {
@@ -837,6 +851,11 @@
     transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
   }
 
+  .lens-board-action-row:focus-visible {
+    outline: 2px solid var(--lens-accent);
+    outline-offset: -2px;
+  }
+
   .lens-board-action-row:hover {
     background: var(--lens-surface-control-hover);
   }
@@ -1102,15 +1121,30 @@
   }
 
   .lens-board-column-menu {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.25rem;
-    height: 1.25rem;
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    width: 1.5rem;
+    height: 1.5rem;
     flex: 0 0 auto;
     border-radius: var(--lens-radius-sm);
     color: var(--lens-text-muted);
     opacity: 0;
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .lens-board-column-menu {
+      opacity: 1;
+    }
+  }
+
+  .lens-board-column-menu:focus-visible {
+    opacity: 1;
+    outline: 2px solid var(--lens-accent);
+    outline-offset: -2px;
   }
 
   .lens-board-column-menu svg {
@@ -1304,11 +1338,14 @@
   }
 
   .lens-board-story-add {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 1.25rem;
-    height: 1.25rem;
+    min-width: 1.5rem;
+    min-height: 1.5rem;
+    width: 1.5rem;
+    height: 1.5rem;
     flex: 0 0 auto;
     border-radius: var(--lens-radius-sm);
     color: var(--lens-text-muted);
@@ -1433,6 +1470,11 @@
 
   .lens-project-action-card-head[draggable="true"]:active {
     cursor: grabbing;
+  }
+
+  .lens-board-kanban-card:focus-visible {
+    outline: 2px solid var(--lens-accent);
+    outline-offset: -2px;
   }
 
   .lens-board-kanban-card:hover {

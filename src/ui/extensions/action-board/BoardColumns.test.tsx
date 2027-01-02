@@ -212,4 +212,20 @@ describe("reads and writes are fenced", () => {
     expect(columnTitles()).not.toContain("QA");
     expect(columnTitles()).toContain("From the new runtime");
   });
+
+  it("stops Escape from bubbling out of the Add column form and restores trigger focus", async () => {
+    const parentKeyDown = vi.fn();
+    render(
+      <div onKeyDown={parentKeyDown}>
+        <KanbanBoard scope={SCOPE} items={[]} selectedId={null} onMove={vi.fn()} onSelect={vi.fn()} onOpenDetail={vi.fn()} />
+      </div>,
+    );
+    const addButton = await screen.findByRole("button", { name: "Add column" });
+    fireEvent.click(addButton);
+    const input = screen.getByRole("textbox", { name: "Column name" });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Column name" })).toBeNull();
+    expect(parentKeyDown).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add column" })));
+  });
 });

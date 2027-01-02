@@ -557,7 +557,7 @@ export function ActionDetail({
             {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
             <span className="lens-task-edit-pair">
               <Button size="sm" variant="outline" className="lens-task-cancel" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
-              <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty} onClick={onSave}>Save</Button>
+              <Button size="sm" variant="primary" className="lens-task-save" disabled={!dirty || pendingSave} onClick={onSave}>Save</Button>
             </span>
           </span>
         )}
@@ -776,7 +776,18 @@ export function ActionDetail({
           {form ? (
             <>
               <TabStrip className="lens-board-detail-tabs" ariaLabel={said(stored.egregoreProjectId, "Edit ticket")} activeId={tab} items={editTabs} onSelect={setTab} />
-              <section className="lens-board-detail-section" role="tabpanel" aria-label={tab}>
+              <section
+                className="lens-board-detail-section"
+                role="tabpanel"
+                aria-label={tab}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !pendingSave && !event.defaultPrevented) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    escape();
+                  }
+                }}
+              >
                 {tab === "Details" && (
                   <div className="u-stack u-gap-3">
                     <Field label="Title">
@@ -1316,7 +1327,7 @@ export function ActionDetail({
         {form && (
           <div className="lens-board-detail-footer">
             {!showHeader && dirty && <Pill tone="amber">Unsaved</Pill>}
-            <Button size="sm" variant="primary" disabled={!dirty} onClick={onSave}>Save</Button>
+            <Button size="sm" variant="primary" disabled={!dirty || pendingSave} onClick={onSave}>Save</Button>
             <Button size="sm" variant="ghost" disabled={pendingSave} onClick={onCancel}>Cancel</Button>
           </div>
         )}

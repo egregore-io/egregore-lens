@@ -416,8 +416,15 @@ export function TaskSubtasks({
   const [addingWith, setAddingWith] = useState<BoardIntent | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const adding = Boolean(addingWith && boardIntentCurrent(addingWith) && addingWith.scope === (story.egregoreProjectId || ""));
+  const addBtnRef = useRef<HTMLButtonElement>(null);
   const submit = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Escape") setAddingWith(null);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setAddingWith(null);
+      window.setTimeout(() => addBtnRef.current?.focus(), 0);
+      return;
+    }
     if (event.key !== "Enter" || !onAdd || !addingWith) return;
     const field = event.currentTarget;
     const title = field.value.trim();
@@ -456,7 +463,7 @@ export function TaskSubtasks({
         </span>
         <span className="lens-task-count">{progress.allDropped ? "All dropped" : `${progress.done}/${progress.total}`}</span>
         {onAdd ? (
-          <IconButton className="lens-task-icon lens-task-section-add" title="Add subtask" aria-label={`Add subtask to ${name}`}
+          <IconButton ref={addBtnRef} className="lens-task-icon lens-task-section-add" title="Add subtask" aria-label={`Add subtask to ${name}`}
             size="icon-xs" variant="ghost"
             onClick={() => {
               setAddError(null);

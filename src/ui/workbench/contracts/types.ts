@@ -970,6 +970,9 @@ export type ChatTelemetryAddOnCapability = {
   };
   usage: {
     state: string;
+    exhausted?: boolean;
+    resetHint?: string;
+    activeModel?: string;
     scopeLabel?: string;
     scope?: string;
     note?: string;

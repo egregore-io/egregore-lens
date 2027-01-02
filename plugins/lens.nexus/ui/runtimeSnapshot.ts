@@ -15,7 +15,7 @@ export type RuntimeSnapshotIncarnation = {
 export type RuntimeSnapshotRow = {
   runtimeId: string; agentId: string; harness: string;
   cwd?: string; transport?: string;
-  presence: "online" | "busy" | "offline" | "needs_setup" | "not_responding"; active: boolean;
+  presence: "online" | "busy" | "offline" | "needs_setup" | "not_responding" | "quota_exhausted"; active: boolean;
   startedAt: number; stoppedAt?: number; lastHeartbeat?: number;
   incarnation?: RuntimeSnapshotIncarnation;
   incarnationRevision?: number;
@@ -58,7 +58,7 @@ function row(value: unknown): RuntimeSnapshotRow {
   const parsed: RuntimeSnapshotRow = {
     runtimeId: identity(wire.runtimeId, "runtimeId"), agentId: identity(wire.agentId, "agentId"),
     harness: identity(wire.harness, "harness"), active: wire.active,
-    presence: oneOf(wire.presence, ["online", "busy", "offline", "needs_setup", "not_responding"], "presence"),
+    presence: oneOf(wire.presence, ["online", "busy", "offline", "needs_setup", "not_responding", "quota_exhausted"], "presence"),
     startedAt: number(wire.startedAt, "startedAt"),
   };
   for (const key of ["cwd", "transport", "accountLoginHandle"] as const)

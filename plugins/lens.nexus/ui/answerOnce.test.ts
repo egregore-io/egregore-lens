@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answersOnce, recordedOnce } from "./answerOnce";
+import { answersOnce, inputsOnce, recordedOnce } from "./answerOnce";
 import type { NexusConversationRow } from "./chatContract";
 import { LiveTextPreviews } from "./liveTextPreview";
 import type { PluginContext } from "./plugin-api";

@@ -36,6 +36,21 @@
     white-space: nowrap;
   }
 
+  .lens-chip,
+  .lens-pill {
+    max-width: 100%;
+  }
+
+  :is(.lens-chip, .lens-pill) > svg {
+    flex-shrink: 0;
+  }
+
+  :is(.lens-chip, .lens-pill) > :not(svg) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .lens-chip {
     min-height: 22px;
     border: var(--lens-border-width) solid var(--lens-border-subtle);
@@ -44,6 +59,30 @@
     color: var(--lens-text-secondary);
     padding: 0 var(--lens-space-2);
     font-size: var(--lens-text-xs);
+  }
+
+  :is(button, a, [role="button"]):is(.lens-chip, .lens-pill) {
+    cursor: pointer;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  :is(button, a, [role="button"]):is(.lens-chip, .lens-pill):hover:not(:disabled) {
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-default);
+    color: var(--lens-text-primary);
+  }
+
+  :is(button, a, [role="button"]):is(.lens-chip, .lens-pill):active:not(:disabled) {
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+
+  :is(button, a, [role="button"]):is(.lens-chip, .lens-pill):focus-visible {
+    outline: 2px solid var(--lens-border-focus);
+    outline-offset: 2px;
   }
 
   .lens-pill {
@@ -289,8 +328,14 @@
     color: var(--lens-text-primary);
     padding: var(--lens-space-2) var(--lens-space-3);
     font-size: var(--lens-text-sm);
-    box-shadow: 0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent);
+    box-shadow: 0 20px 48px color-mix(in srgb, var(--lens-shade) 54%, transparent);
     pointer-events: auto;
+  }
+
+  :where(:root[data-theme="light"]) .lens-toast {
+    box-shadow:
+      0 16px 36px color-mix(in srgb, var(--lens-shade) 18%, transparent),
+      0 4px 12px color-mix(in srgb, var(--lens-shade) 8%, transparent);
   }
 
   .lens-toast-body {
@@ -354,7 +399,20 @@
     border-radius: var(--lens-box-corner, var(--lens-radius-lg));
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     box-shadow:
-      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      0 20px 48px color-mix(in srgb, var(--lens-shade) 54%, transparent),
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent);
+  }
+
+  :where(:root[data-theme="light"]) :where(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="context-menu-content"],
+    [data-slot="context-menu-sub-content"],
+    [data-slot="popover-content"]
+  ) {
+    box-shadow:
+      0 16px 36px color-mix(in srgb, var(--lens-shade) 18%, transparent),
+      0 4px 12px color-mix(in srgb, var(--lens-shade) 8%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
   }
 }

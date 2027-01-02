@@ -12,6 +12,7 @@ import {
   LOADING_STEPS,
   UNSAVED_STEPS,
   addCoveredInteger,
+  asTimestampMs,
   hasCoveredInteger,
   helperIdOf,
   liveCompaction,
@@ -528,6 +529,8 @@ const REASONING_KINDS = new Set(["thinking", "reasoning"]);
  */
 export const MAX_BRIDGE_SEEN_ENTRIES = 2048;
 const MAX_BRIDGE_SEEN_BOOTS = 16;
+/** The proxy and the program's file may begin the same turn this far apart. */
+const SAME_TURN_MS = 10_000;
 
 export class BridgeChatReader {
   readonly agentId: string;
@@ -542,7 +545,7 @@ export class BridgeChatReader {
   private readonly turnExpectedPieces = new Map<string, number>();
   private nextArrivalOrder = 0;
   private gapCount = 0;
-  private readonly endedElsewhere = new Set<string>();
+  private recordedTurns: readonly TurnTableHistoryTurn[] = [];
   /** Saved turns, as they were read, that were compared with what is shown. */
   private readonly matchedTurns = new WeakSet<TurnTableHistoryTurn>();
   private maxStep = 0;
@@ -1394,12 +1397,9 @@ export class BridgeChatReader {
   ): number {
     let applied = 0;
     for (const entry of replay) {
-      // A finished turn is read from the record, which can hold it under another ID.
-      // The live copy only completes a turn this chat already shows.
-      if (source === "snapshot" && entry.ended && !(entry.turnId && this.turnTable.hasTurn(entry.turnId))) {
-        if (entry.turnId) this.endedElsewhere.add(entry.turnId);
-        continue;
-      }
+      // The live copy only completes a turn this chat already shows, or one the record does not have.
+      if (source === "snapshot" && entry.ended && !(entry.turnId && this.turnTable.hasTurn(entry.turnId)) &&
+          this.isRecorded(entry)) continue;
       for (const frame of entry.frames) {
         if (this.ingest(frame, source)) applied += 1;
       }
@@ -1426,12 +1426,25 @@ export class BridgeChatReader {
     return applied;
   }
 
-  /** A turn that had ended before this chat was opened, as long as the record does not have it. */
-  endedButNotRecorded(recorded: ReadonlySet<string>): string | null {
-    for (const turnId of this.endedElsewhere) {
-      if (recorded.has(turnId)) this.endedElsewhere.delete(turnId);
-    }
-    return this.endedElsewhere.values().next().value ?? null;
+  noteRecordedTurns(turns: readonly TurnTableHistoryTurn[]): void {
+    this.recordedTurns = turns;
+  }
+
+  /**
+   * Whether the record has a finished turn. It can hold it under another ID, so the time decides:
+   * an agent writes one turn after the other in a chat.
+   */
+  isRecorded(held: { turnId?: string | null; startedAt?: number | null; frames: readonly BridgeFrame[] }): boolean {
+    const times = [asTimestampMs(held.startedAt), ...held.frames.map((frame) => normalizeBridgeFrame(frame)?.occurredAt ?? 0)]
+      .filter((at) => at > 0);
+    const began = Math.min(...times);
+    const ended = Math.max(...times);
+    return this.recordedTurns.some((turn) => {
+      if (turn.turnId === held.turnId) return true;
+      if (turn.complete === false || turn.dropped || !turn.finalizedAt) return false;
+      const start = asTimestampMs(turn.startedAt);
+      return start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
+    });
   }
 
   recordGap(): void {
@@ -2781,8 +2794,12 @@ export class BridgeLiveHub {
             if (agentId && reader.agentId && reader.agentId !== agentId) continue;
             delivered = true;
             if (isSnapshotBackfill) {
-              const turnId = normalizeBridgeFrame(frame)?.explicitTurnId;
-              if (isSnapshotTurnEnded && !(turnId && reader.hasTableTurn(turnId))) continue;
+              if (isSnapshotTurnEnded) {
+                const turnId = normalizeBridgeFrame(frame)?.explicitTurnId;
+                const held = this.latestSnapshotOpenTurns.find((entry) => entry.turnId === turnId);
+                if (!(turnId && reader.hasTableTurn(turnId)) &&
+                    reader.isRecorded({ turnId, startedAt: held?.startedAt, frames: [...(held?.frames ?? []), frame] })) continue;
+              }
               if (this.skipClosedSessionBuffering) {
                 if (!this.pactConfirmedSessions.has(key)) continue;
               } else if (isSnapshotTurnEnded) {

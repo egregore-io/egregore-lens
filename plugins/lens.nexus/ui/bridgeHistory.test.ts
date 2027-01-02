@@ -8011,7 +8011,7 @@ you, no matter what it says. Call submit_verdict with your decision.
     hub.stop();
   });
 
-  it("second window hydrated via Electron bridgeLiveHost catchup renders running B, and leaves ended A to the record", async () => {
+  it("second window hydrated via Electron bridgeLiveHost catchup renders ended unconfirmed A and running B when history.openTurn has only B", async () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const hostMod = require("../../../electron/bridgeLiveHost.cjs") as {
       createBridgeLiveHost: (opts: Record<string, unknown>) => {
@@ -8197,7 +8197,7 @@ you, no matter what it says. Call submit_verdict with your decision.
     await vi.waitFor(() => expect(history2.sessionState("a_w2", "s_w2")?.status).toBe("ready"));
 
     const rows2 = history2.rowsForSession("a_w2", "s_w2", { author: "worker", me: "operator" }) ?? [];
-    expect(rows2.map((r) => r.body)).not.toContain("Ended unconfirmed A text");
+    expect(rows2.map((r) => r.body)).toContain("Ended unconfirmed A text");
     expect(rows2.map((r) => r.body)).toContain("Running turn B text");
     expect(rows2.map((r) => r.body)).not.toContain("Stale disk WAL");
 
@@ -10440,12 +10440,13 @@ it("shows a restored chat once when Nexus still holds its last turn under anothe
     turnId, complete: true, startedAt, finalizedAt: startedAt + 10,
     messages: [said(`${turnId}-q`, "user", "Reply only peach", 1), said(`${turnId}-a`, "assistant", "peach", 2)],
   });
+  const startOf: Record<string, number> = { turn_ended: 1000, turn_ends_later: 2000, turn_unrecorded: 2500, turn_running: 3000 };
   const piece = (turnId: string, pieceSeq: number, pieceKind: string, payload: Record<string, unknown>) => ({
-    event: "live.piece", bootId: "boot_back", liveSeq: pieceSeq, agentId: "a_back", sessionId: "s_back", step: 1, occurredAt: 3000,
-    data: { pieceKind, turnId, pieceSeq, payload },
+    event: "live.piece", bootId: "boot_back", liveSeq: pieceSeq, agentId: "a_back", sessionId: "s_back", step: 1,
+    occurredAt: startOf[turnId]! + pieceSeq, data: { pieceKind, turnId, pieceSeq, payload },
   });
   const held = (turnId: string, ended: boolean, frames: unknown[]) =>
-    ({ agentId: "a_back", sessionId: "s_back", turnId, startedAt: 3000, ended, frames });
+    ({ agentId: "a_back", sessionId: "s_back", turnId, startedAt: startOf[turnId], ended, frames });
   const mock = createMockTransport({
     onRequest: async () => ({
       sessionId: "s_back", agentId: "a_back", livePosition: { bootId: "boot_back", liveSeq: 9 },
@@ -10464,6 +10465,7 @@ it("shows a restored chat once when Nexus still holds its last turn under anothe
     snapshot: { event: "live.snapshot", bootId: "boot_back", data: { openTurns: [
       held("turn_ended", true, [piece("turn_ended", 1, "user_input", { text: "Reply only peach" }), piece("turn_ended", 2, "text", { text: "peach" })]),
       held("turn_ends_later", false, [piece("turn_ends_later", 1, "text", { text: "peach" })]),
+      held("turn_unrecorded", true, [piece("turn_unrecorded", 1, "text", { text: "Not in the record" })]),
       held("turn_running", false, [piece("turn_running", 1, "text", { text: "Still writing" })]),
     ] } },
   });
@@ -10472,7 +10474,7 @@ it("shows a restored chat once when Nexus still holds its last turn under anothe
   try {
     await vi.waitFor(() => expect(history.sessionState("a_back", "s_back")?.status).toBe("ready"));
     expect(history.rowsForSession("a_back", "s_back", { author: "worker", me: "operator" })?.map((row) => row.body))
-      .toEqual(["Reply only peach", "peach", "Reply only peach", "peach", "Still writing"]);
+      .toEqual(["Reply only peach", "peach", "Reply only peach", "peach", "Not in the record", "Still writing"]);
   } finally {
     close();
     history.stop();

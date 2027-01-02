@@ -61,6 +61,8 @@
     display: grid; justify-items: center; align-content: center; gap: .25rem; min-block-size: 4rem; padding: .625rem .75rem; border: 0; border-radius: 2px 2px 12px 2px; background: linear-gradient(100deg, var(--pp-3), var(--pp-sheet)); box-shadow: 0 0 0 1px var(--pp-line), 0 6px 8px -5px var(--pp-near); color: var(--lens-text-primary); font-size: var(--lens-text-sm); font-weight: 540; text-align: center; overflow-wrap: anywhere;
     &:nth-child(even) { background: linear-gradient(-100deg, var(--pp-2), var(--pp-sheet)); }
     &:hover:not(:disabled) { box-shadow: 0 0 0 1.5px var(--lens-accent), 0 6px 8px -5px var(--pp-near); }
+    &:active:not(:disabled) { transform: translateY(1px); }
+    &:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
     &[aria-pressed="true"] { background: var(--lens-key-face); color: var(--lens-key-ink); }
     &:last-of-type:nth-child(odd) { grid-column: 1 / -1; min-block-size: 2.75rem; }
   }

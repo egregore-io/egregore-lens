@@ -22,14 +22,22 @@ export function MarkerMenu({ name, openLabel = "Open", children, items }: {
   return <DropdownMenu open={open} onOpenChange={setOpen}>
     <DropdownMenuTrigger asChild>
       <span ref={holder} className="ticket-marker" role="group" aria-label={name} data-open={open || undefined}
+        onPointerDown={(event) => {
+          if (event.button === 0) event.preventDefault();
+        }}
         onClickCapture={(event: MouseEvent) => {
           if (passing.current || event.altKey || event.ctrlKey || event.metaKey) return;
           event.preventDefault();
           event.stopPropagation();
-          setOpen(true);
+          setOpen((current) => !current);
         }}>{children}</span>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" onCloseAutoFocus={(event) => {
+    <DropdownMenuContent
+      align="start"
+      onPointerDownOutside={(event) => {
+        if (holder.current?.contains(event.target as Node)) event.preventDefault();
+      }}
+      onCloseAutoFocus={(event) => {
       event.preventDefault();
       const target = marker();
       if (!after.current) {

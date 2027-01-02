@@ -133,6 +133,7 @@ export function ProjectPageCreateDialog({
                 aria-describedby={`${ids.desc}-${template.id}`}
                 className="lens-nerve-template-tile"
                 data-on={on ? "true" : undefined}
+                disabled={busy}
                 onClick={() => pickTemplate(template)}
               >
                 <Icon aria-hidden="true" className="lens-nerve-row-icon" />
@@ -150,6 +151,7 @@ export function ProjectPageCreateDialog({
               id={ids.title}
               value={title}
               autoFocus
+              disabled={busy}
               placeholder={projectName ? `A title for this ${projectName} page` : "A title for this page"}
               onChange={(event) => setTitle(event.target.value)}
             />
@@ -159,6 +161,7 @@ export function ProjectPageCreateDialog({
             <select
               id={ids.section}
               className="lens-nerve-select"
+              disabled={busy}
               value={section}
               onChange={(event) => {
                 setSection(event.target.value);
@@ -181,6 +184,7 @@ export function ProjectPageCreateDialog({
                 <Input
                   id={ids.ticket}
                   className="lens-nerve-input-mono"
+                  disabled={busy}
                   value={ticket}
                   placeholder="Ticket ref"
                   onChange={(event) => setTicket(event.target.value)}
@@ -192,6 +196,7 @@ export function ProjectPageCreateDialog({
                 </span>
                 <Input
                   id={ids.bottomLine}
+                  disabled={busy}
                   value={bottomLine}
                   placeholder="One sentence the operator reads first"
                   onChange={(event) => setBottomLine(event.target.value)}

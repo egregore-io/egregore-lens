@@ -5,7 +5,8 @@ import type { ProjectDocSummary } from "@/ui/extensions/host";
 import { publishTicketOwnerNames } from "@/lib/ticketOwnerNamesCache";
 import { ThemeScope } from "@/ui/design/ThemeScope";
 import { wearShipped } from "@/ui/theme-views/wearForTests";
-import { SEEDED_SECTIONS, type NervePageReadState } from "./nerveHomeApi";
+import { BUILT_IN_TEMPLATES, createNerveHomeApi, NerveHomeApiProvider, SEEDED_SECTIONS, type NervePageReadState } from "./nerveHomeApi";
+import { ProjectPageCreateDialog } from "./ProjectPageCreateDialog";
 import type { ProjectNerveIndex } from "./nerveIndex";
 import type { NerveSearchState } from "./useNerveSearch";
 
@@ -345,4 +346,38 @@ it("keeps the kinds in folders in Paper: one is open with its last pages, and le
   fireEvent.click(plans);
   expect(plans.getAttribute("aria-expanded")).toBe("false");
   expect(folders.queryByRole("listitem")).toBeNull();
+});
+
+it("disables ProjectPageCreateDialog fields and template radios while creation is in flight", async () => {
+  let resolveCreate!: (value: any) => void;
+  const api = createNerveHomeApi({
+    createProjectPage: () => new Promise((resolve) => { resolveCreate = resolve; }),
+  });
+  render(
+    <NerveHomeApiProvider api={api}>
+      <ProjectPageCreateDialog
+        projectId="proj-1"
+        sections={SEEDED_SECTIONS}
+        templates={BUILT_IN_TEMPLATES}
+        initialTemplate="brief"
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </NerveHomeApiProvider>,
+  );
+  const titleInput = screen.getByLabelText("Title") as HTMLInputElement;
+  fireEvent.change(titleInput, { target: { value: "Release checklist" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+  expect(titleInput.disabled).toBe(true);
+  expect((screen.getByLabelText("Goes in") as HTMLSelectElement).disabled).toBe(true);
+  for (const radio of screen.getAllByRole("radio")) {
+    expect((radio as HTMLButtonElement).disabled).toBe(true);
+  }
+  resolveCreate({
+    project_id: "proj-1",
+    section: "briefs",
+    template: "brief",
+    page: PLAN_NEW,
+  });
 });

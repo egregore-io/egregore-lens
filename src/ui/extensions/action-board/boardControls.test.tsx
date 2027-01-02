@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // Reviewer's round-two display controls (reviewer-witnesses-round2), kept verbatim as the required behaviour.
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DropdownMenuItem } from "@/ui/design/primitives";
+import { MarkerMenu } from "./MarkerMenu";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
@@ -65,4 +67,33 @@ it("a rejected write leaves the authoritative cache unchanged",async()=>{
 it("missing assistant status while cold is not an explicit guess of todo", ()=>{
  const [patch]=parseAssistantJsonActions(JSON.stringify({actions:[{title:"Capture",egregoreProjectId:"p1"}]}),[]);
  expect(patch.status ?? "").toBe("");
+});
+it("MarkerMenu opens and closes via full pointerdown-to-click presses and passes through Open", async () => {
+ const onOpenMarker = vi.fn();
+ render(
+  <MarkerMenu name="spec.md" items={<DropdownMenuItem>Remove</DropdownMenuItem>}>
+   <button type="button" onClick={onOpenMarker}>spec.md</button>
+  </MarkerMenu>,
+ );
+ const marker = screen.getByRole("button", { name: "spec.md" });
+ const press = () => {
+  fireEvent.pointerDown(marker, { button: 0, pointerType: "mouse" });
+  fireEvent.pointerUp(marker, { button: 0, pointerType: "mouse" });
+  fireEvent.click(marker);
+ };
+ // Full pointerdown -> click opens the menu cleanly without immediately closing it
+ press();
+ expect(await screen.findByRole("menuitem", { name: "Remove" })).toBeTruthy();
+ expect(onOpenMarker).not.toHaveBeenCalled();
+
+ // Second full pointerdown -> click toggles the open menu closed
+ press();
+ await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Remove" })).toBeNull());
+ expect(onOpenMarker).not.toHaveBeenCalled();
+
+ // Re-open and choose Open: passes through to the underlying marker button
+ press();
+ const openItem = await screen.findByRole("menuitem", { name: "Open" });
+ fireEvent.click(openItem);
+ await waitFor(() => expect(onOpenMarker).toHaveBeenCalledTimes(1));
 });

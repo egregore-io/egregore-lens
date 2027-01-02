@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { DialogFrame } from "@/ui/design/patterns";
+import { DialogFrame, Toast } from "@/ui/design/patterns";
 
 afterEach(cleanup);
 const css = readFileSync("src/ui/design/patterns/frames/dialogFrame.css", "utf8");
@@ -38,4 +38,11 @@ it("says when it shows something and asks nothing", () => {
   expect(screen.getByRole("dialog").dataset.kind).toBeUndefined();
   rerender(<DialogFrame title="Page history" kind="shows">Versions</DialogFrame>);
   expect(screen.getByRole("dialog").dataset.kind).toBe("shows");
+});
+
+it("gives error toasts an alert role while keeping info and success polite", () => {
+  const { rerender } = render(<Toast tone="info">Saved</Toast>);
+  expect(screen.getByRole("status").textContent).toBe("Saved");
+  rerender(<Toast tone="error">Failed to save</Toast>);
+  expect(screen.getByRole("alert").textContent).toBe("Failed to save");
 });

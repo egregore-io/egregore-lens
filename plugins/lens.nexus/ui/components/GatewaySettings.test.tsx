@@ -73,19 +73,19 @@ it("shows the not-available state when the probe command is missing, and saves a
 });
 
 it("does not queue the sign-in wizard when clicking Reconnect while offline", () => {
-  let connected = false;
+  let snap = {
+    members: [],
+    threads: [],
+    runtimes: [],
+    gatewayOffline: true,
+    status: { configured: true, connected: false, gatewayUrl: "http://127.0.0.1:4197" },
+  };
   const listeners = new Set<() => void>();
   const openSurface = vi.fn();
   const ui = {
     ctx: { backend: { invoke: vi.fn(async () => ({ node: null, links: [] })) }, nav: { openSurface } },
     store: {
-      getSnapshot: () => ({
-        members: [],
-        threads: [],
-        runtimes: [],
-        gatewayOffline: !connected,
-        status: { configured: true, connected, gatewayUrl: "http://127.0.0.1:4197" },
-      }),
+      getSnapshot: () => snap,
       subscribe: (cb: () => void) => {
         listeners.add(cb);
         return () => listeners.delete(cb);
@@ -99,7 +99,11 @@ it("does not queue the sign-in wizard when clicking Reconnect while offline", ()
   expect((reconnect as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(reconnect);
   expect(screen.queryByTestId("nexus-setup")).toBeNull();
-  connected = true;
+  snap = {
+    ...snap,
+    gatewayOffline: false,
+    status: { ...snap.status, connected: true },
+  };
   for (const cb of listeners) cb();
   rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
   expect(screen.queryByTestId("nexus-setup")).toBeNull();

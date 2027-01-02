@@ -889,7 +889,7 @@ describe("dashboard", () => {
       responses:{...CONNECTED,threads:{threads:[{name:"core-leads",members:["principal","integrator"],lastAt:123}]}}
     });
     plugin.activate(ctx);
-    bound.commands.get("open-dashboard")!();
+    (bound.commands.get("open-dashboard") as () => void)();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agents", {}, { title: "Agents" });
     const Dashboard=bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={()=>{}} active />);

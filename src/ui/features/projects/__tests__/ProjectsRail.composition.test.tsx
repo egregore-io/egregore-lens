@@ -226,8 +226,8 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
       params: {},
       title: "Nexus",
     });
-    const view = render(<ProjectsRail />);
-    const nexusButton = view.getByRole("button", { name: "Nexus" });
+    render(<ProjectsRail />);
+    const nexusButton = launcher().getByRole("button", { name: "Nexus" });
     expect(nexusButton.getAttribute("aria-current")).toBe("page");
     fireEvent.click(nexusButton);
     expect(railModel.current.openRailSurface).toHaveBeenCalledWith(

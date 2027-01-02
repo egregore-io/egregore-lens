@@ -375,7 +375,12 @@
     box-shadow: 0 0 0 2px var(--lens-bg-primary), 0 0 0 3.5px var(--lens-text-primary);
   }
 
-  .ps-cover-btn > svg {
+  .ps-cover-btn:focus-visible {
+    outline: 2px solid var(--lens-border-focus);
+    outline-offset: 2px;
+  }
+
+  .ps-cover-btn > :is(svg, .lens-picture) {
     display: block;
     width: 100%;
     height: auto;

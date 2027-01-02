@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answersOnce } from "./answerOnce";
+import { answersOnce, recordedOnce } from "./answerOnce";
 import type { NexusConversationRow } from "./chatContract";
 import { LiveTextPreviews } from "./liveTextPreview";
 import type { PluginContext } from "./plugin-api";
@@ -152,4 +152,29 @@ it("draws an answer once in its turn and again after the next question", () => {
   expect(answersOnce(rows).map(({ key, liveTurnEnded }) => [key, liveTurnEnded === true])).toEqual([
     ["q1", false], ["saved", true], ["tool", false], ["q2", false], ["other", false], ["saved-again", false],
   ]);
+});
+
+it("draws an answer once when the proxy and the program's file both recorded it", () => {
+  const row = (key: string, turn: string, body: string, props: Partial<NexusConversationRow> = {}) => ({
+    key, author: "planner", authorKind: "claude", sessionId: "s_1", mine: false, when: 1, body, rowSource: "pact", bridgeTurnId: turn, ...props,
+  }) as NexusConversationRow;
+  const ask = (key: string) => row(key, "seen-turn-c4c63ada", "Go on", { mine: true });
+  const tool = row("tool", "seen-turn-c4c63ada", "", { tool: { id: "t", name: "Read", args: "{}", status: "done", result: "x" } });
+  // The sizes of a real chat: three texts of the proxy, one joined text in the file.
+  const texts = [["First I look. ", 201], ["Then I read it. ", 194], ["And this is what came out. ", 798]].map(([words, size]) =>
+    String(words).repeat(70).slice(0, Number(size)));
+  const proxy = texts.map((text, index) => row(`seen-${index}`, "seen-turn-c4c63ada", text));
+  const joined = row("file", "turn_fbe620f5", texts.join("\n\n"));
+  const short = [row("seen-short", "seen-turn-ef4e6ad7", "peach"), row("file-short", "turn_8eb181bb", "peach\n")];
+  expect(recordedOnce([ask("q1"), proxy[0]!, tool, proxy[1]!, proxy[2]!, joined, ask("q2"), ...short]).map(({ key }) => key))
+    .toEqual(["q1", "seen-0", "tool", "seen-1", "seen-2", "q2", "seen-short"]);
+
+  const more = row("more", "turn_fbe620f5", `${texts[0]} And one thing the proxy never saw.`);
+  const part = row("part", "turn_fbe620f5", "look.");
+  const twice = [row("one", "seen-turn-ef4e6ad7", "Done."), row("two", "seen-turn-ef4e6ad7", "Done.")];
+  const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!]]) {
+    expect(recordedOnce(rows)).toBe(rows);
+  }
+  expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);
 });

@@ -148,7 +148,7 @@ import {
   type LocalChatCacheScope,
   type LocalChatCacheViewer,
 } from "./localChatCache";
-import { answersOnce, inputsOnce } from "./answerOnce";
+import { answersOnce, inputsOnce, recordedOnce } from "./answerOnce";
 import { oneRowPerItem } from "./oneRowPerItem";
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { startRegistry } from "./modelRegistry";
@@ -12001,7 +12001,7 @@ export class NexusUi {
             me,
           }) as HistoryRow[])
         : null;
-    const result = inputsOnce(answersOnce(
+    const result = recordedOnce(inputsOnce(answersOnce(
       bridgeHistoryRows !== null
         ? (() => {
             const pendingLocal = legacyRows.filter(
@@ -12021,7 +12021,7 @@ export class NexusUi {
           : bridgeRows
             ? joinHistoryWithBridgeRows(legacyRows, bridgeRows as HistoryRow[])
             : legacyRows,
-    ));
+    )));
     if (canMemoize) {
       this.activeLaneRowsMemo.set(key, {
         state,

@@ -104,6 +104,62 @@ export function answersOnce<Row extends NexusConversationRow>(rows: readonly Row
   return out.length === rows.length ? rows : out;
 }
 
+const bare = new Map<string, string>();
+function withoutSpaces(body: string): string {
+  let text = bare.get(body);
+  if (text === undefined) {
+    if (bare.size > 2000) bare.clear();
+    bare.set(body, text = body.replace(/\s+/g, ""));
+  }
+  return text;
+}
+
+/** An answer can be recorded twice: as the proxy saw it, and again from the program's own file, which
+ * may join several texts into one. What the proxy has is drawn, and of the file only what it lacks.
+ * Each text of the proxy stands for one copy, so words that were said twice stay twice. */
+export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
+  const copies = new Set<Row>();
+  let seen = new Map<string, Row[]>();
+  let filed = new Map<string, Row[]>();
+  const compare = () => {
+    for (const [lane, fromFile] of filed) {
+      const starts = new Set<number>();
+      let all = "";
+      for (const row of seen.get(lane) ?? []) {
+        starts.add(all.length);
+        all += withoutSpaces(row.body);
+      }
+      if (!all) continue;
+      starts.add(all.length);
+      const taken: [number, number][] = [];
+      for (const row of fromFile) {
+        const text = withoutSpaces(row.body);
+        for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + 1)) {
+          const end = at + text.length;
+          // A few words can stand inside another text by chance.
+          if (text.length < LONG_ENOUGH && !(starts.has(at) && starts.has(end))) continue;
+          if (taken.some(([from, to]) => at < to && end > from)) continue;
+          taken.push([at, end]);
+          copies.add(row);
+          break;
+        }
+      }
+    }
+    seen = new Map();
+    filed = new Map();
+  };
+  for (const row of rows) {
+    if (row.mine) { compare(); continue; }
+    const turn = row.bridgeTurnId;
+    if (!turn || !saved(row) || !words(row)) continue;
+    const side = turn.startsWith("seen-turn-") ? seen : turn.startsWith("turn_") ? filed : null;
+    const lane = `${helperPartitionOf(row)} ${row.turnFailed ? "failed" : ""}`;
+    side?.set(lane, [...(side.get(lane) ?? []), row]);
+  }
+  compare();
+  return copies.size ? rows.filter((row) => !copies.has(row)) : rows;
+}
+
 // One lane can contain a live turn and a recorded turn with different IDs.
 // Leave both turn tables intact. Only the input bubbles share an identity.
 export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {

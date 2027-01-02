@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useBoardActivity } from "./ticketHistory";
-import { mentionedTickets } from "@/ui/features/references/mentionedTickets";
 import { useTicketHappened } from "./TicketHappened";
 import { readTicketsAhead } from "./ticketReadAhead";
 import * as store from "./actionBoardStore";
@@ -387,7 +386,7 @@ it("renders multiple linked mock-ups in briefOrder inside the Design row", () =>
 
 it("opens a ticket that a chat named with its history already there, and asks anew for it", async () => {
   const said = (id: string, content: string) => ({ id, role: "assistant" as const, content, timestamp: 1, kind: "message" as const });
-  const refs = mentionedTickets([said("a", "T-9 and T-12"), said("b", "T-12, then T-9 again"), said("c", "nothing")]);
+  const refs = host.mentionedTickets([said("a", "T-9 and T-12"), said("b", "T-12, then T-9 again"), said("c", "nothing")]);
   expect(refs).toEqual(["T-9", "T-12"]);
   vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run));
   vi.stubGlobal("cancelIdleCallback", (timer: number) => clearTimeout(timer));

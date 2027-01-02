@@ -253,6 +253,7 @@ export {
   referenceMark,
   type Reference,
 } from "@/ui/features/references/references";
+export { mentionedTickets } from "@/ui/features/references/mentionedTickets";
 export type { TicketReader } from "@/ui/workbench/protocol/ticketReader";
 export { AgentLaneOpened } from "@/ui/features/references/ReferenceScope";
 export { ProjectReferenceScope, ReferenceAnchor, ReferenceLink, ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";

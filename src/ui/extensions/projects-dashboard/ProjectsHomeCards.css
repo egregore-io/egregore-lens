@@ -10,16 +10,12 @@
   .ph-card-panel-wrap {
     grid-column: 1 / -1;
     position: relative;
-    display: grid;
-    grid-template-rows: 0fr;
     margin-top: calc(-1 * var(--ph-gap));
-    opacity: 0;
   }
-  .ph-card-panel-wrap[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
   @starting-style {
-    .ph-card-panel-wrap[data-open="true"] .ph-card-panel { opacity: 0; transform: translateY(-0.5rem); }
+    .ph-card-clip > .ph-card-panel { opacity: 0; transform: translateY(-0.5rem); }
   }
-  .ph-card-clip { min-height: 0; overflow: hidden; }
+  .ph-card-clip { overflow: hidden; }
   /* The row takes its height at once. Only the panel in it moves. */
   .ph-card-clip > .ph-card-panel { transition: opacity 200ms ease-out, transform 200ms ease-out; }
   .ph-card-archived .lens-row button { margin-inline-start: auto; white-space: nowrap; }

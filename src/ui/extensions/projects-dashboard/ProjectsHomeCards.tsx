@@ -1,5 +1,5 @@
 import {
-  memo, useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode,
+  memo, useCallback, useId, useRef, useState, type ReactNode,
 } from "react";
 import {
   ArrowRight, Ban, ListChecks, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePlay, Eye, Milestone, Pin, RotateCcw, UserRound, Inbox, Info, X,
@@ -176,18 +176,9 @@ function Details({ id, row, open, onGo, close, renderNeeds, renderPreview }: {
   id: string; row: ProjectsHomeCardRow; open: boolean;
   onGo(): void; close(): void; renderNeeds: CardsProps["renderNeeds"]; renderPreview?: CardsProps["renderPreview"];
 }) {
-  // Leave the closing panel in its row until the 200ms exit finishes.
-  const [leaving, setLeaving] = useState(false);
-  useLayoutEffect(() => {
-    if (open) { setLeaving(true); return; }
-    if (!leaving) return;
-    const timer = window.setTimeout(() => setLeaving(false), 200);
-    return () => window.clearTimeout(timer);
-  }, [open, leaving]);
-  if (!open && !leaving) return null;
-  return <div className="ph-card-panel-wrap" data-open={open} aria-hidden={!open || undefined}
-    style={{ "--ph-tone": projectTone(coverIndex(row.project.id, row.cover)) } as React.CSSProperties}
-    ref={node => { if (node) node.inert = !open; }}>
+  if (!open) return null;
+  return <div className="ph-card-panel-wrap"
+    style={{ "--ph-tone": projectTone(coverIndex(row.project.id, row.cover)) } as React.CSSProperties}>
     <div className="ph-card-clip">
       <PanelSurface role="region" id={id} className="ph-card-panel" aria-label={`${row.project.name} details`}>
         <SectionHeader className="ph-card-panel-heading">

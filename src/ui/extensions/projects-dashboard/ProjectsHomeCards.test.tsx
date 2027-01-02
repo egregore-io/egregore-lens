@@ -126,11 +126,15 @@ describe("Projects Center cards", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore Archived project" }));
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ id: "old" }));
   });
-  it("animates both directions over 200ms and honors reduced motion", () => {
-    expect(cardsCSS).toMatch(/grid-template-rows:\s*0fr/);
-    expect(cardsCSS).toMatch(/grid-template-rows:\s*1fr/);
-    expect(cardsCSS).toMatch(/transition:[^}]*grid-template-rows 200ms/);
-    expect(cardsCSS).toMatch(/prefers-reduced-motion: reduce[^}]+transition: none/);
+  it("takes the details away at once when they close, and opens them anew", () => {
+    const { container } = render(<Home />);
+    const preview = screen.getByRole("button", { name: "Preview Birch" });
+    fireEvent.click(preview);
+    const first = container.querySelector(".ph-card-panel-wrap");
+    fireEvent.click(preview);
+    expect(container.querySelector(".ph-card-panel-wrap")).toBeNull();
+    fireEvent.click(preview);
+    expect(container.querySelector(".ph-card-panel-wrap")).not.toBe(first);
   });
 
   // Gate 2 fix 8: only counters above zero, each named on hover; one "–" for none.

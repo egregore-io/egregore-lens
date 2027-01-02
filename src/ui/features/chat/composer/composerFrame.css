@@ -74,6 +74,9 @@
       box-shadow: none;
       outline: 0;
       field-sizing: content;
+      /* A hint that is too long is shortened: a bar for it would lift the words off the line. */
+      overflow-x: hidden;
+      text-overflow: ellipsis;
     }
     .lens-composer-command-hint { inset: 6px 0 auto; }
     .lens-composer-send-slot { margin: 0; }

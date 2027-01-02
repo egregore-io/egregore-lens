@@ -8,7 +8,7 @@
     & > .nx-ag-btn.is-key { background: var(--lens-key-face); color: var(--lens-key-ink); }
   }
   /* Over the sky the count has a ground of its own. */
-  &[data-sky] > header .nx-ag-subtitle { padding: .1875rem .625rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-surface-raised) 84%, transparent); color: var(--lens-text-secondary); }
+  &[data-sky] > header .nx-ag-subtitle > span { padding: .1875rem .625rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-surface-raised) 84%, transparent); color: var(--lens-text-secondary); }
   &[data-sky] > header :is(.nx-ag-vw, .nx-ag-find) { background: color-mix(in srgb, var(--lens-surface-inset) 82%, transparent); }
 
   & .sl-agents-sky { --rx: 27.5cqi; --ry: 19cqb; --moon: clamp(8.5rem, 30cqb, 15rem); position: relative; flex: 1; min-block-size: 0; }

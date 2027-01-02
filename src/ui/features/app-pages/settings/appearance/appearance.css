@@ -147,6 +147,8 @@
     :root[data-lens-pictures] .lens-look[data-side="light"] {
       & .lens-look-ground::after { background: var(--lens-picture-foot), linear-gradient(90deg, color-mix(in srgb, var(--lens-surface-raised) 40%, transparent), transparent 44%); }
       & :is(.lens-look-layer > b, .lens-look-tile) { color: var(--lens-picture-ink); }
+      /* Dark under a light ink, light under a dark one. */
+      & .lens-look-layer > b { background: oklch(from var(--lens-picture-ink) calc(1 - l) 0 h / 0.46); }
     }
   }
   /* The preview takes room beside the page or over it: the name makes some. */

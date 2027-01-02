@@ -394,7 +394,7 @@
 .lens-lr-names { padding-block-end: 0.125rem; }
 .lens-lr-more > svg:last-child { width: 0.875rem; height: 0.875rem; color: var(--lr-faint); transform: rotate(180deg); transition: transform var(--lens-duration-standard) var(--lens-easing-standard); }
 .lens-lr-more[aria-expanded="true"] > svg:last-child { transform: none; }
-.lens-lr-every { max-height: max(10rem, min(50vh, 27.5rem, 100vh - 22.5rem)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 0.1875rem 0 0.375rem; }
+.lens-lr-every { max-height: max(10rem, min(50vh, 27.5rem, 100vh - 22.5rem)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 0.1875rem 0 0.375rem; container-type: inline-size; }
 .lens-lr-base { position: relative; height: 2.8125rem; padding: 0.3125rem 0.5rem 0.25rem; }
 .lens-lr-base::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: var(--lr-line); transition: opacity var(--lens-duration-standard); }
 .lens-lr-drawer[data-up] .lens-lr-base::before { opacity: 0; }
@@ -430,6 +430,13 @@
 .lens-lr-choice small > b { min-width: 1.0625rem; font-weight: 400; text-align: end; }
 .lens-lr-use { width: 2.125rem; height: 3px; overflow: hidden; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lr-silver) 10%, transparent); }
 .lens-lr-use::before { content: ""; display: block; height: 100%; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lr-silver) 65%, transparent); transform: scaleX(var(--lr-share)); transform-origin: 0 50%; }
+/* With little room the name of a page goes before the line of its use. */
+@container (max-width: 17rem) {
+  .lens-lr-choice .lens-lr-use { display: none; }
+}
+@container (max-width: 13rem) {
+  .lens-lr-every .lens-lr-heading > [data-for="count"] { display: none; }
+}
 .lens-lr-put { position: absolute; right: 0.375rem; display: grid; place-items: center; width: 1.625rem; height: 1.625rem; border-radius: var(--lens-radius-row); opacity: 0; }
 .lens-lr .lens-lr-put { color: var(--lr-faint); }
 .lens-lr-put svg { width: 0.875rem; height: 0.875rem; }

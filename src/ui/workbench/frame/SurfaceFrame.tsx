@@ -100,6 +100,13 @@ function SurfaceWarmPanel({
     [panel.id, placement, underAppHeader],
   );
 
+  // One that leaves for good keeps no place: asking it for one would lay out the whole page in between.
+  const leavesRef = useRef(false);
+  useLayoutEffect(() => {
+    leavesRef.current = false;
+    return () => { leavesRef.current = true; };
+  }, []);
+
   // Track live scroll positions while active so display:none on tab switch
   // never loses scrollTop/scrollLeft in Chromium (Rule 4: State survives).
   useLayoutEffect(() => {
@@ -146,7 +153,7 @@ function SurfaceWarmPanel({
         // Capture programmatic scrollTop writes (e.g. direct scrollTop = N) only
         // when still visible — reading scrollTop after hidden=true forces a full
         // synchronous layout recalc on every tab/chat switch.
-        if (!el.hidden && (el.scrollTop > 0 || el.scrollLeft > 0)) {
+        if (!leavesRef.current && !el.hidden && (el.scrollTop > 0 || el.scrollLeft > 0)) {
           record(el);
         }
       };

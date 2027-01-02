@@ -420,11 +420,16 @@ export function makeRailSection(ui: NexusUi) {
       }
     };
 
-    const members = showAgents ? agentMembers(snapshot.members, snapshot.runtimes) : visibleMembers(snapshot.members);
+    // The rail is drawn with every press of a tab; who is in it changes only with the roster.
+    const members = useMemo(
+      () => showAgents ? agentMembers(snapshot.members, snapshot.runtimes) : visibleMembers(snapshot.members),
+      [showAgents, snapshot.members, snapshot.runtimes],
+    );
     const awaitingRoster = showAgents && !rosterCurrent && members.length === 0;
-    const filteredMembers = showAgents
-      ? filterAndSortMembers(snapshot.members, filter, snapshot.runtimes)
-      : [];
+    const filteredMembers = useMemo(
+      () => showAgents ? filterAndSortMembers(snapshot.members, filter, snapshot.runtimes) : [],
+      [filter, showAgents, snapshot.members, snapshot.runtimes],
+    );
     // Node and agent hides belong to the Gateway whose PROVED roster this is;
     // unproved (retained or stale) rows get only the global hide-all.
     const remoteView: RemoteRailView = rosterGateway

@@ -311,6 +311,8 @@ export function createWarmTabRegistry(): WarmTabRegistry {
       const maxGlobal = Math.max(0, limits.maxGlobal);
       evictOldestInactiveGlobal(() => true, maxGlobal, changedLeaves);
 
+      // What this leaf has drawn just now already holds the same tabs: told again, it would draw all of them twice.
+      if (readCache.get(leafId)?.key === leaf.snapshotKey) changedLeaves.delete(leafId);
       for (const lid of changedLeaves) {
         notifyLeaf(lid);
       }

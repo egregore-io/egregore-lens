@@ -509,8 +509,8 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
   it("draws a chat once when its tab is opened", async () => {
     const ids = createIdFactory();
     const chat = (title: string): SurfaceOpenInput => ({ kind: "extension", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", presentation: "chat", title, params: { title } });
-    let state = openSurface(createDefaultLayout(ids), chat("One"), ids).state;
-    state = openTab(state, chat("Two"), ids).state;
+    let state = openTab(createDefaultLayout(ids), chat("One"), ids, { target: "current" }).state;
+    state = openTab(state, chat("Two"), ids, { target: "current" }).state;
     const drawn: string[] = [];
     const Chat = ({ title }: { title: string }) => { drawn.push(title); return <p>{title} is open</p>; };
     let layout: ReturnType<typeof useLayoutPort>;
@@ -534,9 +534,9 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
     let drawn = 0;
     const Reader = () => { drawn += 1; return <p>{useSurfaceHeaderDeclaration("one")?.identity?.title}</p>; };
     render(<Reader />);
-    const one = publishSurfaceHeader("one", { identity: { title: "Harbour" } });
-    const two = publishSurfaceHeader("two", { identity: { title: "Pier" } });
-    act(() => {});
+    const publish = (key: string, title: string) => act(() => publishSurfaceHeader(key, { identity: { title } }));
+    const one = publish("one", "Harbour");
+    const two = publish("two", "Pier");
     const before = drawn;
     act(() => two.update({ identity: { title: "Lamp" } }));
     expect(drawn).toBe(before);

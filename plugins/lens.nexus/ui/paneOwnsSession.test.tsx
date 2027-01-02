@@ -57,7 +57,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly report: ResizeObserverCallback) {}
+      // A browser tells the size once, right after it was asked to watch.
+      observe(target: Element) {
+        queueMicrotask(() => act(() => this.report(
+          [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)));
+      }
       unobserve() {}
       disconnect() {}
     },

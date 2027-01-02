@@ -4,6 +4,7 @@ import {
   type FormEvent,
   type ReactNode,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -47,6 +48,7 @@ export function AddressBar({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const errorId = useId();
 
   useEffect(() => {
     setDraft(initialValue);
@@ -126,11 +128,23 @@ export function AddressBar({
     <form className="file-path-bar" onSubmit={submit}>
       {leading}
       <Input
+        aria-describedby={error ? errorId : undefined}
+        aria-invalid={error ? true : undefined}
         aria-keyshortcuts={ariaKeyShortcuts}
         aria-label={ariaLabel}
         autoFocus={autoFocus}
         value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          if (error) setError(null);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") {
+            setDraft(initialValue);
+            setError(null);
+          }
+        }}
         placeholder={placeholder}
       />
       {copyLabel ? (
@@ -168,7 +182,11 @@ export function AddressBar({
         <ArrowRight size={14} />
         <span>Open</span>
       </Button>
-      {error ? <span className="file-path-error">{error}</span> : null}
+      {error ? (
+        <span className="file-path-error" id={errorId} role="alert">
+          {error}
+        </span>
+      ) : null}
     </form>
   );
 }

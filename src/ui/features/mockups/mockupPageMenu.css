@@ -19,6 +19,8 @@
     cursor: pointer;
     overflow-wrap: anywhere;
   }
-  & button:is(:hover, :focus-visible) { background: var(--lens-bg-hover); }
+  & button:hover { background: var(--lens-bg-hover); }
+  & button:focus-visible { background: var(--lens-bg-hover); outline: 2px solid var(--lens-border-focus); outline-offset: -2px; }
+  & button:active { background: var(--lens-bg-active); }
   & svg { flex: none; color: var(--lens-text-muted); }
 }

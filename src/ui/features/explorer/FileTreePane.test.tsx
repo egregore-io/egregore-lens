@@ -189,4 +189,70 @@ describe("FileTreePane skeleton", () => {
     fireEvent.click(removeItem);
     expect(onRemoveFromContext).toHaveBeenCalledWith("/home/user/repo/synced.md");
   });
+
+  it("supports keyboard tree navigation, folder expanded state, Escape filter clear, and error alert role", () => {
+    const tree = {
+      name: "repo",
+      path: "/repo",
+      is_dir: true,
+      children: [
+        {
+          name: "src",
+          path: "/repo/src",
+          is_dir: true,
+          children: [
+            { name: "app.ts", path: "/repo/src/app.ts", is_dir: false },
+          ],
+        },
+        { name: "readme.md", path: "/repo/readme.md", is_dir: false },
+      ],
+    };
+    const { rerender } = render(<FileTreePane {...baseProps} tree={tree} />);
+
+    const rootRow = screen.getByTitle("/repo");
+    const srcRow = screen.getByTitle("/repo/src");
+    const appRow = screen.getByTitle("/repo/src/app.ts");
+    const readmeRow = screen.getByTitle("/repo/readme.md");
+
+    expect(rootRow.getAttribute("aria-expanded")).toBe("true");
+    expect(srcRow.getAttribute("aria-expanded")).toBe("true");
+    expect(appRow.getAttribute("aria-expanded")).toBeNull();
+
+    rootRow.focus();
+    fireEvent.keyDown(rootRow, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(srcRow);
+
+    // ArrowLeft collapses an expanded directory and keeps focus on it.
+    fireEvent.keyDown(srcRow, { key: "ArrowLeft" });
+    expect(srcRow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTitle("/repo/src/app.ts")).toBeNull();
+
+    // ArrowRight expands it; a second ArrowRight moves to its first child.
+    fireEvent.keyDown(srcRow, { key: "ArrowRight" });
+    expect(srcRow.getAttribute("aria-expanded")).toBe("true");
+    const reopenedAppRow = screen.getByTitle("/repo/src/app.ts");
+    fireEvent.keyDown(srcRow, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(reopenedAppRow);
+
+    // ArrowLeft on a file moves focus to its parent directory.
+    fireEvent.keyDown(reopenedAppRow, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(srcRow);
+
+    // End / Home jump to the last and first visible rows.
+    fireEvent.keyDown(srcRow, { key: "End" });
+    expect(document.activeElement).toBe(readmeRow);
+    fireEvent.keyDown(readmeRow, { key: "Home" });
+    expect(document.activeElement).toBe(rootRow);
+
+    // Escape clears a non-empty filter input.
+    const filterInput = screen.getByRole("textbox", { name: "Filter files" }) as HTMLInputElement;
+    fireEvent.change(filterInput, { target: { value: "readme" } });
+    expect(screen.queryByTitle("/repo/src/app.ts")).toBeNull();
+    fireEvent.keyDown(filterInput, { key: "Escape" });
+    expect(filterInput.value).toBe("");
+    expect(screen.getByTitle("/repo/src/app.ts")).toBeTruthy();
+
+    rerender(<FileTreePane {...baseProps} tree={tree} error="Could not read directory." />);
+    expect(screen.getByRole("alert").textContent).toBe("Could not read directory.");
+  });
 });

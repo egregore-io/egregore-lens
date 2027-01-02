@@ -119,3 +119,13 @@
 .terminal-pane-retry:hover {
   border-color: var(--lens-border-strong, var(--lens-text-muted));
 }
+
+.terminal-pane-retry:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 2px;
+}
+
+.terminal-pane-retry:active {
+  background: var(--lens-bg-active);
+  border-color: var(--lens-border-strong, var(--lens-text-muted));
+}

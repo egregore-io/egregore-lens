@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
 } from "react";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { ChevronDown, ChevronRight, Eye, FileText, Folder } from "lucide-react";
@@ -75,6 +76,7 @@ export function FileTreePane({
   const phone = usePhoneLayout();
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(initialCollapsed ?? []));
   const treeRef = useRef<HTMLDivElement>(null);
+  const pendingFocusIndexRef = useRef<number | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -107,6 +109,108 @@ export function FileTreePane({
       FILE_TREE_OVERSCAN_ROWS,
   );
   const visibleRows = rows.slice(visibleStart, visibleEnd);
+
+  const focusRowAt = useCallback(
+    (rawIndex: number) => {
+      if (rows.length === 0) return;
+      const nextIndex = Math.max(0, Math.min(rows.length - 1, rawIndex));
+      const node = treeRef.current;
+      if (node) {
+        const height = node.clientHeight;
+        if (height > 0) {
+          const top = nextIndex * rowHeight;
+          if (top < node.scrollTop) {
+            node.scrollTop = top;
+            setScrollTop(top);
+          } else if (top + rowHeight > node.scrollTop + height) {
+            const nextScrollTop = top + rowHeight - height;
+            node.scrollTop = nextScrollTop;
+            setScrollTop(nextScrollTop);
+          }
+        }
+        const target = node.querySelector<HTMLElement>(
+          `[data-row-index="${nextIndex}"]`,
+        );
+        if (target) {
+          pendingFocusIndexRef.current = null;
+          target.focus();
+          return;
+        }
+      }
+      pendingFocusIndexRef.current = nextIndex;
+    },
+    [rowHeight, rows.length],
+  );
+
+  useLayoutEffect(() => {
+    const pending = pendingFocusIndexRef.current;
+    if (pending == null) return;
+    const target = treeRef.current?.querySelector<HTMLElement>(
+      `[data-row-index="${pending}"]`,
+    );
+    if (target) {
+      pendingFocusIndexRef.current = null;
+      target.focus();
+    }
+  }, [visibleRows]);
+
+  const onRowKeyDown = useCallback(
+    (
+      event: KeyboardEvent<HTMLButtonElement>,
+      rowIndex: number,
+      row: FlatFileTreeRow,
+      isCollapsed: boolean,
+    ) => {
+      switch (event.key) {
+        case "ArrowDown":
+          event.preventDefault();
+          focusRowAt(rowIndex + 1);
+          break;
+        case "ArrowUp":
+          event.preventDefault();
+          focusRowAt(rowIndex - 1);
+          break;
+        case "Home":
+          event.preventDefault();
+          focusRowAt(0);
+          break;
+        case "End":
+          event.preventDefault();
+          focusRowAt(rows.length - 1);
+          break;
+        case "ArrowRight":
+          if (!row.node.is_dir) return;
+          event.preventDefault();
+          if (isCollapsed) {
+            toggleCollapsed(row.id);
+          } else if (
+            row.hasChildren &&
+            rowIndex + 1 < rows.length &&
+            rows[rowIndex + 1]!.depth > row.depth
+          ) {
+            focusRowAt(rowIndex + 1);
+          }
+          break;
+        case "ArrowLeft":
+          if (row.node.is_dir && !isCollapsed && !filter.trim()) {
+            event.preventDefault();
+            toggleCollapsed(row.id);
+          } else if (row.depth > 0) {
+            for (let index = rowIndex - 1; index >= 0; index -= 1) {
+              if (rows[index]!.depth === row.depth - 1) {
+                event.preventDefault();
+                focusRowAt(index);
+                break;
+              }
+            }
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    [filter, focusRowAt, rows, toggleCollapsed],
+  );
 
   // The destination can be outside the virtual window or under a closed
   // folder. Reveal once per visit; a subsequent user scroll/filter wins.
@@ -181,6 +285,13 @@ export function FileTreePane({
         placeholder="Filter files..."
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape" && filter) {
+            event.preventDefault();
+            setFilter("");
+          }
+        }}
       />
       <div ref={treeRef} className="file-tree" onScroll={onTreeScroll}>
         {loading && !tree ? (
@@ -191,7 +302,11 @@ export function FileTreePane({
             label={loadingLabel}
           />
         ) : null}
-        {error ? <div className="file-tree-error">{error}</div> : null}
+        {error ? (
+          <div className="file-tree-error" role="alert">
+            {error}
+          </div>
+        ) : null}
         {!loading && !error && rows.length > 0 ? (
           <div className="file-tree-virtual-space" style={{ height: totalHeight }}>
             <div
@@ -200,26 +315,34 @@ export function FileTreePane({
                 transform: `translateY(${visibleStart * rowHeight}px)`,
               }}
             >
-              {visibleRows.map((row) => (
-                <FileTreeRow
-                  phone={phone}
-                  directOpenOnTap={directOpenOnTap}
-                  projectId={projectId}
-                  key={row.id}
-                  row={row}
-                  activePath={activePath}
-                  collapsed={activeCollapsed.has(row.id)}
-                  onToggle={() => toggleCollapsed(row.id)}
-                  onOpenFile={onOpenFile}
-                  onOpenDefault={onOpenDefault}
-                  syncedPaths={syncedPaths}
-                  readingPaths={readingPaths}
-                  onRemoveFromContext={onRemoveFromContext}
-                  hasFileVersions={hasFileVersions}
-                  onPrefetchFileVersions={onPrefetchFileVersions}
-                  onOpenFileVersions={onOpenFileVersions}
-                />
-              ))}
+              {visibleRows.map((row, offset) => {
+                const rowIndex = visibleStart + offset;
+                const isCollapsed = activeCollapsed.has(row.id);
+                return (
+                  <FileTreeRow
+                    phone={phone}
+                    directOpenOnTap={directOpenOnTap}
+                    projectId={projectId}
+                    key={row.id}
+                    row={row}
+                    rowIndex={rowIndex}
+                    activePath={activePath}
+                    collapsed={isCollapsed}
+                    onKeyDown={(event) =>
+                      onRowKeyDown(event, rowIndex, row, isCollapsed)
+                    }
+                    onToggle={() => toggleCollapsed(row.id)}
+                    onOpenFile={onOpenFile}
+                    onOpenDefault={onOpenDefault}
+                    syncedPaths={syncedPaths}
+                    readingPaths={readingPaths}
+                    onRemoveFromContext={onRemoveFromContext}
+                    hasFileVersions={hasFileVersions}
+                    onPrefetchFileVersions={onPrefetchFileVersions}
+                    onOpenFileVersions={onOpenFileVersions}
+                  />
+                );
+              })}
             </div>
           </div>
         ) : null}
@@ -236,11 +359,13 @@ export function FileTreePane({
 
 function FileTreeRow({
   row,
+  rowIndex,
   phone,
   directOpenOnTap,
   projectId,
   activePath,
   collapsed,
+  onKeyDown,
   onToggle,
   onOpenFile,
   onOpenDefault,
@@ -252,11 +377,13 @@ function FileTreeRow({
   onOpenFileVersions,
 }: {
   row: FlatFileTreeRow;
+  rowIndex: number;
   phone: boolean;
   directOpenOnTap?: boolean;
   projectId?: string | null;
   activePath: string | null;
   collapsed: boolean;
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   onToggle: () => void;
   onOpenFile: (node: FileTreeNode) => void;
   onOpenDefault?: (path: string) => Promise<void> | void;
@@ -279,8 +406,11 @@ function FileTreeRow({
       type="button"
       className="file-tree-row"
       data-active={active ? "true" : "false"}
+      data-row-index={rowIndex}
       aria-current={active ? "true" : undefined}
+      aria-expanded={node.is_dir ? !collapsed : undefined}
       draggable={!phone && !node.is_dir && Boolean(node.path)}
+      onKeyDown={onKeyDown}
       onDragStart={(event) => {
         if (node.is_dir || !node.path) return;
         event.dataTransfer.setData("application/x-lens-file-path", node.path);

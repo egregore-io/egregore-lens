@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { PhoneRow, PhoneSections } from "@/ui/design/patterns/phone";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
 import type { ProjectMeta } from "@/runtime/types/projects";
@@ -46,6 +46,19 @@ export function MockupsListView({
 }: MockupsListViewProps) {
   const phone = usePhoneLayout();
   const [filter, setFilter] = useState<StatusFilter>("all");
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % FILTER_TABS.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + FILTER_TABS.length) % FILTER_TABS.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = FILTER_TABS.length - 1;
+    if (nextIndex == null) return;
+    event.preventDefault();
+    setFilter(FILTER_TABS[nextIndex]!.id);
+    tabRefs.current[nextIndex]?.focus();
+  };
 
   const counts = useMemo(() => {
     let inReview = 0;
@@ -75,13 +88,18 @@ export function MockupsListView({
       <div className="mockups-list-toolbar">
         {phone ? <PhoneSections<StatusFilter> label="Mock-up status" value={filter} onChange={setFilter} choices={FILTER_TABS.map((tab) => ({ ...tab, count: counts[tab.id] || undefined }))} />
         : <div aria-label="Mock-up status" className="mockups-list-tabs" role="tablist">
-          {FILTER_TABS.map((tab) => (
+          {FILTER_TABS.map((tab, index) => (
             <button
               key={tab.id}
               aria-selected={filter === tab.id}
               className="mockups-list-tab"
               onClick={() => setFilter(tab.id)}
+              onKeyDown={(event) => onTabKeyDown(event, index)}
+              ref={(element) => {
+                tabRefs.current[index] = element;
+              }}
               role="tab"
+              tabIndex={filter === tab.id ? 0 : -1}
               type="button"
             >
               <span>{tab.label}</span>

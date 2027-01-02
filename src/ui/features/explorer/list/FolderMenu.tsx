@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowLeft, Folder } from "lucide-react";
 import type { FileTreeNode } from "@/lib/types";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -29,8 +29,28 @@ export function FolderMenu({ folder: start, activePath, onOpen }: {
   }, [folder, readTree]);
   const up = folderOf(folder);
   const here = shown?.folder === folder ? shown : null;
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const rows = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-files-menu-row]:not(:disabled)"),
+    );
+    if (rows.length === 0) return;
+    const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      rows[(current + 1 + rows.length) % rows.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      rows[(current - 1 + rows.length) % rows.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      rows[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      rows[rows.length - 1]?.focus();
+    }
+  };
   return (
-    <>
+    <div onKeyDown={onKeyDown}>
       {up && up !== folder ? (
         <>
           <button type="button" data-files-menu-row="" onClick={() => setFolder(up)}>
@@ -48,6 +68,6 @@ export function FolderMenu({ folder: start, activePath, onOpen }: {
             <span>{node.name}</span>
           </button>
         )) : <p>No files to show in this folder.</p>}
-    </>
+    </div>
   );
 }

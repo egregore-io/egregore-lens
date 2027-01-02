@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect } from "react";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
@@ -26,6 +26,7 @@ import {
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
+import { PreviewPlacementMenu } from "@/ui/features/explorer/PreviewPlacementMenu";
 import {
   registerFileEditor,
   resetFileEditorsForTest,
@@ -1904,5 +1905,31 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     });
     expect(findSurfaceRegion(port.state, filesId)).toBe("right");
     expect(port.state.regions.main.tree?.type).toBe("leaf");
+  });
+
+  it("PreviewPlacementMenu focuses checked item and navigates options with Arrow/Home/End keys", async () => {
+    const onSelect = vi.fn();
+    render(
+      <PreviewPlacementMenu
+        mode="bottom"
+        activeChatSide="left"
+        resolvedSide="right"
+        livePlacement="bottom"
+        onSelect={onSelect}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement/i }));
+    const menu = await screen.findByRole("menu", { name: "Preview placement" });
+    const items = within(menu).getAllByRole("menuitemradio");
+    const checked = items.find((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked).toBeTruthy();
+    expect(document.activeElement).toBe(checked);
+
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(document.activeElement).toBe(items[items.length - 1]);
   });
 });

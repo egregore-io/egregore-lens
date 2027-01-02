@@ -512,4 +512,25 @@ describe("unified PDF components", () => {
     );
     expect(screen.getByRole("button", { name: "Restore Note 1" })).toBeTruthy();
   });
+
+  it("PdfInlineAskPopover ignores Escape during IME composition and closes on plain Escape", () => {
+    const onClose = vi.fn();
+    render(
+      <PdfInlineAskPopover
+        open
+        selection={{ page: 1, rect: { x: 0.1, y: 0.1, width: 0.3, height: 0.1 }, quote: "Totals" }}
+        targets={TARGETS}
+        selectedLinkId="link-triage"
+        onSelectLinkId={vi.fn()}
+        onSend={vi.fn()}
+        onSwitchToComment={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Ask AI about selection" });
+    fireEvent.keyDown(dialog, { key: "Escape", isComposing: true, keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

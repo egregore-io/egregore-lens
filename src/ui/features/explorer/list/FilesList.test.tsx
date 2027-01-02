@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { FilesList } from "./FilesList";
+import { FolderMenu } from "./FolderMenu";
 import { FileRow } from "./FileRow";
 import { OpenFilesContext, type FileRowActions, type OpenFiles } from "./fileListContext";
 import { fileKind } from "./FileKindIcon";
@@ -252,5 +253,32 @@ describe("what the list knows of a file", () => {
     const noon = new Date(2024, 4, 15, 12).getTime();
     expect([0, 7, 125].map((minutes) => whenOpened(noon - minutes * 60_000, noon))).toEqual(["Just now", "7 min ago", "2 h ago"]);
     expect(whenOpened(noon - 14 * 3_600_000, noon)).toBe("Yesterday");
+  });
+
+  it("FolderMenu navigates folder rows with ArrowDown, End, and Home", async () => {
+    runtime.current = {
+      workspace: {
+        readTree: vi.fn(async () => ({
+          root: {
+            path: "/repo/docs",
+            is_dir: true,
+            children: [
+              { name: "alpha.md", path: "/repo/docs/alpha.md", is_dir: false },
+              { name: "beta.md", path: "/repo/docs/beta.md", is_dir: false },
+            ],
+          },
+        })),
+      },
+    };
+    render(<FolderMenu folder="/repo/docs" activePath="/repo/docs/alpha.md" onOpen={vi.fn()} />);
+    const alpha = await screen.findByRole("button", { name: "alpha.md" });
+    const beta = screen.getByRole("button", { name: "beta.md" });
+    alpha.focus();
+    fireEvent.keyDown(alpha, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(beta);
+    fireEvent.keyDown(beta, { key: "Home" });
+    expect(document.activeElement?.textContent).toContain("repo");
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(document.activeElement).toBe(beta);
   });
 });

@@ -13,6 +13,7 @@ const test = require("node:test");
 
 const {
   createNexusSupervisor,
+  detectExternalSystemdInstall,
   resolveBundledNexusRuntime,
   summarizeKnownDiagnostics,
 } = require("./nexusSupervisor.cjs");
@@ -973,6 +974,109 @@ test("supervisor systemd adopt-only: never spawns when systemd unit exists even 
   assert.equal(stopOutcome.adoptedLeftRunning, true);
   assert.equal(spawned, 0);
   await fsp.rm(root, { recursive: true, force: true });
+});
+
+test("supervisor ignores leftover ~/.local/state/nexus/current symlink when no systemd unit or drop-in exists, preserving old runtime and user data", async (t) => {
+  const { bundleElectronNexus } = await import(
+    path.join(repoRoot, "scripts", "bundle-electron-nexus.mjs")
+  );
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "nx-stale-link-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const srcDir = await createFakeNexusSource(root);
+  const outDir = path.join(root, "out");
+  await fsp.mkdir(outDir, { recursive: true });
+  const bundled = await bundleElectronNexus({
+    root: fakeLockRoot(root),
+    outDir,
+    packageJson: repoPackageJson,
+    env: { ...process.env, LENS_BUNDLE_NEXUS_DIR: srcDir },
+  });
+
+  const fakeHome = path.join(root, "user-home");
+  const nexusHome = path.join(fakeHome, ".nexus");
+  const configHome = path.join(fakeHome, "desktop-config");
+  const dataHome = path.join(fakeHome, "desktop-share");
+  const stateDir = path.join(fakeHome, ".local", "state", "nexus");
+  const oldRuntimeDir = path.join(stateDir, "desktop-033-next-02f37dc5");
+  const currentLink = path.join(stateDir, "current");
+  const userMarker = path.join(nexusHome, "user-notes.txt");
+  await fsp.mkdir(nexusHome, { recursive: true });
+  await fsp.mkdir(oldRuntimeDir, { recursive: true });
+  await fsp.writeFile(path.join(oldRuntimeDir, "marker.txt"), "old-runtime");
+  await fsp.writeFile(userMarker, "keep-my-data");
+  await fsp.symlink(oldRuntimeDir, currentLink);
+
+  const env = {
+    PATH: "/usr/bin:/bin",
+    HOME: fakeHome,
+    XDG_CONFIG_HOME: configHome,
+    XDG_DATA_HOME: dataHome,
+    LENS_BUNDLED_NEXUS_DIR: bundled.destDir,
+  };
+
+  // Leftover ~/.local/state/nexus/current alone must NOT count as an external systemd service.
+  assert.deepEqual(detectExternalSystemdInstall({ env, nexusHome }), {
+    detected: false,
+    marker: null,
+  });
+
+  let spawned = 0;
+  let daemonHealthy = false;
+  const sup = createNexusSupervisor({
+    rootDir: repoRoot,
+    nexusHome,
+    dataHome: path.join(root, "data"),
+    env,
+    requireGateway: false,
+    ensureBundledPlugins: async () => {},
+    writeStderr: () => {},
+    healthIntervalMs: 60_000,
+    startupPollMs: 10,
+    spawn: () => {
+      spawned += 1;
+      daemonHealthy = true;
+      const fakeChild = new EventEmitter();
+      fakeChild.pid = 5151;
+      fakeChild.exitCode = null;
+      fakeChild.signalCode = null;
+      fakeChild.killed = false;
+      fakeChild.stdout = new EventEmitter();
+      fakeChild.stderr = new EventEmitter();
+      fakeChild.kill = () => {
+        fakeChild.killed = true;
+        fakeChild.exitCode = 0;
+        setImmediate(() => fakeChild.emit("exit", 0, null));
+        return true;
+      };
+      return fakeChild;
+    },
+    probeDaemonVersion: async () => ({ version: repoVersionLock.nexusVersion, pid: 5151 }),
+    probeIpc: async () =>
+      daemonHealthy
+        ? { ok: true, socketPath: "/tmp/supervised-nexus.sock", daemonBootId: "boot_sup_1", pid: 5151 }
+        : { ok: false, reason: "missing_endpoint_file" },
+  });
+
+  const started = await sup.start();
+  assert.equal(spawned, 1);
+  assert.equal(started.ownership, "supervised");
+  assert.equal(started.state, "healthy");
+  await sup.stop(500);
+
+  // Old runtime symlink, target, and user data must remain untouched.
+  assert.equal(await fsp.readlink(currentLink), oldRuntimeDir);
+  assert.equal(await fsp.readFile(path.join(oldRuntimeDir, "marker.txt"), "utf8"), "old-runtime");
+  assert.equal(await fsp.readFile(userMarker, "utf8"), "keep-my-data");
+
+  // A deliberately stopped/disabled or masked unit under XDG_CONFIG_HOME or XDG_DATA_HOME still counts.
+  const dataUnitDir = path.join(dataHome, "systemd", "user");
+  await fsp.mkdir(dataUnitDir, { recursive: true });
+  const maskedUnit = path.join(dataUnitDir, "nexus-daemon.service");
+  await fsp.symlink("/dev/null", maskedUnit);
+  assert.deepEqual(detectExternalSystemdInstall({ env, nexusHome }), {
+    detected: true,
+    marker: maskedUnit,
+  });
 });
 
 test("supervisor: bundled Linux waits for daemon Gateway discovery without launching a competitor", async t => {

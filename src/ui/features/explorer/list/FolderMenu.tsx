@@ -16,6 +16,7 @@ export function FolderMenu({ folder: start, activePath, onOpen }: {
   const readTree = useLensRuntimeOptional()?.workspace?.readTree;
   const [folder, setFolder] = useState(start);
   const [shown, setShown] = useState<Shown | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!readTree) return;
     let live = true;
@@ -26,7 +27,7 @@ export function FolderMenu({ folder: start, activePath, onOpen }: {
       () => { if (live) setShown({ folder, entries: null, problem: true }); },
     );
     return () => { live = false; };
-  }, [folder, readTree]);
+  }, [attempt, folder, readTree]);
   const up = folderOf(folder);
   const here = shown?.folder === folder ? shown : null;
   return (
@@ -39,7 +40,21 @@ export function FolderMenu({ folder: start, activePath, onOpen }: {
           <hr />
         </>
       ) : null}
-      {!here ? <p role="status">Loading files…</p> : here.problem ? <p role="status">Could not read this folder.</p>
+      {!here ? <p role="status">Loading files…</p> : here.problem ? (
+        <>
+          <p role="alert">Could not read this folder.</p>
+          <button
+            type="button"
+            data-files-menu-row=""
+            onClick={() => {
+              setShown(null);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            <span>Try again</span>
+          </button>
+        </>
+      )
         : here.entries?.length ? here.entries.map((node) => (
           <button key={node.path} type="button" data-files-menu-row="" title={node.path}
             aria-current={node.path === activePath ? "true" : undefined}

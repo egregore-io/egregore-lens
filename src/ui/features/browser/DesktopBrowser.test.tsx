@@ -122,6 +122,16 @@ describe("the Browser in its two sizes", () => {
       expect(state().tabs).toEqual([]);
     });
 
+    it("clears the start field and refused-address alert on Escape when no site is open yet", () => {
+      show();
+      const field = screen.getByRole("textbox", { name: "Where to?" }) as HTMLInputElement;
+      type(field, "javascript:alert(1)");
+      expect(screen.getByRole("alert")).toBeTruthy();
+      fireEvent.keyDown(field, { key: "Escape" });
+      expect(field.value).toBe("");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
     it("Enter in an empty search changes nothing", () => {
       const { state } = show({ ...both, activeTabId: TIDES.id });
       fireEvent.keyDown(search(), { key: "Enter" });

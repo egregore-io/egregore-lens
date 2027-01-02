@@ -49,10 +49,19 @@ export function AddressField({ label, address = "", focused, className, onGo, on
           setProblem(null);
         }}
         onKeyDown={(event) => {
-          if (event.key !== "Escape" || event.nativeEvent.isComposing || !onLeave) return;
-          event.preventDefault();
-          event.stopPropagation();
-          onLeave(true);
+          if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          if (onLeave) {
+            event.preventDefault();
+            event.stopPropagation();
+            onLeave(true);
+            return;
+          }
+          if (text !== address || problem) {
+            event.preventDefault();
+            event.stopPropagation();
+            setText(address);
+            setProblem(null);
+          }
         }}
         onBlur={() => {
           // Another window came in front: what was typed waits.

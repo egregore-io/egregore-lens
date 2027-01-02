@@ -418,6 +418,7 @@
 
   & svg { width: 0.875rem; height: 0.875rem; }
   &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:active { background: var(--lens-bg-active); color: var(--lens-text-primary); }
   &:focus-visible { box-shadow: var(--pane-ring); }
 }
 .site-list .list-row[data-asleep]:not(:hover, :has(:focus-visible)) { opacity: 0.55; }
@@ -468,6 +469,7 @@
 
   & svg { width: 1rem; height: 1rem; }
   &:hover:not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  &:active:not(:disabled) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
   &:focus-visible { box-shadow: var(--pane-ring, 0 0 0 1.5px var(--lens-border-focus)); }
   &:disabled { opacity: 0.32; cursor: default; }
 }
@@ -493,6 +495,7 @@
   & .site-mark { width: 1rem; height: 1rem; font-size: 0.59375rem; }
   & svg { flex: none; width: 0.6875rem; height: 0.6875rem; transition: rotate 0.2s; }
   &:is(:hover, [aria-expanded="true"]) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  &:active { background: var(--lens-bg-active); color: var(--lens-text-primary); }
   &[aria-expanded="true"] svg { rotate: 180deg; }
   &:focus-visible { box-shadow: 0 0 0 1.5px var(--lens-border-focus); }
 }
@@ -541,11 +544,11 @@
 
   & svg { width: 1rem; height: 1rem; }
   &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled) { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:active:not(:disabled) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
   &:focus-visible { box-shadow: var(--pane-ring); }
   &:disabled { opacity: 0.32; cursor: default; }
 }
 
-/* A dark well, no outline, also while something is typed in it. */
 .browser-address-field {
   position: relative;
   display: flex;
@@ -557,6 +560,9 @@
   border-radius: var(--lens-radius-xl);
   background: var(--lens-surface-inset);
   box-shadow: var(--pane-well);
+
+  &:focus-within { box-shadow: var(--pane-well), var(--pane-ring, 0 0 0 1.5px var(--lens-border-focus)); }
+  &:has(input[aria-invalid="true"]) { box-shadow: var(--pane-well), 0 0 0 1.5px var(--lens-danger); }
 
   & > input {
     flex: 1;
@@ -714,6 +720,7 @@
     cursor: pointer;
 
     &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+    &:active { background: var(--lens-bg-active); color: var(--lens-text-primary); }
     &:focus-visible { box-shadow: var(--pane-ring); }
   }
   & .list-row { margin-inline: -0.625rem; }
@@ -733,6 +740,9 @@
   box-shadow: var(--pane-well), 0 0 0 1px var(--lens-border-subtle);
   color: var(--lens-text-faint);
   cursor: text;
+
+  &:focus-within { box-shadow: var(--pane-well), var(--pane-ring, 0 0 0 1.5px var(--lens-border-focus)); }
+  &:has(input[aria-invalid="true"]) { box-shadow: var(--pane-well), 0 0 0 1.5px var(--lens-danger); }
 
   & > svg { flex: none; width: 1rem; height: 1rem; }
   & > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--lens-text-primary); font: inherit; font-size: 0.96875rem; }

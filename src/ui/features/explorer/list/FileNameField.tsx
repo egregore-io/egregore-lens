@@ -95,7 +95,7 @@ export function FileNameField({ name, fresh, depth = 0, warning, actions }: {
             }
           }}
           onBlur={() => {
-            if (pending.current) return;
+            if (pending.current || !document.hasFocus()) return;
             // Leaving the field is no answer to the sentence under it.
             if (fresh || problem || notice) leave();
             else void keep();

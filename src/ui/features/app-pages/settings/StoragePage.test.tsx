@@ -28,3 +28,15 @@ it("keeps unknowns out of the area and fills the available space", () => {
   expect(boxes.length).toBe(1);
   expect(boxes[0]).toMatchObject({ width:400, height:320, left:0, top:0 });
 });
+
+it("groups former single-file harness histories under former agents and marks incomplete snapshots", async () => {
+  const harnessFormer = { key:"h1", label:"Old Harness", owner:"codex", former:true, files:1, kind:"harness", inUse:false, modifiedAt:1000, bytes:200 };
+  const harnessActive = { key:"h2", label:"Current Harness", owner:"codex", former:false, files:1, kind:"harness", inUse:false, modifiedAt:2000, bytes:300 };
+  vi.mocked(readStorage).mockResolvedValue({ entries:[harnessFormer, harnessActive], disk:null, measuredAt:456, incomplete:true });
+  render(<StoragePage/>);
+  expect(await screen.findByText(/Measured so far/)).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Open Chats of the agents"));
+  expect(screen.getByText("Current Harness")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Open Former agents"));
+  expect(screen.getByText("Old Harness")).toBeTruthy();
+});

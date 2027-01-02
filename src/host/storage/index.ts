@@ -9,11 +9,17 @@ interface Roots {
   plugins: string;
   runtime: string;
 }
-type NexusRead = () => Promise<{ entries: readonly StorageEntry[] }>;
+type NexusRead = () => Promise<{ entries: readonly StorageEntry[]; incomplete?: boolean }>;
+const uiCacheFiles = [
+  "ui-cache.sqlite3",
+  "ui-cache.sqlite3-wal",
+  "ui-cache.sqlite3-shm",
+  "ui-cache.sqlite3-journal",
+] as const;
 const folders = [
   ["files", "attachments", "Chat attachments"], ["files", "review-files", "Files under review"],
   ["files", "comment-files", "Files in comments"], ["cache", "review-renditions", "Review previews"],
-  ["projects", "cache", "Local databases and cached data"], ["projects", "kernel", "Lens databases"], ["logs", "logs", "Lens logs"],
+  ["projects", "kernel", "Lens databases"], ["logs", "logs", "Lens logs"],
   ["backups", "backups", "Lens backups"], ["projects", "projects.db", "Projects database"],
   ["projects", "action_board.db", "Tickets"], ["projects", "review-snapshots", "Review snapshots"],
 ] as const;
@@ -43,19 +49,33 @@ async function children(path: string) {
   return names.sort();
 }
 
-async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot> {
+async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: StorageSnapshot; cacheable: boolean }> {
   const seen = new Set<string>();
   const entries: StorageEntry[] = [];
   const remote = nexus().catch(() => null);
   const device = await lstat(roots.data, { bigint: true }).then(stat => stat.dev).catch(() => null);
   let localBytes = 0;
   let visits = 0;
-  async function add(kind: string, key: string, label: string, paths: string[], owner: string | null = null) {
+  function addEmpty(kind: string, key: string, label: string, owner: string | null = null) {
+    entries.push({ key: "lens:" + key, kind, label, owner, bytes: 0, files: 0, modifiedAt: null, inUse: null, former: false });
+  }
+  async function add(
+    kind: string,
+    key: string,
+    label: string,
+    paths: string[],
+    owner: string | null = null,
+    skip?: (path: string) => boolean,
+  ) {
     const details: StorageEntry[] = [];
-    const showFiles = ["files", "downloads", "backups"].includes(kind) || key.startsWith("projects:");
+    const showFiles = ["files", "downloads", "backups"].includes(kind)
+      || key.startsWith("projects:")
+      || key === "ui-cache"
+      || key === "cache";
     const pending = new Set<string>();
     let onDevice = 0, bytes = 0, files = 0, modifiedAt: number | null = null;
     const walk = async (path: string, depth: number): Promise<void> => {
+      if (skip?.(path)) return;
       if (++visits > 250000 || depth > 48) throw new Error("Measurement limit");
       const stat = await lstat(path, { bigint: true });
       if (stat.isSymbolicLink()) return;
@@ -102,6 +122,27 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
     entries.push({ ...(known && details.length ? { details } : {}), key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
       files: known ? files : null, modifiedAt, inUse: null, former: false });
   }
+  const cacheDir = join(roots.data, "cache");
+  const uiCachePaths = new Set(uiCacheFiles.map(name => join(cacheDir, name)));
+  const uiCacheDb = join(cacheDir, "ui-cache.sqlite3");
+  let uiCacheFound: string[] = [];
+  let uiCacheFailed = false;
+  let hasMainUiCache = false;
+  for (const name of uiCacheFiles) {
+    const candidate = join(cacheDir, name);
+    try {
+      await plain(candidate);
+      if (candidate === uiCacheDb) hasMainUiCache = true;
+      else uiCacheFound.push(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") uiCacheFailed = true;
+    }
+  }
+  if (hasMainUiCache) uiCacheFound = [uiCacheDb];
+  if (uiCacheFailed) await add("projects", "ui-cache", "Local UI cache database", []);
+  else if (uiCacheFound.length === 0) addEmpty("projects", "ui-cache", "Local UI cache database");
+  else await add("projects", "ui-cache", "Local UI cache database", uiCacheFound);
+  await add("cache", "cache", "Cached data", [cacheDir], null, path => uiCachePaths.has(path));
   for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);
   for (const [kind, file, label] of browser) await add(kind, file, label, [join(roots.userData, file)]);
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
@@ -129,11 +170,16 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
         const paths = [join(dir, "data", "lens.plugins." + id + "." + slug + ".db"), join(dir, slug + ".sqlite3")];
         if (slug === "read-marks") paths.push(join(dir, "rail-read-marks.sqlite3"));
         const available: string[] = [];
+        let failed = false;
         for (const path of paths) {
           try { await plain(path); available.push(path); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") failed = true;
+          }
         }
-        await add("plugin", id + ":store:" + slug, describe(slug), available, id);
+        if (failed) await add("plugin", id + ":store:" + slug, describe(slug), [], id);
+        else if (available.length === 0) addEmpty("plugin", id + ":store:" + slug, describe(slug), id);
+        else await add("plugin", id + ":store:" + slug, describe(slug), available, id);
       }
       for (const { name } of data?.files ?? []) {
         if (!safeName(name)) continue;
@@ -148,7 +194,10 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<StorageSnapshot>
   const disk = await statfs(roots.data).then(s => ({
     localBytes, total: s.blocks * s.bsize, free: s.bavail * s.bsize,
   })).catch(() => null);
-  return { entries, disk, measuredAt: Date.now() };
+  return {
+    snapshot: { entries, disk, measuredAt: Date.now(), incomplete: Boolean(result?.incomplete) },
+    cacheable: result !== null,
+  };
 }
 
 export function createStorageService(roots: Roots) {
@@ -157,7 +206,12 @@ export function createStorageService(roots: Roots) {
   return {
     read(nexus: NexusRead, refresh: boolean) {
       if (!refresh && last) return Promise.resolve(last);
-      return running ??= measure(roots, nexus).then(snapshot => last = snapshot).finally(() => { running = undefined; });
+      return running ??= measure(roots, nexus)
+        .then(({ snapshot, cacheable }) => {
+          if (cacheable) last = snapshot;
+          return snapshot;
+        })
+        .finally(() => { running = undefined; });
     },
   };
 }

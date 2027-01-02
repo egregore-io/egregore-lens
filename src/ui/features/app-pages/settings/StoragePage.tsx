@@ -39,7 +39,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const items = at?.children ?? top;
   const largest = items[0]?.size || 1;
   const measured = total(top);
-  const incomplete = top.some(n => n.partial);
+  const incomplete = Boolean(snapshot.incomplete) || top.some(n => n.partial);
   const disk = snapshot.disk;
   const used = disk?.localBytes ?? 0;
   const [number, unit] = formatBytes(measured).split(" ");

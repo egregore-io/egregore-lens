@@ -6,6 +6,15 @@ import { resolveRealTarget } from "./fileRead";
 const MAX_TEXT_EDIT_BYTES = 2 * 1024 * 1024;
 const MAX_BINARY_EDIT_BYTES = 50 * 1024 * 1024;
 const MAX_BINARY_CHUNK_BYTES = 1024 * 1024;
+const PREVIEW_HEAD_BYTES = 12;
+const MOVIE_PARTS = new Set(["ftyp", "moov", "mdat", "wide", "free", "skip"]);
+
+/** A PDF or a video, by its own first bytes: a name can say anything. */
+function isPreview(head: Buffer): boolean {
+  const word = (from: number, to: number) => head.toString("latin1", from, to);
+  return word(0, 5) === "%PDF-" || word(0, 4) === "OggS" || head.readUInt32BE(0) === 0x1a45dfa3
+    || (word(0, 4) === "RIFF" && word(8, 12) === "AVI ") || MOVIE_PARTS.has(word(4, 8));
+}
 const RENAME_MAX_ATTEMPTS = 5;
 const RENAME_RETRY_BASE_MS = 25;
 const RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -386,7 +395,7 @@ export class CoreFileEditor {
     return { path: resolved, editable: true, reason: null, grant_id: grantId, size_bytes: raw.length, sha256: digest };
   }
 
-  /** One piece of a file, by its path: reading needs no edit grant. */
+  /** One piece of a PDF or a video, by its path. Every other file is refused: a phone can ask for this too. */
   readBinaryChunk(input: { path: string; cwd?: string | null; offset: number; length: number }) {
     const resolved = resolveRealTarget(input.path, input.cwd, this.defaultCwd);
     if (!fs.statSync(resolved).isFile()) throw new Error("Not a regular file");
@@ -394,6 +403,9 @@ export class CoreFileEditor {
     try {
       const total = fs.fstatSync(fd).size;
       if (total > MAX_BINARY_EDIT_BYTES) throw new Error("File exceeds the 50 MiB binary preview/edit limit");
+      const head = Buffer.alloc(PREVIEW_HEAD_BYTES);
+      fs.readSync(fd, head, 0, head.length, 0);
+      if (!isPreview(head)) throw new Error("Only PDF and video files can be previewed here.");
       const offset = Math.max(0, input.offset);
       const buf = Buffer.allocUnsafe(Math.max(1, Math.min(input.length, MAX_BINARY_CHUNK_BYTES)));
       const read = fs.readSync(fd, buf, 0, buf.length, offset);

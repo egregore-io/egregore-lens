@@ -132,11 +132,24 @@ describe("core files service", () => {
     };
     expect(binRes.binary).toBe(true);
     expect(binRes.contents).toBe("");
+  });
 
-    // A PDF or a video is read by its path, piece by piece, without opening it for editing.
-    const piece = (offset: number) => files.invoke("workspace.read_binary_file_chunk", { path: binPath, offset, length: 3, cwd: null });
-    expect(await piece(0)).toMatchObject({ data_base64: "iVBO", total_bytes: 5, eof: false });
-    expect(await piece(3)).toMatchObject({ data_base64: "AAE=", size_bytes: 2, eof: true });
+  it("gives out the pieces of a PDF or a video and of no other file", async () => {
+    const root = makeTempDir("lens-core-previews-");
+    const files = createCoreFilesService({ defaultCwd: root });
+    const put = (name: string, bytes: Buffer) => { const at = path.join(root, name); fs.writeFileSync(at, bytes); return at; };
+    const piece = (at: string, offset = 0, length = 8) =>
+      files.invoke("workspace.read_binary_file_chunk", { path: at, offset, length, cwd: null });
+    const pdf = put("plan.pdf", Buffer.from("%PDF-1.7 synthetic"));
+    expect(await piece(pdf)).toMatchObject({ data_base64: Buffer.from("%PDF-1.7").toString("base64"), total_bytes: 18, eof: false });
+    expect(await piece(pdf, 8, 99)).toMatchObject({ data_base64: Buffer.from(" synthetic").toString("base64"), size_bytes: 10, eof: true });
+    const film = put("clip.mp4", Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(2 * 1024 * 1024)]));
+    expect(await piece(film, 0, 9 * 1024 * 1024)).toMatchObject({ size_bytes: 1024 * 1024, eof: false });
+    for (const other of [put("data.db", Buffer.from("SQLite format 3\0")), put("key.pdf", Buffer.from("PRIVATE KEY synthetic")), put("empty.pdf", Buffer.alloc(0))]) {
+      await expect(piece(other)).rejects.toThrow("Only PDF and video files");
+    }
+    fs.truncateSync(pdf, 50 * 1024 * 1024 + 1);
+    await expect(piece(pdf)).rejects.toThrow("50 MiB");
   });
 
   it("supports atomic text edit, action replay, exclusive create, and safe rename", async () => {

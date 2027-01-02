@@ -17699,7 +17699,7 @@ export class NexusUi {
       if (matchesActiveLane) {
         this.lane = null;
         for (const listener of this.laneListeners) listener();
-        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+        this.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
       }
       try {
         await this.refreshAgentUntil(
@@ -17850,7 +17850,7 @@ export class NexusUi {
       this.laneThreadId = null;
       for (const listener of this.laneListeners) listener();
       if (options?.navigate !== false) {
-        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+        this.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
       }
     }
   }

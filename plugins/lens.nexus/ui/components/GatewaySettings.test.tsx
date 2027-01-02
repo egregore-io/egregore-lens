@@ -18,6 +18,8 @@ function makeUi(invoke: (cmd: string, data?: unknown) => Promise<unknown>, conne
   const ui = {
     ctx: { backend: { invoke: vi.fn(invoke) }, nav: { openSurface } },
     store: { getSnapshot: () => snap, subscribe: () => () => {} },
+    suggestedIdentityName: () => null,
+    completeFirstBoot: vi.fn().mockResolvedValue(null),
   } as unknown as NexusUi;
   return { ui, openSurface };
 }
@@ -62,7 +64,8 @@ it("shows the not-available state when the probe command is missing, and saves a
   fireEvent.click(screen.getByRole("button", { name: /Remote access/ }));
   expect(onDevices).toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
-  expect(openSurface).toHaveBeenCalledWith("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  expect(openSurface).not.toHaveBeenCalledWith("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  expect(screen.getByTestId("nexus-setup")).toBeTruthy();
 });
 
 it("shows the offline lead and tells local from remote Gateways", () => {

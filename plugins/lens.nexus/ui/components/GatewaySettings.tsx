@@ -8,7 +8,8 @@ import { LogIn, Monitor, Network, RadioTower, Server, Smartphone } from "lucide-
 import { Button, Input, Select } from "@/ui/design/primitives/controls";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import { useLocalNode } from "./DashboardActivity";
+import { useLocalNode } from "./nexusHomeHooks";
+import { Wizard } from "./Wizard";
 import {
   ListRow,
   Panel,
@@ -75,9 +76,14 @@ export function GatewaySettings({
   // Nexus does not say whether its address was given or found, so a choice made here can be saved either way.
   const [touched, setTouched] = useState(false);
   const [notice, setNotice] = useState<{ tone: "good" | "error"; text: string } | null>(null);
+  const [signInOpen, setSignInOpen] = useState(false);
+  const writeAuthenticated = status?.writeAuthenticated === true;
   useEffect(() => {
     setAddress((prev) => (prev ? prev : current ?? ""));
   }, [current]);
+  useEffect(() => {
+    if (writeAuthenticated) setSignInOpen(false);
+  }, [writeAuthenticated]);
 
   const target = mode === "auto" ? current : address.trim();
   const runTest = async () => {
@@ -119,7 +125,18 @@ export function GatewaySettings({
       }`
     : "Lens keeps trying. Check the address below.";
   const openLinks = () => ui.ctx.nav.openSurface("nexus", { view: "links" }, { title: "Nexus" });
-  const signIn = () => ui.ctx.nav.openSurface("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  const signIn = () => setSignInOpen(true);
+  const signInWizard =
+    signInOpen && !snapshot.gatewayOffline ? (
+      <Wizard
+        ui={ui}
+        onDismiss={() => setSignInOpen(false)}
+        onSetUpPasskey={() => {
+          setSignInOpen(false);
+          onDevices();
+        }}
+      />
+    ) : null;
   if (useSettingsLook()) {
     const said = test.kind === "done"
       ? !test.probe.reachable ? `No answer.${test.probe.error ? ` ${test.probe.error.trim()}` : ""}`
@@ -155,6 +172,7 @@ export function GatewaySettings({
           <SettingLine label="Linked computers" hint="Other computers that run Nexus." lead={<Network />} onOpen={openLinks} />
           <SettingLine label="Sign in again" hint="If Lens can’t send messages." lead={<LogIn />} onOpen={signIn} />
         </RowGroup>
+        {signInWizard}
       </div>
     );
   }
@@ -288,6 +306,7 @@ export function GatewaySettings({
           />
         </Panel>
       </div>
+      {signInWizard}
     </div>
   );
 }

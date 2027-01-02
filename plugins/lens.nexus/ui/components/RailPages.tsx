@@ -103,7 +103,7 @@ export function FilterAgentsView({ ui }: { ui: NexusUi }) {
         actions={
           <Button
             variant="outline"
-            onClick={() => ui.ctx.nav.openSurface("nexus", {}, { title: "Nexus" })}
+            onClick={() => ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" })}
           >
             <PanelLeft size={15} aria-hidden="true" />
             Return to rail

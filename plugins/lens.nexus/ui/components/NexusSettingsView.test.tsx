@@ -5,7 +5,8 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { agentLifecycleTargetKey } from "../agentLifecycle";
 import type { AgentMemorySettingsResponse } from "../memorySettingsApi";
-import { makeDashboard, makeNexusSettings } from "./Dashboard";
+import { makeDashboard } from "./Dashboard";
+import { makeNexusSettings } from "./NexusSettingsSurface";
 import { resetLoopsCacheForTest } from "../loopsApi";
 import { NexusSettingsView, normalizeNexusSettingsSection } from "./NexusSettingsView";
 import { AgentMemoryView } from "./AgentMemoryPage";
@@ -302,38 +303,6 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     });
   });
 
-  it("renders Jobs section with live toggle and clean agent rows without role pills or fake memory figures", async () => {
-    const snapshot = makeSnapshot();
-    const { ui, invoke } = makeUi(snapshot);
-    const updateParams = vi.fn();
-    const Dashboard = makeDashboard(ui);
-
-    render(<Dashboard params={{}} active updateParams={updateParams} />);
-
-    expect(screen.getByRole("heading", { name: "Nexus" })).toBeTruthy();
-    expect(screen.getByText("Active jobs")).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByText("Daily triage")).toBeTruthy();
-    });
-
-    // home: jobs are rows that open Jobs; enabling and pausing live there.
-    expect(screen.queryByRole("switch")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Daily triage/ }));
-    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
-    expect(invoke).not.toHaveBeenCalledWith("loops_set_enabled", expect.anything());
-
-    // Connected agents list shows honest state without role pills or fake memory numbers
-    expect(screen.getByText("Sender")).toBeTruthy();
-    expect(screen.queryByText("lead")).toBeNull();
-    expect(screen.queryByText("reviewer")).toBeNull();
-    expect(screen.queryByText(/GB/i)).toBeNull();
-    expect(screen.queryByText(/Loops/i)).toBeNull();
-
-    // Settings button navigates to settings view
-    fireEvent.click(screen.getByRole("button", { name: /^Settings/ }));
-    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
-  });
-
   it("renders memory limits, Antigravity cap, no role tags, and confirms restart", async () => {
     const snapshot = makeSnapshot();
     const { ui, invoke, runAgentLifecycleAction } = makeUi(snapshot);
@@ -535,34 +504,6 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent memory page", 
     );
     expect(screen.getByText("Restart failed")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Restart" })).toHaveLength(2);
-  });
-
-  it("lists each recurring job on the v5 home with its schedule and kind, three at most", async () => {
-    const { ui, invoke } = makeUi(makeSnapshot());
-    const previous = invoke.getMockImplementation()!;
-    invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      const response = await previous(cmd, args);
-      return cmd === "loops_list"
-        ? {
-            ...response,
-            loops: [
-              ...response.loops,
-              ...["Second job", "Third job", "Fourth job"].map((name, i) => ({
-                ...response.loops[0],
-                id: `job_${i + 2}`,
-                name,
-              })),
-            ],
-          }
-        : response;
-    });
-    const Dashboard = makeDashboard(ui);
-    render(<Dashboard params={{}} active updateParams={vi.fn()} />);
-    const jobs = await screen.findByRole("region", { name: "Recurring jobs" });
-    await waitFor(() => expect(within(jobs).getByText("Daily triage")).toBeTruthy());
-    expect(within(jobs).getByText("Third job")).toBeTruthy();
-    expect(within(jobs).queryByText("Fourth job")).toBeNull();
-    expect(within(jobs).queryByRole("switch")).toBeNull();
   });
 
   it("opens an agent's memory page from its settings row", async () => {

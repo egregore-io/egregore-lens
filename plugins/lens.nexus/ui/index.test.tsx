@@ -1102,7 +1102,7 @@ describe("dashboard", () => {
     await waitFor(() =>
       expect(invoke.mock.calls.filter(([verb]) => verb === "status").length).toBeGreaterThan(before),
     );
-    expect(await screen.findByTestId("nexus-dashboard")).toBeTruthy();
+    expect(await screen.findByTestId("nexus-agents")).toBeTruthy();
   });
 
   it("launches an agent from the Agents view and opens its chat", async () => {

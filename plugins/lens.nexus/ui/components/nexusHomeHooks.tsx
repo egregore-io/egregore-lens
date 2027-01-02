@@ -1,7 +1,7 @@
-// dashboard pieces: the hero, the unread inbox list, recent conversations
-// and the featured "Needs your input" question.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
-import { Hash, Inbox, MessageCircleQuestion, Plus } from "lucide-react";
+// Shared Nexus home hooks and the featured "Needs your input" card, kept
+// for PhoneNexusHome and GatewaySettings after the desktop start page went.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { remoteNodeOf, visibleMembers } from "../model";
 import type { RailConversation, RailUnreadMark } from "../railUnread";
@@ -13,9 +13,7 @@ import {
 } from "../store";
 import { createPeerLinksApi, formatRelativeSeen } from "../linksApi";
 import type { LaneHookRequest } from "../hookRequestTypes";
-import { NexusNetwork } from "./NexusNetwork";
-import { Avatar } from "./NexusDirectory";
-import { ListRow, Panel, StatePanel, StatusPill } from "./kit";
+import { StatusPill } from "./kit";
 
 const noop = () => () => {};
 const zero = () => 0;
@@ -105,100 +103,6 @@ export function unreadLabel(mark: RailUnreadMark) {
   return mark.kind === "count" ? String(mark.count) : "New";
 }
 
-export function DashboardActivity({
-  ui,
-  snapshot,
-  onGateway,
-}: {
-  ui: NexusUi;
-  snapshot: NexusSnapshot;
-  onGateway: () => void;
-}) {
-  const [inbox, setInbox] = useState(false);
-  const panel = useId();
-  const { gateway, unread } = useUnreadConversations(ui, snapshot);
-  const connected = Boolean(
-    snapshot.status?.connected && !snapshot.gatewayOffline,
-  );
-  const localNode = useLocalNode(ui, gateway ?? null);
-  const machine =
-    localNode ||
-    gateway?.replace(/^https?:\/\//i, "").replace(/\/+$/, "") ||
-    "local";
-  const count = unread.length;
-  return (
-    <>
-      <header className="nx-signal">
-        <NexusNetwork />
-        <button
-          type="button"
-          className="nx-connection"
-          data-live={connected}
-          data-testid="gateway-settings"
-          title="Configure Gateway connection"
-          onClick={onGateway}
-        >
-          {connected ? "Connected" : snapshot.loading ? "Connecting" : "Offline"} ·{" "}
-          {machine}
-        </button>
-        <h1>Nexus</h1>
-        <p>
-          {count
-            ? count === 1
-              ? "One conversation is waiting for your reply."
-              : count + " conversations are waiting for your reply."
-            : "Your agents, channels and scheduled jobs."}
-        </p>
-        <div className="nx-hero-acts">
-          <Button
-            variant="primary"
-            aria-expanded={inbox}
-            aria-controls={panel}
-            onClick={() => setInbox(!inbox)}
-          >
-            <Inbox size={16} aria-hidden="true" />{" "}
-            {inbox ? "Close inbox" : "Open inbox"}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={!connected || !snapshot.status?.writeAuthenticated}
-            onClick={() => ui.ctx.nav.openSurface("nexus", { view: "new-agent" }, { title: "Nexus" })}
-          >
-            <Plus size={16} aria-hidden="true" /> Launch agent
-          </Button>
-        </div>
-      </header>
-      <Panel
-        id={panel}
-        hidden={!inbox}
-        aria-label="Unread conversations"
-        title="Unread conversations"
-      >
-        {unread.map((r) => (
-          <ListRow
-            key={r.key}
-            onClick={r.open}
-            leading={r.thread ? <Hash size={17} aria-hidden="true" /> : undefined}
-            title={r.label}
-            trailing={<StatusPill tone="strong">{unreadLabel(r.mark)}</StatusPill>}
-          />
-        ))}
-        {!count && (
-          <StatePanel
-            tone={gateway ? "empty" : "offline"}
-            title={gateway ? "You're all caught up" : "Nexus is offline"}
-            body={
-              gateway
-                ? "No unread conversations to show."
-                : "Reconnect to check unread conversations."
-            }
-          />
-        )}
-      </Panel>
-    </>
-  );
-}
-
 /** Unread conversations first, then the channels with the latest posts. */
 export function useRecentConversations(ui: NexusUi, snapshot: NexusSnapshot) {
   const { unread } = useUnreadConversations(ui, snapshot);
@@ -232,70 +136,13 @@ export function useRecentConversations(ui: NexusUi, snapshot: NexusSnapshot) {
   });
 }
 
-export function RecentConversations({ ui, snapshot }: { ui: NexusUi; snapshot: NexusSnapshot }) {
-  const rows = useRecentConversations(ui, snapshot);
-  return (
-    <Panel
-      title="Recent conversations"
-      aria-label="Recent conversations"
-      action={
-        <Button
-          variant="outline"
-          disabled={!snapshot.threads.length}
-          onClick={() => ui.openConversation("thread", snapshot.threads[0]?.name)}
-        >
-          <Hash size={14} aria-hidden="true" />
-          Channels
-        </Button>
-      }
-    >
-      {rows.map((r) => {
-        const { member } = r;
-        return (
-          <ListRow
-            key={r.key}
-            onClick={r.open}
-            leading={
-              member ? (
-                <Avatar m={member} snapshot={snapshot} />
-              ) : (
-                <Hash size={17} aria-hidden="true" />
-              )
-            }
-            title={r.label}
-            subtitle={r.facts.join(" · ")}
-            trailing={
-              r.mark ? (
-                <StatusPill tone={member ? "strong" : "default"}>
-                  {unreadLabel(r.mark)}
-                </StatusPill>
-              ) : undefined
-            }
-          />
-        );
-      })}
-      {!rows.length && (
-        <StatePanel
-          tone={snapshot.gatewayOffline ? "offline" : "empty"}
-          title={snapshot.gatewayOffline ? "Nexus is offline" : "No conversations yet"}
-          body={
-            snapshot.gatewayOffline
-              ? "Reconnect to see recent conversations."
-              : "Message an agent or create a channel to start one."
-          }
-        />
-      )}
-    </Panel>
-  );
-}
-
 function questionTitle(row: LaneHookRequest): string {
   return row.method === "elicitation/create"
     ? row.message
     : `Allow ${row.toolCall.title}?`;
 }
 
-/** The oldest question an agent is waiting on, featured on the dashboard. */
+/** The oldest question an agent is waiting on, featured on phone home. */
 export function NeedsInputCard({
   ui,
   snapshot,
@@ -353,4 +200,3 @@ export function NeedsInputCard({
     </section>
   );
 }
-

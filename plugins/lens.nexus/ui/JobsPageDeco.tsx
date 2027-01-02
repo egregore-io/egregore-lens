@@ -2441,7 +2441,6 @@ export function JobsSurfaceView({
       targetLabels={targetLabels}
       gatewayUrl={gateway}
       owners={owners}
-      onDashboard={() => ui.ctx.nav.openSurface("nexus", {}, { title: "Nexus" })}
       onOpenAgent={handleOpenAgent}
     />
   );

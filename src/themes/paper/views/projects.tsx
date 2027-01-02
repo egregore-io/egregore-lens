@@ -18,7 +18,7 @@ function Leaf() {
 }
 
 /** On the left page the day and what is pinned to it, on the right one the photographs of the projects. */
-function AllProjects({ sentence, line, matters, projects, still, working, open }: Today) {
+function AllProjects({ sentence, line, reading, matters, projects, still, working, open }: Today) {
   const first = [...projects.filter((project) => project.needs), ...projects.filter((project) => !project.needs)];
   return <div className="pp-view pp-projects">
     <Scroll label="Today"><div className="pp-spread">
@@ -43,7 +43,7 @@ function AllProjects({ sentence, line, matters, projects, still, working, open }
           {project.working.length > 0 && <span role="img" aria-label={`At work: ${project.working.map((agent) => agent.name).join(", ")}`}>
             {project.working.slice(0, 3).map((agent) => <Face key={agent.key} of={agent} />)}
           </span>}
-        </button>}</Few> : <p>No projects yet.</p>}
+        </button>}</Few> : !reading && <p>No projects yet.</p>}
         {still.length > 0 && <section className="pp-strip">
           <h3>Stands still<small>{still.length}</small></h3>
           <Few of={still} find={(one) => `${one.text} ${one.note}`} className="pp-rows">{(one) => <button key={one.key} type="button" disabled={!one.open} onClick={one.open} title={one.text}>

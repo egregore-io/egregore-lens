@@ -101,6 +101,7 @@ import {
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
   NEXUS_SETTINGS_PAGE_ID,
 } from "./nexusSettingsCommands";
+import { pageReadyAhead } from "@/ui/workbench/layout/pageReadyAhead";
 import { AgentChatBeside } from "./agentChatBeside";
 import { openAgentChatBeside } from "./agentsPageCommands";
 import { createAgentRows, createChannelRows } from "./paneRows";
@@ -119,6 +120,11 @@ function deferredSurface(load: () => Promise<ComponentType<SurfaceRenderProps>>)
       </Suspense>
     );
   };
+}
+
+/** The pages people go to all day: their code is there before the first press. */
+function everydaySurface(load: () => Promise<ComponentType<SurfaceRenderProps>>) {
+  return pageReadyAhead(async () => ({ default: await load() }), () => <SurfacePending label="Loading…" />);
 }
 
 let unregisterTerminalProvider: (() => void) | null = null;
@@ -487,7 +493,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus", deferredSurface(
       async () => (await import("./components/Dashboard")).makeDashboard(ui),
     ));
-    ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
+    ctx.surfaces.bind("nexus-agents", everydaySurface(async () => {
       const { AgentsHome } = await import("./components/Dashboard");
       return function AgentsWindow({ inMain = true, close }: SurfaceRenderProps) {
         const beside = useMemo(() => (inMain ? null : (agentKey: string) => {
@@ -502,7 +508,7 @@ const plugin: LensPlugin = {
     ));
     ctx.panePicker?.bind("channels", createChannelRows(ui));
     ctx.panePicker?.bind("agents", createAgentRows(ui));
-    ctx.surfaces.bind("nexus-jobs", deferredSurface(async () => {
+    ctx.surfaces.bind("nexus-jobs", everydaySurface(async () => {
       const { JobsSurfaceView } = await import("./JobsPageDeco");
       return ({ params }) => (
         <JobsSurfaceView

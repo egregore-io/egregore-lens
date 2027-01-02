@@ -20,6 +20,8 @@ type TodayView = {
   project: null;
   sentence: string;
   line: string;
+  /** Not everything is known yet: an empty list says nothing. */
+  reading: boolean;
   /** How many things need the person. */
   matters: number;
   projects: readonly ShownProject[];
@@ -35,7 +37,7 @@ export function shownProject(card: ProjectsHomeCardRow, working: readonly AtWork
 }
 
 /** Today, drawn by the theme when it brings a view for it. */
-export function TodayPlace({ cards, working, still, openStill, choose, now, parts, children, ...known }: Pick<TodayView, "sentence" | "line" | "matters"> & {
+export function TodayPlace({ cards, working, still, openStill, choose, now, parts, children, ...known }: Pick<TodayView, "sentence" | "line" | "reading" | "matters"> & {
   cards: readonly ProjectsHomeCardRow[]; working: readonly AtWork[]; still: readonly StandsStill[]; now: number;
   openStill(one: StandsStill): (() => void) | undefined; choose(id: string): void;
   parts: Record<keyof typeof TODAY, ReactNode>; children: ReactNode;

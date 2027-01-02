@@ -14,7 +14,7 @@ export default function Projects(view: ProjectsView) {
 }
 
 /** At the surface what needs the person, below it the projects at their depth, and on the ground what stands still. */
-function AllProjects({ sentence, line, matters, projects, still, working, open }: Today) {
+function AllProjects({ sentence, line, reading, matters, projects, still, working, open }: Today) {
   const first = [...projects.filter((project) => project.needs), ...projects.filter((project) => !project.needs)];
   return <div className="ds-view ds-projects" data-matters={matters || undefined}>
     <Scroll label="Today">
@@ -37,7 +37,7 @@ function AllProjects({ sentence, line, matters, projects, still, working, open }
           {project.working.length > 0 && <span role="img" aria-label={`At work: ${project.working.map((agent) => agent.name).join(", ")}`}>
             {project.working.slice(0, 3).map((agent) => <Face key={agent.key} of={agent} />)}
           </span>}
-        </button>}</Few> : <div className="ds-empty"><Sculpture form="scallop" at={19} zoom={1.1} /><h2>No projects yet</h2></div>}
+        </button>}</Few> : !reading && <div className="ds-empty"><Sculpture form="scallop" at={19} zoom={1.1} /><h2>No projects yet</h2></div>}
       </section>
       {still.length > 0 && <section className="ds-ground">
         <h3>Stands still<small>{still.length}</small></h3>

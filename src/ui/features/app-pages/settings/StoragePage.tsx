@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import { readStorage, type StorageSnapshot } from "@/runtime/storage";
+import {
+  clearStorageCache,
+  isClearableCacheKey,
+  readStorage,
+  type ClearableCacheKey,
+  type StorageSnapshot,
+} from "@/runtime/storage";
 import { descriptions, formatBytes, plates, total, tree, type Item } from "./storageLayout";
 import "./storage.css";
 
@@ -24,9 +30,28 @@ function explained(entry: string) {
 function amount(item: Item) {
   return (item.partial && item.size != null ? "≥ " : "") + formatBytes(item.size);
 }
-function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
+function Inventory({
+  snapshot,
+  clearing,
+  onClear,
+}: {
+  snapshot: StorageSnapshot;
+  clearing: string | null;
+  onClear: (key: ClearableCacheKey, name: string) => void;
+}) {
   const top = useMemo(() => tree(snapshot.entries), [snapshot]);
-  const [path, setPath] = useState<Item[]>([]);
+  const [pathIds, setPathIds] = useState<string[]>([]);
+  const path = useMemo(() => {
+    const resolved: Item[] = [];
+    let list = top;
+    for (const id of pathIds) {
+      const next = list.find(item => item.id === id && item.children);
+      if (!next?.children) break;
+      resolved.push(next);
+      list = next.children;
+    }
+    return resolved;
+  }, [top, pathIds]);
   const [lit, highlight] = useState("");
   const [detail, show] = useState("");
   const [expanded, expand] = useState<string[]>([]);
@@ -51,7 +76,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const [number, unit] = formatBytes(measured).split(" ");
   const diagram = useMemo(() => plates(items, box[0], box[1], Boolean(at)), [items, box, at]);
   const goTo = (next: Item[]) => {
-    setPath(next);
+    setPathIds(next.map(item => item.id));
     show(""); expand([]); highlight("");
   };
   const open = (item: Item) => {
@@ -124,8 +149,15 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
               onClick={() => show(detail === item.id ? "" : item.id)}>?</button> : <i />}
             <span className="st-line"><i style={{width: 100 * (item.size ?? 0) / largest + "%"}} /></span>
             <span className="st-gb">{amount(item)}</span>
-            <span className="st-do">{item.children ? <button type="button" className="st-open" aria-label={"Open " + item.name}
-              onClick={() => open(item)}><ChevronRight size={16}/></button> : item.status}</span>
+            <span className="st-do">{item.children
+              ? <button type="button" className="st-open" aria-label={"Open " + item.name}
+                  onClick={() => open(item)}><ChevronRight size={16}/></button>
+              : isClearableCacheKey(item.id) && (item.size ?? 0) > 0
+                ? <Button variant="ghost" disabled={clearing !== null}
+                    onClick={() => onClear(item.id as ClearableCacheKey, item.name)}>
+                    {clearing === item.id ? "Clearing…" : "Clear"}
+                  </Button>
+                : item.status}</span>
             {info && detail === item.id && <div className="st-told">{explained(info)}</div>}
           </div>;
         })}
@@ -139,6 +171,8 @@ export function StoragePage() {
   const [snapshot, set] = useState<StorageSnapshot>();
   const [pending, wait] = useState(true);
   const [failed, fail] = useState(false);
+  const [clearing, setClearing] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
   const [attempt, retry] = useState(0);
   useEffect(() => {
     let current = true;
@@ -147,6 +181,24 @@ export function StoragePage() {
       .finally(() => { if (current) wait(false); });
     return () => { current = false; };
   }, [attempt]);
+  const handleClear = async (key: ClearableCacheKey, name: string) => {
+    setClearing(key);
+    setNotice("");
+    try {
+      const result = await clearStorageCache(key);
+      fail(false);
+      set(result.snapshot);
+      setNotice(
+        result.measuredDeltaBytes && result.measuredDeltaBytes > 0
+          ? `Cleared ${name}. Measured size dropped by ${formatBytes(result.measuredDeltaBytes)}.`
+          : `Cleared ${name}.`,
+      );
+    } catch {
+      setNotice(`Could not clear ${name}.`);
+    } finally {
+      setClearing(null);
+    }
+  };
   const refreshFailed = Boolean(snapshot && !pending && failed);
   return <div className="st" data-settings-row="storage-overview">
     {snapshot && <div className="st-go" data-failed={refreshFailed || undefined} aria-live="polite" role={refreshFailed ? "alert" : undefined}>
@@ -154,8 +206,8 @@ export function StoragePage() {
         ? "Measuring storage…"
         : refreshFailed
           ? `Could not refresh storage. Showing sizes from ${new Date(snapshot.measuredAt).toLocaleString()}.`
-          : "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
-      <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>
+          : notice || "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
+      <Button variant="ghost" disabled={pending || clearing !== null} onClick={() => { setNotice(""); retry(attempt + 1); }}>
         {refreshFailed ? "Try again" : "Refresh"}
       </Button>
     </div>}
@@ -169,6 +221,6 @@ export function StoragePage() {
       <p>Lens could not read the storage sizes on this computer.</p>
       <Button variant="secondary" onClick={() => retry(attempt + 1)}>Try again</Button>
     </section>}
-    {snapshot && <Inventory key={snapshot.measuredAt} snapshot={snapshot}/>}
+    {snapshot && <Inventory snapshot={snapshot} clearing={clearing} onClear={handleClear}/>}
   </div>;
 }

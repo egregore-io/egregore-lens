@@ -1,13 +1,28 @@
 import { lstat, opendir, readFile, statfs } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, join, relative } from "node:path";
-import type { StorageEntry, StorageSnapshot } from "../../runtime/storage";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import type {
+  ClearCacheResult,
+  ClearableCacheKey,
+  StorageEntry,
+  StorageSnapshot,
+} from "../../runtime/storage";
+
+const CLEARABLE_CACHE_KEYS = ["lens:Cache", "lens:Code Cache"] as const;
+function isClearableCacheKey(key: string): key is ClearableCacheKey {
+  return (CLEARABLE_CACHE_KEYS as readonly string[]).includes(key);
+}
 
 interface Roots {
   data: string;
   userData: string;
   plugins: string;
   runtime: string;
+}
+export interface BrowserCacheClearers {
+  getSessionStoragePath: () => string | null;
+  clearHttpCache: () => Promise<void>;
+  clearCodeCache: () => Promise<void>;
 }
 type NexusRead = () => Promise<{ entries: readonly StorageEntry[]; incomplete?: boolean; unsupported?: boolean }>;
 const uiCacheFiles = [
@@ -210,15 +225,78 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
 export function createStorageService(roots: Roots) {
   let last: StorageSnapshot | undefined;
   let running: Promise<StorageSnapshot> | undefined;
+  let busy: Promise<void> | undefined;
+  const runRead = (nexus: NexusRead) =>
+    measure(roots, nexus).then(({ snapshot, cacheable }) => {
+      last = cacheable ? snapshot : undefined;
+      return snapshot;
+    });
   return {
     read(nexus: NexusRead, refresh: boolean) {
-      if (!refresh && last) return Promise.resolve(last);
-      return running ??= measure(roots, nexus)
-        .then(({ snapshot, cacheable }) => {
-          last = cacheable ? snapshot : undefined;
-          return snapshot;
-        })
-        .finally(() => { running = undefined; });
+      if (!refresh && last && !busy) return Promise.resolve(last);
+      if (running) return running;
+      const priorBusy = busy;
+      let current: Promise<StorageSnapshot> | undefined;
+      current = (async (): Promise<StorageSnapshot> => {
+        try {
+          if (priorBusy) await priorBusy;
+          return await runRead(nexus);
+        } finally {
+          if (running === current) running = undefined;
+        }
+      })();
+      running = current;
+      return current;
+    },
+    clearCache(
+      key: unknown,
+      nexus: NexusRead,
+      clearers: BrowserCacheClearers,
+    ): Promise<ClearCacheResult> {
+      if (typeof key !== "string" || !isClearableCacheKey(key)) {
+        return Promise.reject(new Error("Only Window cache and Code cache can be cleared here."));
+      }
+      const sessionPath = clearers.getSessionStoragePath();
+      if (!sessionPath || resolve(sessionPath) !== resolve(roots.userData)) {
+        return Promise.reject(new Error("Electron session storage path does not match measured cache folder."));
+      }
+      const priorRunning = running;
+      const priorBusy = busy;
+      let finishGate!: () => void;
+      const gate = new Promise<void>((resolveGate) => {
+        finishGate = resolveGate;
+      });
+      busy = gate;
+      return (async (): Promise<ClearCacheResult> => {
+        try {
+          if (priorRunning) await priorRunning.catch(() => {});
+          if (priorBusy) await priorBusy;
+          const before = last ?? (await runRead(nexus));
+          const measuredBeforeBytes = before.entries.find((e) => e.key === key)?.bytes ?? null;
+          if (key === "lens:Cache") {
+            await clearers.clearHttpCache();
+          } else {
+            await clearers.clearCodeCache();
+          }
+          last = undefined;
+          const snapshot = await runRead(nexus);
+          const measuredAfterBytes = snapshot.entries.find((e) => e.key === key)?.bytes ?? null;
+          const measuredDeltaBytes =
+            measuredBeforeBytes != null && measuredAfterBytes != null
+              ? Math.max(0, measuredBeforeBytes - measuredAfterBytes)
+              : null;
+          return {
+            key,
+            measuredBeforeBytes,
+            measuredAfterBytes,
+            measuredDeltaBytes,
+            snapshot,
+          };
+        } finally {
+          if (busy === gate) busy = undefined;
+          finishGate();
+        }
+      })();
     },
   };
 }

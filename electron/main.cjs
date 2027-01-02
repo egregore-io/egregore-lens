@@ -1391,26 +1391,44 @@ function normalizeScriptIdentityForUi(row) {
 }
 
 let storageService;
+function getStorageService() {
+  storageService ??= require("./sharedDiscussionsHost.bundle.cjs").createStorageService({
+    data: resolveLensDataHome(),
+    userData: app.getPath("userData"),
+    plugins: path.join(rootDir, "plugins"),
+    runtime: require("./nexusRuntimeStore.cjs").resolveRuntimeRoot(),
+  });
+  return storageService;
+}
+function readNexusStorage(event) {
+  return async () => {
+    const { Storage } = await loadNexusObjects();
+    if (!Storage?.list) return { entries: [], unsupported: true };
+    const answer = await nexusWindows.readLocal(event, binding => Storage.list(binding));
+    if (answer.state === "refused" && /method not found|unknown method/i.test(answer.reason)) {
+      return { entries: [], unsupported: true };
+    }
+    if (answer.state !== "done") throw new Error("Storage unavailable");
+    return answer.value;
+  };
+}
 ipcMain.handle("lens:invoke", (event, command, args) => {
   if (command === "storage.read") {
     return answerInvoke(async () => {
       assertWorkbenchMainFrame(event, "read storage");
-      storageService ??= require("./sharedDiscussionsHost.bundle.cjs").createStorageService({
-        data: resolveLensDataHome(),
-        userData: app.getPath("userData"),
-        plugins: path.join(rootDir, "plugins"),
-        runtime: require("./nexusRuntimeStore.cjs").resolveRuntimeRoot(),
+      return getStorageService().read(readNexusStorage(event), args?.refresh === true);
+    }, command, {}, bridge.pending.timeoutMs);
+  }
+  if (command === "storage.clearCache") {
+    return answerInvoke(async () => {
+      assertWorkbenchMainFrame(event, "clear storage cache");
+      const defaultSession = session.defaultSession;
+      return getStorageService().clearCache(args?.key, readNexusStorage(event), {
+        getSessionStoragePath: () =>
+          typeof defaultSession.getStoragePath === "function" ? defaultSession.getStoragePath() : null,
+        clearHttpCache: () => defaultSession.clearCache(),
+        clearCodeCache: () => defaultSession.clearCodeCaches({}),
       });
-      return storageService.read(async () => {
-        const { Storage } = await loadNexusObjects();
-        if (!Storage?.list) return { entries: [], unsupported: true };
-        const answer = await nexusWindows.readLocal(event, binding => Storage.list(binding));
-        if (answer.state === "refused" && /method not found|unknown method/i.test(answer.reason)) {
-          return { entries: [], unsupported: true };
-        }
-        if (answer.state !== "done") throw new Error("Storage unavailable");
-        return answer.value;
-      }, args?.refresh === true);
     }, command, {}, bridge.pending.timeoutMs);
   }
   if (typeof command === "string" && LOCAL_MESSAGE_READ_COMMANDS.has(command)) {

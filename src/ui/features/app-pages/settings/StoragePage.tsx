@@ -85,8 +85,8 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
           <i data-part="lens" style={{ width: (used > 0 ? Math.max(0.6, used / disk.total * 100) : 0) + "%" }} />
           <i data-part="rest" style={{ width: (disk.total - disk.free - used) / disk.total * 100 + "%" }} />
         </div>
-        <p className="st-legend"><span data-part="lens">Measured Lens files here <b>{formatBytes(used)}</b></span>
-          <span data-part="rest">Other used space <b>{formatBytes(disk.total - disk.free - used)}</b></span>
+        <p className="st-legend"><span data-part="lens">Lens files on this disk <b>{formatBytes(used)}</b></span>
+          <span data-part="rest">{nexusUnsupported ? "Other used space" : "Other space on this disk (incl. Nexus & harnesses)"} <b>{formatBytes(disk.total - disk.free - used)}</b></span>
           <span data-part="free">Free <b>{formatBytes(disk.free)}</b></span></p>
       </>}
     </section>
@@ -147,11 +147,11 @@ export function StoragePage() {
       .finally(() => { if (current) wait(false); });
     return () => { current = false; };
   }, [attempt]);
-  return <div className="st">
-    <div data-settings-row="storage-overview" className="st-go" aria-live="polite">
-      {pending ? "Measuring storage…" : failed ? "Could not read storage." : snapshot && "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
+  return <div className="st" data-settings-row="storage-overview">
+    {snapshot && <div className="st-go" aria-live="polite">
+      {pending ? "Measuring storage…" : "Measured " + new Date(snapshot.measuredAt).toLocaleString()}
       <Button variant="ghost" disabled={pending} onClick={() => retry(attempt + 1)}>Refresh</Button>
-    </div>
+    </div>}
     {!snapshot && pending && <section className="st-state" aria-busy="true">
       <h3>Measuring storage</h3>
       <p>Checking how much space Lens and Nexus keep on this computer.</p>

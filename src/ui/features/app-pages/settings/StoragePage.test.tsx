@@ -71,6 +71,8 @@ it("shows finished loading and error states and hides internal ids from labels",
   expect(screen.getByText("Measuring storage")).toBeTruthy();
   rejectFirst(new Error("boom"));
   expect(await screen.findByText("Could not read storage")).toBeTruthy();
+  expect(screen.queryByText("Refresh")).toBeNull();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
   const idRow = { key:"rec:id", label:"a_s_1234567890abcdef", owner:null, former:false, files:1, kind:"recording", inUse:false, modifiedAt:1000, bytes:1024 };
   vi.mocked(readStorage).mockResolvedValueOnce({ entries:[idRow], disk:null, measuredAt:999, nexusStatus:"ok" });
   fireEvent.click(screen.getByText("Try again"));

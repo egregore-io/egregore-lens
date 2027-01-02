@@ -2,7 +2,7 @@ import type { StorageEntry } from "@/runtime/storage";
 
 export const categories = {
   recording: ["Chats in Lens", "Recorded in PACT. This is what you read and search.", "yours"],
-  harness: ["Chats of the agents", "Agent programs use these copies to continue chats.", "yours"],
+  harness: ["Chats of the agents", "Each Harness uses these copies to continue its chats.", "yours"],
   files: ["Files in chats", "Pictures, videos and documents that were sent.", "yours"],
   search: ["Chat search", "Indexes used to find old chats.", "ours"],
   browser: ["Browser", "Site data from the browser inside Lens.", "yours"],

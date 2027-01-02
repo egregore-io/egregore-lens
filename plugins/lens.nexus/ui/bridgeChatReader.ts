@@ -1431,20 +1431,31 @@ export class BridgeChatReader {
   }
 
   /**
-   * Whether the record has a finished turn. It can hold it under another ID, so the time decides:
-   * an agent writes one turn after the other in a chat.
+   * Whether the record has a finished turn. It can hold it under another ID, so the time and the
+   * contents decide: a turn from the same time, with every word and step of the live copy.
    */
   isRecorded(held: { turnId?: string | null; startedAt?: number | null; frames: readonly BridgeFrame[] }): boolean {
-    const times = [asTimestampMs(held.startedAt), ...held.frames.map((frame) => normalizeBridgeFrame(frame)?.occurredAt ?? 0)]
-      .filter((at) => at > 0);
+    if (this.recordedTurns.some((turn) => turn.turnId === held.turnId)) return true;
+    const pieces = held.frames.flatMap((frame) => normalizeBridgeFrame(frame) ?? []);
+    const times = [asTimestampMs(held.startedAt), ...pieces.map((piece) => piece.occurredAt)].filter((at) => at > 0);
     const began = Math.min(...times);
     const ended = Math.max(...times);
-    return this.recordedTurns.some((turn) => {
-      if (turn.turnId === held.turnId) return true;
-      if (turn.complete === false || turn.dropped || !turn.finalizedAt) return false;
+    const blocks = this.recordedTurns.filter((turn) => {
       const start = asTimestampMs(turn.startedAt);
-      return start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
-    });
+      return turn.complete !== false && !turn.dropped && turn.finalizedAt &&
+        start >= began - SAME_TURN_MS && start <= ended && asTimestampMs(turn.finalizedAt) >= began;
+    }).flatMap((turn) => turn.messages.flatMap((message) => message.blocks));
+    if (!pieces.length || !blocks.length) return blocks.length > 0;
+    const copy = new BridgeTurnTable({ agentId: this.agentId, sessionId: this.sessionId });
+    for (const frame of held.frames) copy.addLiveFrame(frame, "snapshot");
+    const letters = (text: string) => text.replace(/\s+/g, "");
+    const words = letters(blocks.map((block) => block.text).join(""));
+    const calls = new Set(blocks.map((block) => block.callId));
+    const said = copy.renderTurns().flatMap((turn) => turn.segments.flatMap((segment) =>
+      segment.kind === "piece" && !segment.systemLine && (segment.tool || letters(segment.text)) ? [segment] : []));
+    const answer = said.filter((one) => one.tool || (one.role === "assistant" && !one.channel));
+    return said.length > 0 && (answer.length ? answer : said).every((one) =>
+      one.tool ? calls.has(one.tool.id) : words.includes(letters(one.text)));
   }
 
   recordGap(): void {

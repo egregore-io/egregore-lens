@@ -33,7 +33,13 @@ import {
 } from "lucide-react";
 import { LineFigure, type LineSheet } from "@/ui/design/primitives/display/LineFigure";
 import { useSettingsLook } from "@/ui/design/patterns/settingRows";
-import { sameHarness, signInHostFromUi } from "./accountSignIn";
+import {
+  displayProxyUrl,
+  parseProxyUrl,
+  sameHarness,
+  signInHostFromUi,
+} from "./accountSignIn";
+import { harnessKind, isHumanMember, isRemoteMember, visibleMembers } from "./model";
 import { getAgentAccountStore } from "./agentAccountStore";
 import { AgentForAccount } from "./AgentForAccount";
 import { AccountSignInDialog, type SignInTarget } from "./components/AccountSignIn";
@@ -268,11 +274,13 @@ function AccountDetailContent({
   snapshot: ReturnType<typeof useNexusSnapshot>;
   showTraffic: boolean;
 }) {
+  const savedProxy = displayProxyUrl(account.proxyUrl);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(account.label);
   const [pauseConfirmOpen, setPauseConfirmOpen] = useState(false);
   const [proxyOpen, setProxyOpen] = useState(false);
-  const [proxyDraft, setProxyDraft] = useState(account.proxyUrl ?? "");
+  const [proxyDraft, setProxyDraft] = useState(savedProxy);
+  const [proxyError, setProxyError] = useState<string | null>(null);
   const [moveAgentOpen, setMoveAgentOpen] = useState<string | null>(null);
   const [giveAgentOpen, setGiveAgentOpen] = useState(false);
   const closeGiveAgent = useCallback(() => setGiveAgentOpen(false), []);
@@ -283,11 +291,12 @@ function AccountDetailContent({
     setRenameDraft(account.label);
     setPauseConfirmOpen(false);
     setProxyOpen(false);
-    setProxyDraft(account.proxyUrl ?? "");
+    setProxyDraft(savedProxy);
+    setProxyError(null);
     setMoveAgentOpen(null);
     setGiveAgentOpen(false);
     setFolderNotice(null);
-  }, [account.id, account.label, account.proxyUrl]);
+  }, [account.id, account.label, savedProxy]);
 
   const otherActiveSameHarness = useMemo(
     () =>
@@ -300,24 +309,52 @@ function AccountDetailContent({
     [allAccounts, account.id, account.raw.harness],
   );
 
-  const agentsOnOtherAccounts = useMemo(
-    () =>
-      allAccounts
-        .filter(
-          (other) =>
-            other.id !== account.id &&
-            sameHarness(other.raw.harness, account.raw.harness),
-        )
-        .flatMap((other) =>
-          other.agents.map((ag) => ({
-            agentId: ag.agentId,
-            name: ag.name,
-            fromLabel: other.label,
-            member: ag.member,
-          })),
-        ),
-    [allAccounts, account.id, account.raw.harness],
-  );
+  const agentsOnOtherAccounts = useMemo(() => {
+    const attachedIds = new Set<string>();
+    for (const a of allAccounts) {
+      if (!sameHarness(a.raw.harness, account.raw.harness)) continue;
+      for (const ag of a.agents) attachedIds.add(ag.agentId);
+    }
+    const onOthers = allAccounts
+      .filter(
+        (other) =>
+          other.id !== account.id &&
+          sameHarness(other.raw.harness, account.raw.harness),
+      )
+      .flatMap((other) =>
+        other.agents.map((ag) => ({
+          agentId: ag.agentId,
+          name: ag.name,
+          fromLabel: other.label,
+          member: ag.member,
+        })),
+      );
+    const unattached: Array<{
+      agentId: string;
+      name: string;
+      fromLabel: string;
+      member: (typeof snapshot.members)[number];
+    }> = [];
+    for (const m of visibleMembers(snapshot.members)) {
+      if (
+        !m.agentId ||
+        isHumanMember(m) ||
+        isRemoteMember(m) ||
+        attachedIds.has(m.agentId) ||
+        !sameHarness(harnessKind(m.agent), account.raw.harness)
+      ) {
+        continue;
+      }
+      attachedIds.add(m.agentId);
+      unattached.push({
+        agentId: m.agentId,
+        name: m.name,
+        fromLabel: "No account",
+        member: m,
+      });
+    }
+    return [...onOthers, ...unattached];
+  }, [allAccounts, account.id, account.raw.harness, snapshot.members]);
 
   const submitRename = async () => {
     const clean = renameDraft.trim();
@@ -694,7 +731,7 @@ function AccountDetailContent({
           <span className="nx-pm-ln-grow">
             <span className="nx-pm-nm">Way to the provider</span>
             <span className="nx-pm-sm nx-pm-cut">
-              {account.proxyUrl || "Straight from this computer"}
+              {savedProxy || "Straight from this computer"}
             </span>
           </span>
           <span className="nx-pm-pop-wrap">
@@ -705,7 +742,8 @@ function AccountDetailContent({
               disabled={busyKey !== null}
               aria-expanded={proxyOpen}
               onClick={() => {
-                setProxyDraft(account.proxyUrl ?? "");
+                setProxyDraft(savedProxy);
+                setProxyError(null);
                 setProxyOpen((v) => !v);
               }}
             >
@@ -721,7 +759,10 @@ function AccountDetailContent({
                     placeholder="http://address:port"
                     aria-label="Address"
                     value={proxyDraft}
-                    onChange={(e) => setProxyDraft(e.currentTarget.value)}
+                    onChange={(e) => {
+                      setProxyDraft(e.currentTarget.value);
+                      setProxyError(null);
+                    }}
                   />
                   <button
                     type="button"
@@ -730,16 +771,29 @@ function AccountDetailContent({
                     data-size="sm"
                     disabled={busyKey !== null}
                     onClick={() => {
+                      if (proxyDraft.trim() === savedProxy) {
+                        setProxyError(null);
+                        setProxyOpen(false);
+                        return;
+                      }
+                      const parsed = parseProxyUrl(proxyDraft);
+                      if ("error" in parsed) {
+                        setProxyError(parsed.error);
+                        return;
+                      }
+                      setProxyError(null);
                       setProxyOpen(false);
-                      void actions.setAccountProxy(
-                        account.id,
-                        proxyDraft.trim() || null,
-                      );
+                      void actions.setAccountProxy(account.id, parsed.value);
                     }}
                   >
                     Save
                   </button>
                 </div>
+                {proxyError ? (
+                  <p className="nx-pm-fa" role="alert">
+                    {proxyError}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </span>

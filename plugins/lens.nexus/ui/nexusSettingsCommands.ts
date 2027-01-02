@@ -191,11 +191,74 @@ export function openHarnessFromNexusSettingsCommand(
   );
 }
 
+export type McpAccessSettingsIntent = Readonly<{
+  agentId?: string;
+  tab?: "global" | "by-agent" | "by-tool" | "history";
+  provider?: string;
+  gatewayUrl?: string;
+}>;
+
+let pendingMcpAccessIntent: McpAccessSettingsIntent | null = null;
+
+export function setPendingMcpAccessIntent(
+  intent: McpAccessSettingsIntent | null,
+): void {
+  pendingMcpAccessIntent = intent;
+}
+
+export function consumePendingMcpAccessIntent(): McpAccessSettingsIntent | null {
+  const current = pendingMcpAccessIntent;
+  pendingMcpAccessIntent = null;
+  return current;
+}
+
+export function openMcpAccessSettings(
+  ui: NexusUi,
+  intent: McpAccessSettingsIntent = {},
+): void {
+  setPendingMcpAccessIntent(intent);
+  if (
+    openSettingsLink({
+      pageId: NEXUS_SETTINGS_PAGE_ID,
+      section: "mcp-access",
+    })
+  ) {
+    return;
+  }
+  ui.ctx.nav.openSurface(
+    "nexus",
+    {
+      view: "mcp-access",
+      ...(intent.agentId ? { agentId: intent.agentId } : {}),
+      ...(intent.tab ? { tab: intent.tab } : {}),
+      ...(intent.provider ? { provider: intent.provider } : {}),
+      ...(intent.gatewayUrl ? { gatewayUrl: intent.gatewayUrl } : {}),
+    },
+    { title: "Nexus" },
+  );
+}
+
 export function openAgentRamFromNexusSettingsCommand(
   ui: NexusUi,
   member: NexusMember,
 ): void {
-  openAgentPage(ui, "agent-memory", member);
+  const gatewayUrl = ui.store.getSnapshot().status?.gatewayUrl;
+  if (!gatewayUrl || !member.agentId) {
+    openAgentPage(ui, "agent-memory", member);
+    return;
+  }
+  ui.ctx.nav.openSurface(
+    "nexus",
+    {
+      view: "profile",
+      tab: "ram",
+      gatewayUrl,
+      agentId: member.agentId,
+      sessionId: member.sessionId,
+      ...(member.node ? { node: member.node } : {}),
+    },
+    { title: "Nexus" },
+  );
 }
 
 export function openLensPluginsFromNexusSettingsCommand(): void {

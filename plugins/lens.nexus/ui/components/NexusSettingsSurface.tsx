@@ -1,12 +1,19 @@
 // Hosted Nexus settings surface (Settings > Nexus, Provider Management,
 // and Machines and Devices), extracted from Dashboard.tsx.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { harnessKind, visibleMembers } from "../model";
 import { signInHostFromUi } from "../accountSignIn";
-import { memberProject, openProfile } from "./NexusDirectory";
+import { NexusDirectory, memberProject, openProfile } from "./NexusDirectory";
+import { makeArchivedThreadsPage } from "./ArchivedThreadsPage";
+import { McpAccessView, normalizeMcpAccessTab } from "./McpAccessView";
+import { SecretReferences } from "./NexusManagerPanels";
+import { OpenCodeKeys } from "./OpenCodeKeys";
+import { useOpenCodeKeys } from "../opencodeKeys";
+import { DetailPage, PageHeader, Panel } from "./kit";
+import { openSettingsLink } from "@/ui/features/app-pages/settings/settingsLinks";
 import {
   DevicesRemoteAccessView,
   devicesPageFromParams,
@@ -20,9 +27,11 @@ import {
 import { NexusSettingsDeco } from "../NexusSettingsDeco";
 import {
   consumePendingMachinesSettingsIntent,
+  consumePendingMcpAccessIntent,
   consumePendingProviderSettingsIntent,
   NEXUS_MACHINES_SETTINGS_PAGE_ID,
   NEXUS_PROVIDERS_SETTINGS_PAGE_ID,
+  NEXUS_SETTINGS_PAGE_ID,
   setPendingProviderSettingsIntent,
   subscribePendingMachinesSettingsIntent,
 } from "../nexusSettingsCommands";
@@ -171,12 +180,37 @@ function HostedMachinesDevicesSettings({
   );
 }
 
+function OpenCodeKeysSettings({ ui }: { ui: NexusUi }) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const keys = useOpenCodeKeys(ui.ctx.backend, source(snapshot), true);
+  return (
+    <DetailPage data-testid="nexus-settings-opencode-keys">
+      <PageHeader
+        title="OpenCode keys"
+        subtitle="Saved provider keys used by OpenCode on this computer."
+      />
+      <Panel title="OpenCode">
+        {keys.state === "ready" ? (
+          <OpenCodeKeys keys={keys} />
+        ) : keys.state === "missing" ? (
+          <p className="nx-panel-note">OpenCode is not installed yet.</p>
+        ) : keys.state === "reading" || keys.state === "absent" ? (
+          <p className="nx-panel-note">Checking OpenCode keys…</p>
+        ) : (
+          <p className="nx-panel-note">{keys.problem}</p>
+        )}
+      </Panel>
+    </DetailPage>
+  );
+}
+
 export function makeNexusSettings(ui: NexusUi) {
   return function NexusSettingsSurface({ params, updateParams }: SurfaceRenderProps) {
     const deco = useQuietLayout();
     const snapshot = useNexusSnapshot(ui.store);
     const jobRoles = useJobRoles();
     const section = normalizeNexusSettingsSection(params.sectionId);
+    const ArchivedThreads = useMemo(() => makeArchivedThreadsPage(ui), []);
     useEffect(() => {
       if (!snapshot.gatewayOffline && snapshot.status?.connected !== false) {
         void ui.store.refresh();
@@ -246,6 +280,109 @@ export function makeNexusSettings(ui: NexusUi) {
           ui={ui}
           deco={deco}
           params={params}
+        />
+      );
+    }
+
+    if (deco && params.sectionId === "mcp-access") {
+      const intent = consumePendingMcpAccessIntent();
+      return (
+        <McpAccessView
+          ui={ui}
+          snapshot={snapshot}
+          initialAgentId={
+            intent?.agentId ??
+            (typeof params.agentId === "string" ? params.agentId : undefined)
+          }
+          initialTab={normalizeMcpAccessTab(intent?.tab ?? params.tab)}
+          initialProvider={
+            intent?.provider ??
+            (typeof params.provider === "string" ? params.provider : undefined)
+          }
+          onBack={() => {
+            if (
+              !openSettingsLink({
+                pageId: NEXUS_SETTINGS_PAGE_ID,
+                section: "general",
+              })
+            ) {
+              ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+            }
+          }}
+        />
+      );
+    }
+
+    if (deco && (params.sectionId === "sessions" || params.sectionId === "activity")) {
+      return (
+        <NexusDirectory
+          ui={ui}
+          snapshot={snapshot}
+          params={{ view: params.sectionId }}
+        />
+      );
+    }
+
+    if (deco && params.sectionId === "archived-threads") {
+      return <ArchivedThreads params={params} updateParams={updateParams} active />;
+    }
+
+    if (deco && params.sectionId === "archived-threads") {
+      return <ArchivedThreads params={params} updateParams={updateParams} active />;
+    }
+
+    if (deco && params.sectionId === "secrets") {
+      return (
+        <DetailPage data-testid="nexus-settings-secrets">
+          <PageHeader
+            title="Secrets"
+            subtitle="Secret references used by Nexus and voice models. Values are never shown."
+          />
+          <SecretReferences
+            backend={ui.ctx.backend}
+            openModel={(model) =>
+              ui.ctx.nav.openSurface(
+                "nexus",
+                { view: "settings", section: "voice", model },
+                { title: "Nexus" },
+              )
+            }
+            onOpenProfile={(agentId) => {
+              const member = visibleMembers(snapshot.members).find(
+                (m) => m.agentId === agentId,
+              );
+              if (member) openProfile(ui, member);
+            }}
+          />
+        </DetailPage>
+      );
+    }
+
+    if (deco && params.sectionId === "opencode-keys") {
+      return <OpenCodeKeysSettings ui={ui} />;
+    }
+
+    if (deco && params.sectionId === "memory-limits") {
+      return (
+        <NexusSettingsView
+          key="memory"
+          hosted
+          ui={ui}
+          section="memory"
+          onSection={(sectionId) => updateParams({ sectionId })}
+          onBack={() => {
+            if (
+              !openSettingsLink({
+                pageId: NEXUS_SETTINGS_PAGE_ID,
+                section: "ram",
+              })
+            ) {
+              ui.ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" });
+            }
+          }}
+          onSetGateway={(url) =>
+            gatewayWriter(ui, ui.store.getSnapshot().status?.gatewayUrl)(url)
+          }
         />
       );
     }

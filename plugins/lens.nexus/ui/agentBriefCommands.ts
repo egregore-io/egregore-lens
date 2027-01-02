@@ -9,6 +9,7 @@ import { openChatFile } from "./chatHeaderCardCommands";
 import { compactLane } from "./composerCompact";
 import { memberBinding } from "./components/AgentActionsMenu";
 import { openAgentPage, openProfile } from "./components/NexusDirectory";
+import { openMcpAccessSettings } from "./nexusSettingsCommands";
 import { isRemoteMember, remoteNodeOf } from "./model";
 import type { NexusSessionLaneAuthority, NexusUi } from "./runtime";
 
@@ -99,8 +100,8 @@ export function openBriefMcpAccess(
 ): void {
   const { member, snapshot } = resolveMemberAndAuthority(ui, target);
   const agentId = member?.agentId ?? target.agentId ?? "";
-  ui.ctx.nav.openSurface("lens.nexus:mcp-access", {
-    view,
+  openMcpAccessSettings(ui, {
+    tab: view,
     ...(agentId ? { agentId } : {}),
     ...(snapshot?.status?.gatewayUrl ? { gatewayUrl: snapshot.status.gatewayUrl } : {}),
   });

@@ -123,6 +123,7 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
     entries.push({ ...(known && details.length ? { details } : {}), key: "lens:" + key, kind, label, owner, bytes: known ? bytes : null,
       files: known ? files : null, modifiedAt, inUse: null, former: false });
   }
+  for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);
   const cacheDir = join(roots.data, "cache");
   const uiCachePaths = new Set(uiCacheFiles.map(name => join(cacheDir, name)));
   const uiCacheDb = join(cacheDir, "ui-cache.sqlite3");
@@ -150,7 +151,6 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
     if ((error as NodeJS.ErrnoException).code === "ENOENT") addEmpty("cache", "cache", "Cached data");
     else await add("cache", "cache", "Cached data", []);
   }
-  for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);
   for (const [kind, file, label] of browser) await add(kind, file, label, [join(roots.userData, file)]);
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
     const names = await children(dir).catch(() => null);

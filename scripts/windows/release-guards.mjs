@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const SHA40_RE = /^[0-9a-f]{40}$/i;
 const SHA64_RE = /^[0-9a-f]{64}$/i;
-const NEXUS_VER_RE = /^nexus\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/i;
+const NEXUS_VER_RE = /^nexus\s+(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s+\(([^\s)]+)\))?$/i;
 
 export function normalizeWinPath(p) {
   if (typeof p !== "string" || !p.trim()) return "";
@@ -16,6 +16,13 @@ export function parseNexusVersion(text) {
   const trimmed = text.trim();
   const m = NEXUS_VER_RE.exec(trimmed);
   return m ? m[1] : null;
+}
+
+export function parseNexusVersionCommit(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  const m = NEXUS_VER_RE.exec(trimmed);
+  return m && m[2] ? m[2].trim() : null;
 }
 
 export function expectedRuntimeVersion({ expectedVersion, nexusVersion, sourceCommit }) {
@@ -73,6 +80,12 @@ export function validateBuildStamps({
     throw new Error(`NEXUS-VERSION mismatch: expected '${expectedVersion}', got '${builtVersionFile.trim()}'`);
   }
   assertExactNexusVersion(reportedVersionText, expectedVersion);
+  const reportedCommit = parseNexusVersionCommit(reportedVersionText);
+  if (reportedCommit !== null && reportedCommit.toLowerCase() !== normExpectedCommit) {
+    throw new Error(
+      `Nexus binary --version commit mismatch: expected '${normExpectedCommit}', got '${reportedCommit}'`,
+    );
+  }
 
   const hashes = new Map();
   for (const raw of String(binSumsText ?? "").split(/\r?\n/)) {

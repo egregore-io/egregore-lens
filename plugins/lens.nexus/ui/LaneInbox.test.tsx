@@ -564,4 +564,14 @@ describe("the quiet mark beside the conversation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show in conversation" }));
     expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ id: "m_maintainer" }));
   });
+
+  it("ignores Escape while IME composition is active inside the inbox dialog", () => {
+    render(<Harness landings={landings}><Row /></Harness>);
+    fireEvent.click(tab());
+    const panel = screen.getByTestId("nexus-inbox-panel");
+    fireEvent.keyDown(panel, { key: "Escape", isComposing: true });
+    expect(screen.queryByTestId("nexus-inbox-panel")).not.toBeNull();
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(screen.queryByTestId("nexus-inbox-panel")).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NexusSettingsDeco } from "./NexusSettingsDeco";
+import { DetailSheet } from "./DetailSheet";
 import { AgentRamStore, setAgentRamStoreForTest } from "./agentRamStore";
 import { AgentAccountStore, setAgentAccountStoreForTest } from "./agentAccountStore";
 import { NexusConnectionStore, setNexusConnectionStoreForTest } from "./nexusConnectionStore";
@@ -784,5 +785,31 @@ describe("More in Nexus settings routing and reactive MCP targeting", () => {
       }
       expect(document.body.textContent, c.sectionId).not.toMatch(/not available in this build/i);
     }
+  });
+
+  it("DetailSheet sets aria-modal, ignores IME Escape, closes on Escape, and restores focus", () => {
+    const onClose = vi.fn();
+    const opener = document.createElement("button");
+    opener.textContent = "Open sheet";
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = render(
+      <DetailSheet of="nx-ns" label="Plugin details" testid="detail-sheet-test" onClose={onClose}>
+        <p>Body</p>
+      </DetailSheet>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Plugin details" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+
+    fireEvent.keyDown(window, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 });

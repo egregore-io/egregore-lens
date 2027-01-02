@@ -85,22 +85,33 @@ export function TargetBranchPicker({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    const menu = menuRef.current;
+    const activeItem =
+      menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]:not(:disabled)') ??
+      menu?.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)');
+    activeItem?.focus({ preventScroll: true });
     const onPointerDown = (event: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
     };
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open]);
 
@@ -109,6 +120,7 @@ export function TargetBranchPicker({
   return (
     <div className="changes-bp" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="changes-btn changes-bp-btn"
         aria-expanded={open}
@@ -121,7 +133,32 @@ export function TargetBranchPicker({
         <ChevronDown className="changes-ico" aria-hidden="true" />
       </button>
       {open ? (
-        <div className="changes-menu changes-bp-menu" role="menu" aria-label="Merge into">
+        <div
+          ref={menuRef}
+          className="changes-menu changes-bp-menu"
+          role="menu"
+          aria-label="Merge into"
+          onKeyDown={(event) => {
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
+            );
+            if (items.length === 0) return;
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              items[(current + 1 + items.length) % items.length]?.focus();
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              items[(current - 1 + items.length) % items.length]?.focus();
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              items[0]?.focus();
+            } else if (event.key === "End") {
+              event.preventDefault();
+              items[items.length - 1]?.focus();
+            }
+          }}
+        >
           <small className="changes-bp-head">Merge into</small>
           {branches.map((branch) => {
             const active = branch.name === targetBranch;

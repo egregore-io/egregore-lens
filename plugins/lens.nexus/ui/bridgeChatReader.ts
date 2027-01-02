@@ -543,6 +543,8 @@ export class BridgeChatReader {
   private nextArrivalOrder = 0;
   private gapCount = 0;
   private readonly endedElsewhere = new Set<string>();
+  /** Saved turns, as they were read, that were compared with what is shown. */
+  private readonly matchedTurns = new WeakSet<TurnTableHistoryTurn>();
   private maxStep = 0;
   private liveTurnActive = false;
   private activeExplicitTurnId: string | null = null;
@@ -710,7 +712,17 @@ export class BridgeChatReader {
   }
 
   addHistoryTurn(turn: TurnTableHistoryTurn, options?: { evict?: boolean }): boolean {
-    const changed = this.turnTable.addHistoryTurn(turn);
+    const added = this.turnTable.addHistoryTurn(turn);
+    const difference = this.matchedTurns.has(turn) ? null : this.turnTable.matchRecord(turn);
+    this.matchedTurns.add(turn);
+    if (difference) {
+      emitNexusPluginLog({
+        event: "nexus.chat.turn_reloaded", component: "nexus.bridge_live", level: "info",
+        summary: "A finished turn differed from its record and was loaded again",
+        agent: this.agentId, sessionId: this.sessionId, data: { turnId: turn.turnId, ...difference },
+      });
+    }
+    const changed = added || difference !== null;
     if (changed) {
       if (options?.evict !== false) {
         this.turnTable.evictSavedTurnsBeyond();

@@ -10479,3 +10479,51 @@ it("shows a restored chat once when Nexus still holds its last turn under anothe
     hub.stop();
   }
 });
+
+it("counts a finished turn against its record, and loads again only the one that differs", async () => {
+  const block = (turnId: string, seq: number, text: string, more = {}) => ({
+    blockId: `${turnId}:${seq}`, type: "text", pieceSeq: seq, text, finished: true, createdAt: seq, ...more,
+  });
+  const turn = (turnId: string, startedAt: number, blocks: unknown[]) => ({
+    turnId, complete: true, startedAt, finalizedAt: startedAt + 1,
+    messages: blocks.map((one, i) => ({ id: `${turnId}-${i}`, ordinal: i, role: i ? "assistant" : "user", blocks: [one] })),
+  });
+  const long = "A long answer that was opened in full";
+  const question = (turnId: string) => block(turnId, 1, "Question");
+  let recorded = [
+    turn("lost", 4000, [question("lost"), block("lost", 2, "Middle"), block("lost", 3, "End")]),
+    turn("doubled", 3000, [question("doubled"), block("doubled", 2, "Answer "), block("doubled", 3, "Answer ")]),
+    turn("opened", 2000, [question("opened"), block("opened", 2, long)]),
+    turn("same", 1000, [question("same"), block("same", 2, "Fine")]),
+  ];
+  const mock = createMockTransport({
+    onRequest: async () => ({ sessionId: "s_count", agentId: "a_count", livePosition: { bootId: "boot_count", liveSeq: 1 },
+      recordingSource: "pact", recordingSourceVersion: 1, turns: recorded, hasMore: false, nextBefore: null }),
+  });
+  const hub = new BridgeLiveHub(mock.transport);
+  const history = new BridgeHistoryController(hub);
+  history.start();
+  hub.start();
+  mock.connect("boot_count");
+  const close = history.openSession("a_count", "s_count");
+  const rows = () => history.rowsForSession("a_count", "s_count", { author: "worker", me: "operator" }) ?? [];
+  try {
+    await vi.waitFor(() => expect(rows().map((row) => row.body)).toContain("Answer Answer "));
+    const keys = rows().map((row) => row.key);
+    recorded = [
+      // The record misses a step: what is on screen stays.
+      turn("lost", 4000, [question("lost"), block("lost", 3, "End")]),
+      turn("doubled", 3000, [question("doubled"), block("doubled", 2, "Answer ")]),
+      turn("opened", 2000, [question("opened"), block("opened", 2, "A long", { truncated: true })]),
+      turn("same", 1000, [question("same"), block("same", 2, "Fine")]),
+    ];
+    await history.retry("a_count", "s_count");
+    expect(rows().map((row) => row.body))
+      .toEqual(["Question", "Fine", "Question", long, "Question", "Answer ", "Question", "MiddleEnd"]);
+    expect(rows().map((row) => row.key)).toEqual(keys);
+  } finally {
+    close();
+    history.stop();
+    hub.stop();
+  }
+});

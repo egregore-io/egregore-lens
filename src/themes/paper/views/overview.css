@@ -11,7 +11,7 @@
       & > div { display: grid; justify-items: start; gap: .625rem; padding: 1.25rem 1.5rem 2.75rem; & > * { min-inline-size: 0; max-inline-size: 100%; } }
       & .od-headline > p, & .pp-face > div > p { font-size: var(--lens-text-sm); }
       & h1 { max-inline-size: none; font-size: clamp(1.625rem, 2.9cqw, 2.625rem); letter-spacing: -.04em; overflow-wrap: anywhere; }
-      & .od-keys { flex-wrap: wrap; margin: .25rem 0 0; & button { min-block-size: 2.25rem; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); &[data-main] { background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); } } }
+      & .od-keys { flex-wrap: wrap; margin: .25rem 0 0; & button { min-block-size: 2.25rem; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); &[data-main] { border-radius: 99px; background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); } } }
     }
     & .pp-leader { display: inline-flex; align-items: center; gap: .375rem; padding: .125rem .5rem .125rem .25rem; border-radius: 4px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 1px 2px var(--pp-far); color: var(--lens-text-primary); font-size: var(--lens-text-note); & > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } & svg { flex: none; inline-size: 1rem; block-size: 1rem; } }
     & .pp-stubs { display: flex; inline-size: 100%; & > i { flex: 0 1 20px; block-size: 26px; border: solid var(--pp-line); border-width: 1px 1px 1px 0; border-inline-start: 1px dashed var(--pp-hang); background: var(--pp-3); &[data-off] { border-style: dotted; background: none; } } }

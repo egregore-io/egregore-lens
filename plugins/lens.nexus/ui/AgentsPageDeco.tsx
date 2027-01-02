@@ -2185,6 +2185,12 @@ export function AgentsPageDeco({ ui }: { ui: NexusUi }) {
   );
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Escape" && query) {
+      event.preventDefault();
+      event.stopPropagation();
+      vm.setQuery("");
+      return;
+    }
     if (event.key !== "Enter") return;
     const first =
       summary.searchResults?.[0] ?? summary.listGroups[0]?.visibleRows[0] ?? null;

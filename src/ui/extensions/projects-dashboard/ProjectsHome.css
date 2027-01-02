@@ -21,7 +21,7 @@
   .ph-search svg[data-spinning] { animation: ph-spin 900ms linear infinite; }
   @keyframes ph-spin { to { rotate: 360deg; } }
   @media (prefers-reduced-motion: reduce) { .ph-search svg[data-spinning] { animation: none; } }
-  .ph-header .ph-new { background: var(--lens-text-primary); color: var(--lens-bg-primary); height: auto; min-height: 42px; font-size: .98em; font-weight: 560; border-radius: calc(var(--lens-radius-xl) * 13 / 12); padding: .74em 1.08em; gap: .52em; }
+  .ph-header .ph-new { background: var(--lens-page-key-ground); color: var(--lens-page-key-text); height: auto; min-height: 42px; font-size: .98em; font-weight: 560; border-radius: calc(var(--lens-radius-xl) * 13 / 12); padding: .74em 1.08em; gap: .52em; }
   .ph-header .ph-new:hover { filter: brightness(.9); }
   .pc-filters { gap: .38em; flex-wrap: wrap; margin: 1.8em 0 1.18em; color: var(--lens-text-secondary); }
   .pc-filters button { cursor: pointer; font-size: .99em; gap: .52em; border-radius: var(--lens-radius-lg); padding: .54em .84em; min-height: 34px; font-weight: 480; white-space: nowrap; }

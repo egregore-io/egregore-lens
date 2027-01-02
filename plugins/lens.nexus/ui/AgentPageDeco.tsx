@@ -252,7 +252,11 @@ export function AgentPageDeco({
   const vm = useAgentPage(ui, member, { initialTab });
   const phone = usePhoneLayout();
   const { setActiveSection } = vm;
-  const closeSection = () => setActiveSection(null);
+  const closeSection = () => {
+    const closing = vm.activeSection;
+    setActiveSection(null);
+    if (closing) rowRefs.current[closing]?.focus();
+  };
   usePhonePreview(phone && !!vm.activeSection, closeSection);
   const driver = useRoleAgentDriver();
   const jobRoles = useJobRoles();
@@ -397,7 +401,7 @@ export function AgentPageDeco({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (attachOverlay) return;
+      if (attachOverlay || switchingAccount) return;
       if (promptEditorOpen) {
         event.preventDefault();
         setPromptEditorOpen(false);
@@ -409,13 +413,15 @@ export function AgentPageDeco({
         return;
       }
       if (vm.activeSection) {
+        const closing = vm.activeSection;
         event.preventDefault();
         vm.setActiveSection(null);
+        rowRefs.current[closing]?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [attachOverlay, promptEditorOpen, confirmAction, vm]);
+  }, [attachOverlay, switchingAccount, promptEditorOpen, confirmAction, vm]);
 
   const activityCounts = useMemo(() => {
     const pts = vm.activityEntry.points;
@@ -2179,7 +2185,7 @@ export function AgentPageDeco({
                   className="nx-ap-detail-close"
                   aria-label="Close"
                   title="Close"
-                  onClick={() => vm.setActiveSection(null)}
+                  onClick={closeSection}
                 >
                   <X size={14} aria-hidden="true" />
                 </button>

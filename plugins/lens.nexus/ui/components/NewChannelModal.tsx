@@ -243,6 +243,7 @@ export function NewChannelModal({
   const [creating, setCreating] = useState(false);
   const [fieldError, setFieldError] = useState<{ forName: string; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   // Captured form callbacks and pending batch writes belong to this opening.
   const opening = useMemo(() => ({ active: open, submitting: false }), [open]);
   useLayoutEffect(() => {
@@ -454,6 +455,7 @@ export function NewChannelModal({
             </span>
             {/* A button that opens search — not an always-on field (Operator). */}
             <button
+              ref={searchButtonRef}
               type="button"
               className="nx-search-btn"
               data-on={searchOpen}
@@ -494,6 +496,17 @@ export function NewChannelModal({
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (query) {
+                    setQuery("");
+                  } else {
+                    setSearchOpen(false);
+                    searchButtonRef.current?.focus();
+                  }
+                }}
                 placeholder="Search people"
                 aria-label="Search people"
               />
@@ -503,7 +516,13 @@ export function NewChannelModal({
               Not a pill blob; the toggle just changes color, no text morph. */}
           <div className="nx-people-list" role="listbox" aria-label="People">
             {candidates.length === 0 ? (
-              <span className="nx-people-empty">No people match “{query}”.</span>
+              <span className="nx-people-empty">
+                {query.trim()
+                  ? `No people match “${query.trim()}”.`
+                  : addMembersMode
+                    ? "Everyone is already in this channel."
+                    : "No people available."}
+              </span>
             ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);

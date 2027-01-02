@@ -628,4 +628,28 @@ describe("in a theme that draws the page", () => {
       Reflect.deleteProperty(Element.prototype, "animate");
     }
   });
+
+  it("clears the agent search query on Escape", () => {
+    const { ui } = makeUi(
+      [
+        makeMember({ agentId: "agent-harbor", name: "Harbor", sessionId: "sess-harbor" }),
+        makeMember({ agentId: "agent-summit", name: "Summit", sessionId: "sess-summit" }),
+      ],
+      [
+        makeRuntime({ agentId: "agent-harbor", runtimeId: "sess-harbor" }),
+        makeRuntime({ agentId: "agent-summit", runtimeId: "sess-summit" }),
+      ],
+    );
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+
+    const search = screen.getByRole("textbox", { name: "Find an agent" }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "Summit" } });
+    expect(search.value).toBe("Summit");
+    expect(screen.queryByText("Harbor")).toBeNull();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByText("Harbor")).toBeTruthy();
+  });
 });

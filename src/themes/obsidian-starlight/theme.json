@@ -82,6 +82,10 @@
       }
     },
     "controls": {
+      "pageKey": {
+        "ground": "var(--lens-key-face)",
+        "text": "var(--lens-key-ink)"
+      },
       "hover": {
         "ground": "bg-hover"
       }

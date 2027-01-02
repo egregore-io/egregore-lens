@@ -45,7 +45,7 @@
 
   .pp-view .lens-view-more { padding: .4375rem 0; border-radius: 0; background: none; color: var(--lens-text-secondary); font-size: var(--lens-text-note); text-decoration: underline; text-decoration-color: var(--pp-line); text-underline-offset: 4px; &:hover { color: var(--lens-text-primary); } }
   .pp-view .lens-view-find { inline-size: 100%; margin-block: 0 .5rem; padding-inline: .25rem; border-block-end: 1.5px solid var(--pp-line); border-radius: 0; background: none; box-shadow: none; &:focus-visible { border-color: var(--lens-accent); box-shadow: none; } }
-  .pp-key { display: inline-flex; align-items: center; gap: .4375rem; min-block-size: 2.25rem; padding: 0 .9375rem; border-radius: 5px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); color: var(--lens-text-primary); font-size: var(--lens-text-sm); cursor: pointer; &:hover { background: var(--lens-surface-selected); } &[data-main] { background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); font-weight: 540; } }
+  .pp-key { display: inline-flex; align-items: center; gap: .4375rem; min-block-size: 2.25rem; padding: 0 .9375rem; border-radius: 5px; background: var(--pp-sheet); box-shadow: 0 0 0 1px var(--pp-line), 0 2px 0 0 var(--pp-edge); color: var(--lens-text-primary); font-size: var(--lens-text-sm); cursor: pointer; &:hover { background: var(--lens-surface-selected); } &[data-main] { border-radius: 99px; background: var(--lens-key-face); box-shadow: 0 2px 4px var(--pp-far); color: var(--lens-key-ink); font-weight: 540; } }
 
   /* Rows on a strip of paper, each torn off along a dashed line. */
   .pp-rows > button {

@@ -122,3 +122,16 @@ it("gives every pane of Deco one ground, and every page one main key", () => {
     expect([...values.keys()].filter((name) => /^(agents|agent|attach|jobs|harness|providers|reach|nexus-settings)-key-/.test(name))).toEqual([]);
   }
 });
+
+it("gives Starlight, Paper and Deep Sea their own primary page button color in dark and light looks", () => {
+  for (const id of ["obsidian-starlight", "paper", "deep-sea"] as const) {
+    const theme = SHIPPED[id]!.said;
+    for (const side of ["dark", "light"] as const) {
+      for (const surface of ["glass", "matte"] as const) {
+        const values = resolveLook(look(theme), side, surface);
+        expect(values.get("page-key-ground"), `${id} ${side} ${surface}`).toBe("var(--lens-key-face)");
+        expect(values.get("page-key-text"), `${id} ${side} ${surface}`).toBe("var(--lens-key-ink)");
+      }
+    }
+  }
+});

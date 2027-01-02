@@ -5,7 +5,7 @@
     & .lens-project-wiki-title { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
     & .nerve-deco-head { position: relative; margin: 0; }
     & .nerve-deco-find { border-block-end: 1.5px solid var(--pp-line); border-radius: 0; background: none; box-shadow: none; }
-    & .nerve-deco-btn { border-radius: 5px; &.is-primary { background: var(--lens-key-face); color: var(--lens-key-ink); } }
+    & .nerve-deco-btn { border-radius: 5px; &.is-primary { border-radius: 99px; background: var(--lens-key-face); color: var(--lens-key-ink); } }
     & .pp-spread { min-block-size: 38rem; margin-block: .5rem 1.5rem; }
     & .pp-page { padding: 1rem clamp(1rem, 2.4cqi, 2.25rem) 1.75rem; &[data-left] { padding-inline-start: 0; } &[data-right] { padding-inline-end: 0; } }
 

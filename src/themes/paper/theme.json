@@ -4,6 +4,14 @@
   "version": "1.0.0",
   "author": "Egregore",
   "layout": "quiet",
+  "components": {
+    "controls": {
+      "pageKey": {
+        "ground": "var(--lens-key-face)",
+        "text": "var(--lens-key-ink)"
+      }
+    }
+  },
   "dark": {
     "whole": {
       "ground": "#0a0909",

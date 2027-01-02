@@ -3,6 +3,7 @@ import { ClipboardList, ListTodo } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution, RailPageFacts, RailPageSource } from "@/ports";
 import { panePickerSourceFrom } from "@/ui/workbench/protocol/panePickerSource";
 import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { registerTicketReader } from "@/ui/workbench/protocol/ticketReader";
 import {
   ACTION_BOARD_SETTINGS_PAGE, BOARD_ROWS, BOARD_SECTIONS, JIRA_ROUTING_PAGE, ROUTING_ROWS, ROUTING_SECTION,
 } from "./settings/actionBoardSettingsConstants";
@@ -280,6 +281,12 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
       { bandClassName: "lens-ticket-popup-layer", takenApartLater: true },
     );
   }
+  registerTicketReader((refs, runtime) => {
+    let over = false;
+    let stop: (() => void) | undefined;
+    void import("./ticketReadAhead").then(({ readTicketsAhead }) => { if (!over) stop = readTicketsAhead(refs, runtime); });
+    return () => { over = true; stop?.(); };
+  });
   host.registerWorkspaceTicketsView?.(WorkspaceTickets);
   host.registerRailPageFacts?.("action-board", boardFacts);
   host.registerPanePicker?.({

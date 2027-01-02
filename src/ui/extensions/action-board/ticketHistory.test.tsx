@@ -3,6 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useBoardActivity } from "./ticketHistory";
+import { useTicketHappened } from "./TicketHappened";
+import { readTicketsAhead } from "./ticketReadAhead";
+import * as store from "./actionBoardStore";
 import { type LensRuntimeContract } from "@/runtime";
 import { LensRuntimeProvider } from "@/runtime/LensRuntimeProvider";
 import type { ActionItemUpdate, BoardEvent } from "@/runtime/types/projects";
@@ -379,4 +382,60 @@ it("renders multiple linked mock-ups in briefOrder inside the Design row", () =>
   expect(chips).toHaveLength(2);
   expect(chips[0]).toContain("checker-v1.html");
   expect(chips[1]).toContain("usage-blocks-v1.html");
+});
+
+it("opens a ticket that a chat named with its history already there, and asks anew for it", async () => {
+  const said = (id: string, content: string) => ({ id, role: "assistant" as const, content, timestamp: 1, kind: "message" as const });
+  const refs = host.mentionedTickets([said("a", "T-9 and T-12"), said("b", "T-12, then T-9 again"), said("c", "nothing")]);
+  expect(refs).toEqual(["T-9", "T-12"]);
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run));
+  vi.stubGlobal("cancelIdleCallback", (timer: number) => clearTimeout(timer));
+  vi.spyOn(store, "readActionBoardItems").mockReturnValue([{ ...item, ref: "T-12" }]);
+  const api = {
+    listUpdates: vi.fn(async () => ({ updates: [update] })),
+    listBoardEvents: vi.fn(async () => ({ events: [status] })),
+    listReviewRounds: vi.fn(async () => ({ rounds: [] })),
+    listBoardActivity: vi.fn(async () => ({ events: [], nextCursor: null })),
+  };
+  const ready = runtime(api);
+  readTicketsAhead(refs, ready);
+  await waitFor(() => expect(api.listBoardActivity).toHaveBeenCalledTimes(1));
+  await act(async () => undefined);
+  const first: boolean[] = [];
+  const { result } = renderHook(() => { const read = useTicketHappened({ ...item, ref: "T-12" }); first.push(read.loading); return read; },
+    { wrapper: ({ children }: { children: ReactNode }) => <LensRuntimeProvider runtime={ready}>{children}</LensRuntimeProvider> });
+  expect(first[0]).toBe(false);
+  expect(result.current.rows.length).toBeGreaterThan(0);
+  await waitFor(() => expect(api.listUpdates).toHaveBeenCalledTimes(2));
+  vi.unstubAllGlobals();
+});
+
+it("reads a named ticket once the board has loaded it, and no further one after the chat is hidden", async () => {
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => setTimeout(run));
+  vi.stubGlobal("cancelIdleCallback", (timer: number) => clearTimeout(timer));
+  const loaded = vi.spyOn(store, "readActionBoardItems").mockReturnValue([]);
+  let boardChanged = () => {};
+  vi.spyOn(store, "subscribeActionBoardItems").mockImplementation((listener) => { boardChanged = listener; return () => {}; });
+  let answer = () => {};
+  const listBoardActivity = vi.fn(async (_request: unknown) => {
+    await new Promise<void>((done) => { answer = done; });
+    return { events: [], nextCursor: null };
+  });
+  const settle = () => act(() => new Promise<void>((done) => { setTimeout(done, 20); }));
+  const stop = readTicketsAhead(["T-31", "T-32"], runtime({
+    listUpdates: vi.fn(async () => ({ updates: [] })),
+    listBoardEvents: vi.fn(async () => ({ events: [] })),
+    listReviewRounds: vi.fn(async () => ({ rounds: [] })),
+    listBoardActivity,
+  }));
+  await settle();
+  expect(listBoardActivity).not.toHaveBeenCalled();
+  loaded.mockReturnValue([{ ...item, id: "late-first", ref: "T-31" }, { ...item, id: "late-second", ref: "T-32" }]);
+  boardChanged();
+  await waitFor(() => expect(listBoardActivity).toHaveBeenCalledTimes(1));
+  stop();
+  answer();
+  await settle();
+  expect(listBoardActivity).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
 });

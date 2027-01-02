@@ -270,6 +270,9 @@ function TiledLeafView({
   const stood = useRef<{ id: string; page: ReactNode } | null>(null);
   const placement = placementForRegion(renderContext.regionId, isRoot);
   const isMaximized = !!surface && port.state.maximized?.surfaceId === surface.id;
+  // Another pane stands large over this one: it stays mounted, but nobody sees it.
+  const covered = !phone && !isMaximized && maximizedSurfaceId !== undefined &&
+    Object.values(port.state.regions).some((region) => regionContainsSurface(region, maximizedSurfaceId));
   const wholeScreenExpanded =
     isMaximized &&
     slotsStore != null &&
@@ -344,6 +347,7 @@ function TiledLeafView({
       data-current-pane={isMaximized || surface.id === activeSurfaceId || undefined}
       onPointerDownCapture={pressed}
     >
+      <SurfaceVisibilityProvider visible={!covered}>
       <TileFrame
         chrome={chrome}
         surface={surface}
@@ -368,6 +372,7 @@ function TiledLeafView({
         onFocus={() => port.focusSurface(surface.id)}
         warmPanels={warmPanels}
       />
+      </SurfaceVisibilityProvider>
     </div>
   );
 }

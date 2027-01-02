@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { subscribeActionItemsRefresh } from "@/lib/actionItemsRefresh";
-import { useLensRuntimeOptional } from "@/runtime";
+import { useLensRuntimeOptional, type LensRuntimeContract } from "@/runtime";
 import { boardEventMayAffectItem } from "./actionBoardStore";
 import type { BoardLink, BoardEvent, BoardReviewRound, BoardActivityEvent } from "@/runtime/types/projects";
 
@@ -38,6 +38,28 @@ function writeCachedBoardRows<Row>(owner: object | undefined, key: string, rows:
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+type BoardReads = NonNullable<LensRuntimeContract["actionItems"]>;
+const workOf = (list: NonNullable<BoardReads["listBoardActivity"]>, itemId: string, cursor?: string) =>
+  list({ itemId, limit: 30, ...(cursor ? { cursor } : {}) });
+
+/** Reads what a ticket's window shows first, so that it stands there at the first look. What is known is not read again:
+ * the window asks anew for itself when it opens. */
+export async function readTicketHistoryAhead(reads: BoardReads, itemId: string): Promise<void> {
+  const ahead = async <Field extends string>(owner: object | undefined, field: Field,
+    read: () => Promise<Record<Field, unknown[]> & { nextCursor?: string | null }>) => {
+    if (!owner || readCachedBoardRows(owner, `${field}:${itemId}`)) return;
+    const page = await read();
+    // Opened meanwhile, it has newer rows, and maybe older pages with them.
+    if (!readCachedBoardRows(owner, `${field}:${itemId}`)) writeCachedBoardRows(owner, `${field}:${itemId}`, page[field], page.nextCursor ?? null);
+  };
+  const { listBoardEvents: events, listReviewRounds: rounds, listBoardActivity: work } = reads;
+  await Promise.allSettled([
+    ahead(events, "events", () => events!(itemId)),
+    ahead(rounds, "rounds", () => rounds!(itemId)),
+    ahead(work, "events", () => workOf(work!, itemId)),
+  ]);
 }
 
 function useBoardRows<Row, Field extends string>(
@@ -178,7 +200,6 @@ export function useBoardEvents(itemId: string) {
 
 export function useBoardActivity(itemId: string) {
   const list = useLensRuntimeOptional()?.actionItems?.listBoardActivity;
-  const read = useMemo(() => list && ((id: string, cursor?: string) =>
-    list({ itemId: id, limit: 30, ...(cursor ? { cursor } : {}) })), [list]);
+  const read = useMemo(() => list && ((id: string, cursor?: string) => workOf(list, id, cursor)), [list]);
   return useBoardRows<BoardActivityEvent, "events">(itemId, read, "events", "activity", activityKey, list);
 }

@@ -42,6 +42,7 @@ import {
   useChatRowReveal,
 } from "./lens-copilot/revealChatRow";
 import { ChatContractProvider } from "./chatContractContext";
+import { useTicketsReadAhead } from "@/ui/features/references/mentionedTickets";
 import {
   ChatComposerOwnerProvider,
   createComposerInstanceId,
@@ -487,6 +488,7 @@ export function ChatPanel({
   }, []);
 
   const rows = contract.core.transcript.rows;
+  useTicketsReadAhead(rows);
   const pagination = contract.core.transcript.pagination;
   const lastSent = lastSentRow(rows);
   const sentBefore = useRef(lastSent);

@@ -13,7 +13,7 @@
   },
   "components": {
     "surfaces": { "panel": "bg-secondary", "panelOnPanel": "bg-tertiary", "quiet": "bg-secondary", "muted": "bg-hover", "strong": { "hover": { "ground": "surface-selected" } } },
-    "controls": { "ground": "bg-tertiary", "hover": { "ground": "bg-hover" } },
+    "controls": { "ground": "bg-tertiary", "hover": { "ground": "bg-hover" }, "pageKey": { "ground": "var(--lens-key-face)", "text": "var(--lens-key-ink)" } },
     "rail": { "row": { "chosen": { "groundLeft": "surface-selected", "groundRight": "surface-selected" } } },
     "ticket": { "stage": { "doing": "good", "review": "warning", "blocked": "danger" } }
   },

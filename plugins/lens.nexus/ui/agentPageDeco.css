@@ -251,8 +251,10 @@
   font-weight: 560;
 }
 
-.nx-ap-btn-key:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--lens-agent-key-ground) 90%, var(--lens-agent-ground));
+.nx-ap-btn-key:hover:not(:disabled),
+.nx-ap-btn-key:focus-visible:not(:disabled) {
+  background: var(--lens-agent-key-ground);
+  opacity: 0.92;
 }
 
 .nx-ap-btn-icon {

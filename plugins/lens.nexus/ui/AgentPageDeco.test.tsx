@@ -555,4 +555,36 @@ describe("AgentPageDeco", () => {
       expect(screen.getByText("Gateway timed out.")).toBeTruthy();
     });
   });
+
+  it("restores section row focus on Escape and keeps the section open when Escape closes the account dialog", async () => {
+    const { ui, member } = makeUi();
+    cleanupUis.add(ui);
+    render(<AgentPageDeco ui={ui} member={member} />);
+
+    const runRow = screen.getByRole("button", { name: /Runs on/i });
+    fireEvent.click(runRow);
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("agent-detail-run")).toBeNull();
+    expect(document.activeElement).toBe(runRow);
+
+    fireEvent.click(runRow);
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    });
+    const accountLine = screen.getByText("Account").closest(".nx-ap-line");
+    fireEvent.click(accountLine!.querySelector("button")!);
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeTruthy();
+    });
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+  });
 });

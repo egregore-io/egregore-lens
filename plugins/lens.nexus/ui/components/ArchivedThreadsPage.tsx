@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@/ui/design/primitives/controls";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { ArchiveRestore, ExternalLink, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusThread } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
@@ -20,6 +20,7 @@ export function makeArchivedThreadsPage(ui: NexusUi) {
     const [deleteName, setDeleteName] = useState<string | null>(null);
     const [deletingName, setDeletingName] = useState<string | null>(null);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    const deleteOpenerRef = useRef<HTMLButtonElement | null>(null);
 
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
@@ -111,7 +112,8 @@ export function makeArchivedThreadsPage(ui: NexusUi) {
                         className="nx-archived-action nx-archived-action-danger"
                         aria-label={`Delete ${name}`}
                         disabled={deletingName === name}
-                        onClick={() => {
+                        onClick={(event) => {
+                          deleteOpenerRef.current = event.currentTarget;
                           setDeleteName(name);
                           setDeleteError(null);
                         }}
@@ -152,6 +154,7 @@ export function makeArchivedThreadsPage(ui: NexusUi) {
             closeLabel="Close delete dialog"
             closeDisabled={Boolean(deletingName)}
             closeOnOverlayMouseDown
+            returnFocusTo={deleteOpenerRef.current}
             onClose={() => setDeleteName(null)}
             footer={<>
               <Button variant="ghost" disabled={Boolean(deletingName)} onClick={() => setDeleteName(null)}>

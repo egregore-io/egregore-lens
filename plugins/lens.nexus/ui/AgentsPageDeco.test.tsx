@@ -628,4 +628,38 @@ describe("in a theme that draws the page", () => {
       Reflect.deleteProperty(Element.prototype, "animate");
     }
   });
+
+  it("clears the agent search query on Escape while ignoring IME composition keys", () => {
+    const { ui } = makeUi(
+      [
+        makeMember({ agentId: "agent-harbor", name: "Harbor", sessionId: "sess-harbor" }),
+        makeMember({ agentId: "agent-summit", name: "Summit", sessionId: "sess-summit" }),
+      ],
+      [
+        makeRuntime({ agentId: "agent-harbor", runtimeId: "sess-harbor" }),
+        makeRuntime({ agentId: "agent-summit", runtimeId: "sess-summit" }),
+      ],
+    );
+    cleanupUis.add(ui);
+    render(<AgentsView ui={ui} />);
+
+    const search = screen.getByRole("textbox", { name: "Find an agent" }) as HTMLInputElement;
+    search.focus();
+    fireEvent.change(search, { target: { value: "Summit" } });
+    expect(search.value).toBe("Summit");
+    expect(screen.queryByText("Harbor")).toBeNull();
+
+    // IME composition Escape and Enter must preserve query, focus, and active agent.
+    fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+    fireEvent.keyDown(search, { key: "Escape", keyCode: 229 });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+    expect(search.value).toBe("Summit");
+    expect(document.activeElement).toBe(search);
+    expect(screen.queryByTestId("nexus-agents-agent-sheet")).toBeNull();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByText("Harbor")).toBeTruthy();
+  });
 });

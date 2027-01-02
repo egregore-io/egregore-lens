@@ -304,3 +304,35 @@ it("rejects a submit callback captured from the cancelled Add dialog", async () 
   expect(ui.addThreadMember).not.toHaveBeenCalled();
   expect(screen.getByRole("dialog", { name: "Add members" })).toBe(second);
 });
+
+it("clears and closes member search on Escape without closing the modal and explains an empty add list", async () => {
+  const ui = fakeUi(["integrator", "lookout"]);
+  renderLinkedChannel(ui, "http://g");
+  const dialog = await openAdd(2);
+
+  expect(await within(dialog).findByText("Everyone is already in this channel.")).toBeTruthy();
+  expect(within(dialog).queryByText(/No people match/)).toBeNull();
+
+  const searchToggle = within(dialog).getByRole("button", { name: "Search people" });
+  fireEvent.click(searchToggle);
+  const searchInput = within(dialog).getByRole("textbox", { name: "Search people" }) as HTMLInputElement;
+  searchInput.focus();
+  fireEvent.change(searchInput, { target: { value: "nobody" } });
+  expect(within(dialog).getByText("No people match “nobody”.")).toBeTruthy();
+
+  // Composing Escape must keep the search query, input focus, and modal open.
+  fireEvent.keyDown(searchInput, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(searchInput, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(dialog);
+  expect(searchInput.value).toBe("nobody");
+  expect(document.activeElement).toBe(searchInput);
+
+  fireEvent.keyDown(searchInput, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(dialog);
+  expect(searchInput.value).toBe("");
+
+  fireEvent.keyDown(searchInput, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "Add members" })).toBe(dialog);
+  expect(within(dialog).queryByRole("textbox", { name: "Search people" })).toBeNull();
+  expect(document.activeElement).toBe(searchToggle);
+});

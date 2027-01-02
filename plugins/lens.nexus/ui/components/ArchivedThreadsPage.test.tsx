@@ -144,4 +144,23 @@ describe("ArchivedThreadsPage", () => {
       expect(kv.get("archivedThreads")).toEqual(["stale-room"]),
     );
   });
+
+  it("returns focus to the Delete button when cancelling archived thread deletion", async () => {
+    const { ctx } = fakeCtx();
+    const ui = new NexusUi(ctx);
+    const Page = makeArchivedThreadsPage(ui);
+
+    render(<Page params={{}} updateParams={() => {}} active />);
+
+    await screen.findByText("core-leads");
+    const deleteBtn = screen.getByRole("button", { name: "Delete core-leads" });
+    fireEvent.click(deleteBtn);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(document.activeElement).toBe(deleteBtn);
+  });
 });

@@ -263,8 +263,8 @@
   }
 
   .nerve-deco-btn.is-primary {
-    background: var(--lens-text-primary);
-    color: var(--lens-bg-primary);
+    background: var(--lens-page-key-ground);
+    color: var(--lens-page-key-text);
     box-shadow: none;
   }
 

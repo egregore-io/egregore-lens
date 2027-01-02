@@ -339,6 +339,7 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape" && query) {
                 event.preventDefault();
                 event.stopPropagation();

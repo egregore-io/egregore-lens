@@ -31,6 +31,7 @@ export function SetupMenu({ trigger, label, align = "start", wide, startOpen, ch
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
     <PopoverContent align={align} sideOffset={6} collisionPadding={12} aria-label={label}
       className="agent-setup-menu" data-wide={wide || undefined} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         walk(event);
         // Also in the first moment, when the menu itself does not listen yet.
         if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setOpen(false); }
@@ -104,6 +105,7 @@ export function Findable<T>({ items, find, words, none, children }: {
   return <>
     <input data-find="" className="agent-setup-find" placeholder={find} aria-label={find} value={query} autoComplete="off"
       spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape" && query) {
           event.preventDefault();
           event.stopPropagation();

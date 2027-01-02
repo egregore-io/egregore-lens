@@ -168,6 +168,7 @@ function ModelMenu({ model, noModels, keys, onSignIn, close }: Pick<AgentSetupCa
   return <>
     {models.length >= SEARCH_FROM && <input data-find="" className="agent-setup-find" placeholder="Search models" aria-label="Search models"
       value={query} autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape" && query) {
           event.preventDefault();
           event.stopPropagation();

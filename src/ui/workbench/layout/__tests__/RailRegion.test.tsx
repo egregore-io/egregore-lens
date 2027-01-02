@@ -167,7 +167,7 @@ describe("RailRegion", () => {
           backdrop: "framed",
         },
         header,
-        regionChrome: { safeAreaClassName: "lens-region-header-offset" },
+        regionChrome: { safeAreaClassName: "lens-region-header-offset", styleVars: {} },
         controls: "tabs",
         capabilities,
         actions: {

@@ -564,4 +564,25 @@ describe("the quiet mark beside the conversation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show in conversation" }));
     expect(onShow).toHaveBeenCalledWith(expect.objectContaining({ id: "m_maintainer" }));
   });
+
+  it("moves tab focus with ArrowRight, ArrowLeft, Home and End across inbox tabs", () => {
+    render(<Harness />);
+    fireEvent.click(tab());
+    const dmTab = screen.getByRole("tab", { name: /DMs/ });
+    const channelsTab = screen.getByRole("tab", { name: /Channels/ });
+    const notificationsTab = screen.getByRole("tab", { name: /Notifications/ });
+
+    dmTab.focus();
+    fireEvent.keyDown(dmTab, { key: "ArrowRight" });
+    expect(channelsTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(channelsTab);
+
+    fireEvent.keyDown(channelsTab, { key: "End" });
+    expect(notificationsTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(notificationsTab);
+
+    fireEvent.keyDown(notificationsTab, { key: "Home" });
+    expect(dmTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dmTab);
+  });
 });

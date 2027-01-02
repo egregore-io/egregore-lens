@@ -205,3 +205,65 @@ it("opens the new-chat page from an empty workspace only where the page asks for
   fireEvent.click(screen.getByText("Launch an agent"));
   expect(screen.getByRole("button", { name: "Launch agent" })).toBeTruthy();
 });
+
+it("preserves popover search during IME composition and clears before closing after the menu settles", async () => {
+  await open();
+  fireEvent.click(tile("Channels"));
+  const search = await screen.findByRole("textbox", { name: "Search channels" }) as HTMLInputElement;
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  fireEvent.change(search, { target: { value: "news" } });
+  expect(search.value).toBe("news");
+
+  // Both IME composition signals must prevent Radix capture dismissal and preserve query/focus.
+  fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(search, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("textbox", { name: "Search channels" })).toBe(search);
+  expect(search.value).toBe("news");
+  expect(document.activeElement).toBe(search);
+
+  // First ordinary Escape clears search while keeping the popover open.
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
+  expect(screen.getByRole("textbox", { name: "Search channels" })).toBe(search);
+
+  // Second ordinary Escape closes the popover once search is empty.
+  fireEvent.keyDown(search, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Search channels" })).toBeNull());
+});
+
+it("gives Effort radiogroup one tab stop and navigates from the focused option", async () => {
+  await open(
+    {
+      harness_models: {
+        kind: "claude",
+        status: "ok",
+        refreshing: false,
+        defaultModel: "claude-opus-4-6",
+        defaultEffort: "medium",
+        models: [
+          {
+            id: "claude-opus-4-6",
+            name: "Opus 4.6",
+            free: false,
+            requiresSignIn: false,
+            efforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+          },
+        ],
+      },
+    },
+    { launchModelAvailable: true },
+  );
+  await waitFor(() => expect(tile("Model").textContent).toContain("Opus 4.6"));
+  fireEvent.click(tile("Model"));
+  const effortGroup = await screen.findByRole("radiogroup", { name: "Effort" });
+  const radios = within(effortGroup).getAllByRole("radio") as HTMLButtonElement[];
+  expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
+
+  // Focus Low while Medium is checked; ArrowLeft wraps from focused Low to High (not from checked Medium).
+  radios[0]!.focus();
+  fireEvent.keyDown(radios[0]!, { key: "ArrowLeft" });
+  await waitFor(() => expect(radios[2]!.getAttribute("aria-checked")).toBe("true"));
+  expect(document.activeElement).toBe(radios[2]);
+  expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1, 0]);
+});

@@ -167,7 +167,14 @@ function ModelMenu({ model, noModels, keys, onSignIn, close }: Pick<AgentSetupCa
   };
   return <>
     {models.length >= SEARCH_FROM && <input data-find="" className="agent-setup-find" placeholder="Search models" aria-label="Search models"
-      value={query} autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)} />}
+      value={query} autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape" && query) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery("");
+        }
+      }} />}
     {note ? <p role="status">{note.text}</p> : <div className="agent-setup-list" role="radiogroup" aria-label="Model">
       {!query.trim() && !model!.list.suggestedModel && <Choice on={!current} label="Default model"
         note={`${formatHarnessLabel(model!.kind)} decides`} onPick={() => pick(null)} />}
@@ -178,13 +185,55 @@ function ModelMenu({ model, noModels, keys, onSignIn, close }: Pick<AgentSetupCa
       {!groups.length && <p>No model by that name</p>}
     </div>}
     {note?.signIn && onSignIn && <Act icon={UserRound} onPick={() => { close(); onSignIn(); }}>Sign in</Act>}
-    {!!current?.efforts.length && <>
-      <h4>Effort</h4>
-      <div className="agent-setup-effort" role="radiogroup" aria-label="Effort">
-        {current.efforts.map(effort => <button key={effort} type="button" role="radio" aria-checked={effort === model!.effort}
-          onClick={() => model!.choose({ model: current.id, effort })}>{effortLabel(effort)}</button>)}
-      </div>
-    </>}
+    {!!current?.efforts.length && (() => {
+      const efforts = current.efforts;
+      const selectedIdx = efforts.indexOf(model!.effort ?? "");
+      const tabbableIdx = selectedIdx >= 0 ? selectedIdx : 0;
+      return <>
+        <h4>Effort</h4>
+        <div
+          className="agent-setup-effort"
+          role="radiogroup"
+          aria-label="Effort"
+          onKeyDown={event => {
+            if (!efforts.length) return;
+            const radios = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+            );
+            const focusedIndex = radios.indexOf(document.activeElement as HTMLButtonElement);
+            const baseIndex = focusedIndex >= 0 ? focusedIndex : tabbableIdx;
+            let nextIndex = -1;
+            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+              nextIndex = (baseIndex + 1) % efforts.length;
+            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+              nextIndex = (baseIndex - 1 + efforts.length) % efforts.length;
+            } else if (event.key === "Home") {
+              nextIndex = 0;
+            } else if (event.key === "End") {
+              nextIndex = efforts.length - 1;
+            }
+            if (nextIndex < 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            model!.choose({ model: current.id, effort: efforts[nextIndex]! });
+            radios[nextIndex]?.focus();
+          }}
+        >
+          {efforts.map((effort, index) => (
+            <button
+              key={effort}
+              type="button"
+              role="radio"
+              aria-checked={effort === model!.effort}
+              tabIndex={index === tabbableIdx ? 0 : -1}
+              onClick={() => model!.choose({ model: current.id, effort })}
+            >
+              {effortLabel(effort)}
+            </button>
+          ))}
+        </div>
+      </>;
+    })()}
     {takesKeys && <><hr /><Act icon={KeyRound} onPick={() => setKeyOpen(true)}>Use my own key
       {keys.saved.length > 0 && <small>{keys.saved.map(key => makerName(key.maker)).join(", ")}</small>}</Act></>}
   </>;

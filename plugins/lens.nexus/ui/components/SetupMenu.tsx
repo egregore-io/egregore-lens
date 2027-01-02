@@ -30,7 +30,23 @@ export function SetupMenu({ trigger, label, align = "start", wide, startOpen, ch
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>{trigger}</PopoverTrigger>
     <PopoverContent align={align} sideOffset={6} collisionPadding={12} aria-label={label}
-      className="agent-setup-menu" data-wide={wide || undefined} onKeyDown={event => {
+      className="agent-setup-menu" data-wide={wide || undefined}
+      onEscapeKeyDown={event => {
+        if (event.isComposing || event.keyCode === 229) {
+          event.preventDefault();
+          return;
+        }
+        const active = event.target instanceof HTMLInputElement
+          ? event.target
+          : document.activeElement instanceof HTMLInputElement
+            ? document.activeElement
+            : null;
+        if (active && active.hasAttribute("data-find") && active.value.length > 0) {
+          event.preventDefault();
+        }
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         walk(event);
         // Also in the first moment, when the menu itself does not listen yet.
         if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setOpen(false); }
@@ -103,7 +119,14 @@ export function Findable<T>({ items, find, words, none, children }: {
   const found = items.filter(item => words(item).toLowerCase().includes(wanted));
   return <>
     <input data-find="" className="agent-setup-find" placeholder={find} aria-label={find} value={query} autoComplete="off"
-      spellCheck={false} onChange={event => setQuery(event.target.value)} />
+      spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Escape" && query) {
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery("");
+        }
+      }} />
     <div className="agent-setup-list">{found.length ? found.map(children) : <p>{none}</p>}</div>
   </>;
 }

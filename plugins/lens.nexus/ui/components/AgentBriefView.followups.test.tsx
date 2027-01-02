@@ -68,13 +68,17 @@ function setup({ analytics, withMember = true }: { analytics?: LensAnalyticsRunt
     openConversation: vi.fn(), openAgentSession: vi.fn(), openAgentBrief: vi.fn(),
   } as unknown as NexusUi;
   const runtime = createTestRuntime(analytics === undefined ? {} : ({ analytics } as never));
-  const page = (tab: string, dmPreview: DmPreview = { state: "unavailable" }) => (
+  const page = (
+    tab: string,
+    dmPreview: DmPreview = { state: "unavailable" },
+    contractOverride?: Partial<typeof contract>,
+  ) => (
     <LensRuntimeProvider runtime={runtime}>
       <AgentBriefView
         ui={ui}
         snapshot={snapshot}
         name="Drafter"
-        contract={contract as never}
+        contract={{ ...contract, ...contractOverride } as never}
         facts={facts() as never}
         member={withMember ? (member as never) : null}
         dmPreview={dmPreview}
@@ -195,4 +199,25 @@ it("holds the opening only while the visible direct message preview loads", () =
   expect(pending()).toBe(true);
   view.rerender(page("overview", { state: "unavailable" }));
   expect(pending()).toBe(false);
+});
+
+it("clears the artifact filter on Escape and shows an alert when loading earlier artifacts fails", async () => {
+  const { page } = setup();
+  const load = vi.fn().mockRejectedValueOnce(new Error("read failed"));
+  render(page("artifacts", { state: "unavailable" }, {
+    drilldown: {
+      latest: [],
+      history: { initial: [], total: 2, load } as never,
+      search: async () => [],
+    },
+  }));
+
+  const search = screen.getByRole("searchbox", { name: "Filter artifacts" }) as HTMLInputElement;
+  fireEvent.change(search, { target: { value: "report" } });
+  expect(search.value).toBe("report");
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
+
+  fireEvent.click(screen.getByRole("button", { name: "Show earlier artifacts" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not load earlier artifacts.");
 });

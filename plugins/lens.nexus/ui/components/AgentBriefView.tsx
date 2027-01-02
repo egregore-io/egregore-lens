@@ -290,6 +290,7 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
   const [filter, setFilter] = useState<Filter>("All");
   const [more, setMore] = useState<readonly SessionBriefArtifact[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [results, setResults] = useState<readonly SessionBriefArtifact[] | null>(null);
   const { latest, earlier } = briefArtifacts(drilldown);
   const q = query.trim().toLowerCase();
@@ -337,6 +338,14 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
             placeholder="Filter artifacts…"
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "Escape" && query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery("");
+              }
+            }}
           />
         </label>
         <span className="nx-ap-seg" role="group" aria-label="Show">
@@ -377,6 +386,11 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
             ) : null}
           </Section>
         ) : null}
+        {loadError ? (
+          <div className="nx-ap-notice" role="alert">
+            Could not load earlier artifacts.
+          </div>
+        ) : null}
         {loadMore && !more.length ? (
           <button
             type="button"
@@ -384,9 +398,10 @@ function ArtifactsTab({ contract, turnActive }: { contract: SessionBriefContract
             disabled={loading}
             onClick={() => {
               setLoading(true);
+              setLoadError(false);
               void Promise.resolve(loadMore())
                 .then((rows) => setMore(rows.flatMap((g) => g.artifacts)))
-                .catch(() => undefined)
+                .catch(() => setLoadError(true))
                 .finally(() => setLoading(false));
             }}
           >

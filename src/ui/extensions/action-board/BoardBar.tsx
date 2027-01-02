@@ -69,7 +69,7 @@ export function BoardBar({ word, view, onView, query, onQuery, filter, chips, pr
       <label className="board-bar-find">
         <Search aria-hidden="true" />
         <input type="text" aria-label={`Find a ${word}`} placeholder={`Find a ${word}`} value={value} onChange={event => find(event.target.value)}
-          onKeyDown={event => { if (event.key === "Escape" && value) { event.preventDefault(); event.stopPropagation(); find(""); } }} />
+          onKeyDown={event => { if (event.key === "Escape" && value && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); find(""); } }} />
       </label>
       <div className="board-bar-tools">
         {filter}

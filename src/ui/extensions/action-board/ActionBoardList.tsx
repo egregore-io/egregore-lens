@@ -1,7 +1,7 @@
 import { agentFaceSeed } from "@/lib/ticketOwnerDisplay";
 import { Picture, usePictures } from "@/ui/theme-views/Picture";
 import { libraryStageLabel, stageRank } from "./boardLibraryModel";
-import { Button, Input } from "@/ui/design/primitives";
+import { Button, Input, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
 import { blockedTitle } from "./ActionBoardBlockedMark";
@@ -15,7 +15,7 @@ import { stageWords } from "./boardLibraryModel";
 import { PhoneGroup, PhoneMany } from "@/ui/design/patterns/phone";
 import { PhoneTicketRow } from "./PhoneTicketRow";
 import { usePhoneLayout } from "@/ui/design/utils/phonePeek";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, Check, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, ListFilter as FilterMark, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
@@ -1015,38 +1015,52 @@ function FilterChoices({ quick = [], ...every }: Pick<EveryFilter, "options" | "
 /** A filter chip: a menu of the board's values, each a checkbox; set, it shows how many are chosen. */
 function FilterMenu(props: FilterMenuProps) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) setOpen(false);
-    };
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [open]);
   const sections = props.all ? filterSections(props)
     : [{ label: props.label, values: props.values, chosen: props.chosen, name: props.name, set: props.onChange }];
   const quick = props.all ? props.quick ?? [] : [];
   const count = sections.reduce((n, section) => n + section.chosen.size, 0) + quick.filter((entry) => entry.checked).length;
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled), .lens-abl-menu-clear:not(:disabled)',
+      ),
+    );
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(current + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(current - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
   return (
-    <div ref={ref} className="lens-abl-flwrap" data-all={props.all || undefined}
-      onKeyDown={event => {
-        if (event.key === "Escape" && open) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          ref.current?.querySelector("button")?.focus();
-        }
-      }}>
-      <Button variant="quiet" size="xs" type="button" className="lens-abl-fl" data-set={count > 0 || undefined} aria-expanded={open} aria-haspopup="menu"
-        title={props.all ? "Filters: type, assignee, priority, tags" : `Filter by ${props.label.toLowerCase()}`}
-        onClick={() => setOpen(!open)}>
-        {props.icon}{!props.all && count === 1 ? props.name([...props.chosen][0]!) : props.label}
-        {count > 1 || (props.all && count > 0) ? <b>{count}</b> : null}
-        {!count && !props.all ? <ChevronDown className="lens-abl-i" aria-hidden="true" /> : null}
-      </Button>
-      {open ? (
-        <div className="lens-abl-menu" role="menu" aria-label={`${props.label} filter`}>
+    <div className="lens-abl-flwrap" data-all={props.all || undefined}>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button variant="quiet" size="xs" type="button" className="lens-abl-fl" data-set={count > 0 || undefined} aria-expanded={open} aria-haspopup="menu"
+            title={props.all ? "Filters: type, assignee, priority, tags" : `Filter by ${props.label.toLowerCase()}`}>
+            {props.icon}{!props.all && count === 1 ? props.name([...props.chosen][0]!) : props.label}
+            {count > 1 || (props.all && count > 0) ? <b>{count}</b> : null}
+            {!count && !props.all ? <ChevronDown className="lens-abl-i" aria-hidden="true" /> : null}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent
+          align={props.all ? "end" : "start"}
+          sideOffset={6}
+          collisionPadding={8}
+          className="lens-abl lens-abl-menu"
+          role="menu"
+          aria-label={`${props.label} filter`}
+          onKeyDown={onMenuKeyDown}
+        >
           {quick.length ? (
             <div role="group" aria-label="Quick filters">
               <div className="lens-abl-menu-h">Quick filters</div>
@@ -1059,7 +1073,7 @@ function FilterMenu(props: FilterMenuProps) {
               ))}
             </div>
           ) : null}
-          {sections.map((section) => (
+          {sections.filter((section) => section.values.length > 0).map((section) => (
             <div key={section.label} role="group" aria-label={section.label}>
               {props.all ? <div className="lens-abl-menu-h">{section.label}</div> : null}
               {section.values.map((value) => (
@@ -1073,8 +1087,8 @@ function FilterMenu(props: FilterMenuProps) {
           ))}
           {count ? <Button variant="quiet" size="xs" type="button" className="lens-abl-menu-item lens-abl-menu-clear"
             onClick={() => props.all ? props.setFilter(EMPTY_LIST_FILTER) : props.onChange(new Set())}>Clear</Button> : null}
-        </div>
-      ) : null}
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

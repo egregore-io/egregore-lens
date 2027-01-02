@@ -191,8 +191,14 @@ describe("the project toolbar's quick pills", () => {
     stubWidths({ pill: 80, filter: 60 });
     let resized: (() => void) | null = null;
     vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: () => void) { resized = callback; }
-      observe() {}
+      #cb: () => void;
+      constructor(callback: () => void) { this.#cb = callback; }
+      observe(target: Element) {
+        if (target instanceof HTMLElement && target.classList.contains("lens-abl-filters")) {
+          resized = this.#cb;
+        }
+      }
+      unobserve() {}
       disconnect() {}
     });
     const counts = { all: 235, uncounted: 0, needYou: 2, inReview: 3, blocked: 1, stale: 11 };

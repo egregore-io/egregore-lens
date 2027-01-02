@@ -1,12 +1,6 @@
 /* The global list keeps its existing rows, menu, story and detail hosts. */
 html[data-lens-phone] {
-  & .lens-board-surface .lens-abl-flwrap .lens-abl-menu {
-    position: fixed;
-    inset: auto 0 0;
-    max-height: 70dvh;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-  & .lens-board-surface .lens-abl-menu-item { min-height: 44px; }
+  & .lens-abl-menu .lens-abl-menu-item { min-height: 44px; }
   & [data-phone-scroll] > .phone-board { padding-block-end: calc(var(--phone-box) + 2 * var(--phone-lift) + 24px); }
   & .phone-board .lens-abl { container: none; padding: 0; font: inherit; }
   & .lens-board-aided-layer { padding: 0 var(--phone-side) var(--phone-lift); border: 0; background: none; }

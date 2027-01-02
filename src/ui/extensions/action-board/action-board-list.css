@@ -33,7 +33,7 @@
   .lens-abl-flwrap { position: relative; flex: 0 0 auto; }
   .lens-abl-flwrap[data-all] { display: none; }
   .lens-abl .lens-abl-fl[data-set] { border-color: var(--lens-border-default); background: var(--lens-bg-active); color: var(--lens-text-primary); }
-  .lens-abl-menu { position: absolute; z-index: 20; inset-block-start: calc(100% + 4px); inset-inline-start: 0; min-inline-size: 12rem; max-block-size: 20rem; overflow: auto; padding: var(--lens-space-1); border: 1px solid var(--lens-border-strong); border-radius: var(--lens-radius-md); background: var(--lens-surface-raised, var(--lens-bg-tertiary)); box-shadow: var(--lens-shadow-popover); font-size: var(--lens-text-xs); }
+  .lens-abl-menu { inline-size: min(17rem, calc(100vw - 1rem)); min-inline-size: min(12rem, calc(100vw - 1rem)); max-inline-size: calc(100vw - 1rem); max-block-size: min(var(--radix-popover-content-available-height, 24rem), 70vh); overflow: auto; padding: var(--lens-space-1); font-size: var(--lens-text-xs); }
   .lens-abl-menu-h { padding: 6px var(--lens-space-2) 2px; color: var(--lens-text-faint); font-size: var(--lens-text-micro); text-transform: uppercase; letter-spacing: .04em; }
   .lens-abl .lens-abl-menu-item { display: flex; align-items: center; gap: var(--lens-space-2); inline-size: 100%; padding: 5px var(--lens-space-2); border-radius: var(--lens-radius-sm); text-align: start; color: var(--lens-text-secondary); }
   .lens-abl .lens-abl-menu-item:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
@@ -150,7 +150,6 @@
   @container abl (max-width: 560px) {
     .lens-abl-flwrap:not([data-all]) { display: none; }
     .lens-abl-flwrap[data-all] { display: block; }
-    .lens-abl-flwrap[data-all] .lens-abl-menu { inset-inline: auto 0; }
     .lens-abl-row { grid-template-columns: 16px 46px minmax(0, 1fr) 30px 20px; column-gap: var(--lens-space-2); padding-inline: var(--lens-space-3); }
     .lens-abl-row[data-has-menu="true"] { grid-template-columns: 16px 46px minmax(0, 1fr) 30px 20px 24px; }
     .lens-abl-row > :is(.lens-abl-type, .lens-abl-prio, .lens-abl-age), .lens-abl-sep { display: none; }

@@ -1,4 +1,4 @@
-import { createElement, lazy, Suspense, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { createElement, lazy, Suspense, useState, type ComponentProps, type ComponentType, type ReactElement, type ReactNode } from "react";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Page = ComponentType<any>;
@@ -28,13 +28,13 @@ function loadNext() {
 export function pageReadyAhead<C extends Page>(
   load: () => Promise<{ default: C }>,
   placeholder: () => ReactNode = () => null,
-): ComponentType<ComponentProps<C>> {
+): (props: NonNullable<ComponentProps<C>>) => ReactElement {
   let ready: C | null = null;
   const fetched = () => load().then((page) => { ready = page.default; return page; });
   const Late = lazy(fetched);
   waiting.push(fetched);
   loadNext();
-  return function PageReadyAhead(props: ComponentProps<C>) {
+  return function PageReadyAhead(props: NonNullable<ComponentProps<C>>) {
     // What a page was first drawn with stays, or it would lose what was typed in it.
     const [Ready] = useState(() => ready);
     return Ready

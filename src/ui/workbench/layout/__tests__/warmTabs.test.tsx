@@ -534,7 +534,11 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
     let drawn = 0;
     const Reader = () => { drawn += 1; return <p>{useSurfaceHeaderDeclaration("one")?.identity?.title}</p>; };
     render(<Reader />);
-    const publish = (key: string, title: string) => act(() => publishSurfaceHeader(key, { identity: { title } }));
+    const publish = (key: string, title: string) => {
+      let header!: ReturnType<typeof publishSurfaceHeader>;
+      act(() => { header = publishSurfaceHeader(key, { identity: { title } }); });
+      return header;
+    };
     const one = publish("one", "Harbour");
     const two = publish("two", "Pier");
     const before = drawn;

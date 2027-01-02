@@ -54,13 +54,29 @@ export function stripBangShellPrefix(code: string): string {
     .join("\n");
 }
 
-/** Resolve the Run shell dialect for a fenced block (tagged shell dialect, or untagged all-`! ` block). */
+// Programs whose name hardly begins a sentence. A word that does (make, find, go, test) is left out.
+const COMMAND = /^(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:sudo|git|gh|npm|npx|pnpm|yarn|bun|node|python3?|pip3?|uv|cargo|rustup|docker|podman|kubectl|systemctl|journalctl|apt|apt-get|dnf|brew|curl|wget|ssh|scp|rsync|cd|ls|mkdir|chmod|chown|tar|unzip|bash|sh|zsh|nexus|lens-cmd|claude|codex)(?=\s|$)|export\s+[A-Za-z_]\w*=)/;
+const SCRIPT_HERE = /^\.\/\S/;
+
+/** True when every line of an untagged block begins with a command; comments and continued lines do not count. */
+export function isCommandBlock(code: string): boolean {
+  const lines = code
+    .replace(/\\\r?\n/g, " ")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"));
+  return lines.length > 0 && lines.every((line) => COMMAND.test(line) ||
+    // Several bare paths are a list of files.
+    (SCRIPT_HERE.test(line) && (lines.length === 1 || /\s/.test(line))));
+}
+
+/** Resolve the Run shell dialect for a fenced block (tagged shell dialect, or untagged commands). */
 export function resolveOperatorRunLanguage(lang: unknown, code: string): TerminalRunLanguage | null {
   const normalized = typeof lang === "string" ? lang.trim().toLowerCase() : "";
   if (isTerminalRunLanguage(normalized)) {
     return stripBangShellPrefix(code).trim().length > 0 ? normalized : null;
   }
-  if (!normalized && isBangPrefixedShellBlock(code)) {
+  if (!normalized && (isBangPrefixedShellBlock(code) || isCommandBlock(code))) {
     return "shell";
   }
   return null;

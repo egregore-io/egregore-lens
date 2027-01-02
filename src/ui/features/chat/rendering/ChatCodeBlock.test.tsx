@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
+import StreamdownMarkdown from "./StreamdownMarkdown";
 import {
   resetLanguageCacheForTesting,
   syntaxLanguageForFence,
@@ -49,6 +50,12 @@ describe("ChatCodeBlock (wire dcCodeBlock affordances)", () => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(CODE);
     });
     expect(screen.getByRole("button", { name: /copied/i })).toBeTruthy();
+  });
+
+  it("names the file the author wrote after the language", async () => {
+    render(<StreamdownMarkdown mode="static" content={"```ts title=\"my notes.ts\"\nconst a = 1;\n```\n\n```tsx file=src/Reader.tsx\nconst b = 2;\n```"} />);
+    expect(await screen.findByText("my notes.ts")).toBeTruthy();
+    expect(await screen.findByText("src/Reader.tsx")).toBeTruthy();
   });
 
   it("keeps inline code (no block, no language) unwrapped", () => {

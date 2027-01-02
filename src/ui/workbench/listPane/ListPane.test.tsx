@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ListPane } from "./ListPane";
 import { ListRow } from "./ListRow";
 import { PaneList } from "./PaneList";
+import { FilesStart } from "@/ui/features/explorer/list/FilesStart";
 import { isPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 import { useListPane, type PaneListHandle } from "./useListPane";
 
@@ -248,5 +249,35 @@ describe("a pane in two sizes", () => {
       fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
       expect(document.activeElement).toBe(screen.getByRole("button", { name }));
     }
+  });
+
+  it("leaves composing keys to the input method and supports Home/End across list rows", () => {
+    width = 900;
+    render(<Sites />);
+    const search = screen.getByRole<HTMLInputElement>("textbox", { name: "Address or search" });
+    search.focus();
+    fireEvent.change(search, { target: { value: "harb" } });
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(search, { key: "ArrowDown", ...composing });
+      expect(document.activeElement).toBe(search);
+      fireEvent.keyDown(search, { key: "Escape", ...composing });
+      expect(search.value).toBe("harb");
+    }
+    fireEvent.keyDown(search, { key: "End" });
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    const first = screen.getByRole("button", { name: "Harbour" });
+    const last = screen.getByRole("button", { name: "Tide tables" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "End" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "Home" });
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("marks FilesStart load problems as alerts", () => {
+    render(<FilesStart onOpenPath={vi.fn()} onFind={vi.fn()} problem="Could not read folder" />);
+    expect(screen.getByRole("alert").textContent).toBe("Could not read folder");
   });
 });

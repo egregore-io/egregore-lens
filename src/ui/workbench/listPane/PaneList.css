@@ -51,6 +51,8 @@
     cursor: pointer;
   }
   & > footer button:hover:not(:disabled) { color: var(--lens-text-primary); background: var(--pane-pick); }
+  & > footer button:active:not(:disabled) { color: var(--lens-text-primary); background: var(--lens-bg-active, var(--pane-pick)); }
+  & > footer button:focus-visible { outline: none; box-shadow: var(--pane-ring); }
   & > footer button:disabled { opacity: 0.5; cursor: default; }
   & > footer svg { width: 0.9375rem; height: 0.9375rem; }
   & > footer [role="alert"] { padding-inline: 0.5rem; color: var(--lens-danger); font-size: 0.8125rem; }
@@ -69,6 +71,8 @@
   box-shadow: var(--pane-well);
   color: var(--lens-text-faint);
   cursor: text;
+
+  &:focus-within { box-shadow: var(--pane-ring); }
 
   & svg { flex: none; width: 0.9375rem; height: 0.9375rem; }
   & input {
@@ -124,6 +128,7 @@
 
   & > svg { flex: none; width: 1rem; height: 1rem; color: var(--lens-text-faint); }
   & > small, & > em { flex: none; max-width: 40%; overflow: hidden; color: var(--lens-text-faint); font-size: 0.78125rem; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+  &:active { background: var(--lens-bg-active, var(--pane-pick)); }
   &:focus-visible { box-shadow: var(--pane-ring); }
 }
 .list-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -154,6 +159,7 @@
 
   & svg { width: 0.8125rem; height: 0.8125rem; }
   &:hover { background: var(--pane-pick); color: var(--lens-text-primary); }
+  &:active { background: var(--lens-bg-active, var(--pane-pick)); color: var(--lens-text-primary); }
   &:focus-visible { box-shadow: var(--pane-ring); }
 }
 .list-row:is(:hover, :has(:focus-visible)) .list-row-end,

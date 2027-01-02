@@ -24,6 +24,7 @@ export function TooltipTrigger(
 export function TooltipContent({
   className,
   sideOffset = 6,
+  collisionPadding = 8,
   ...props
 }: ComponentProps<typeof TooltipPrimitive.Content>) {
   return (
@@ -31,6 +32,7 @@ export function TooltipContent({
       <TooltipPrimitive.Content
         {...useThemeScopeProps()}
         className={cn("lens-tooltip-content", className)}
+        collisionPadding={collisionPadding}
         sideOffset={sideOffset}
         {...props}
       />

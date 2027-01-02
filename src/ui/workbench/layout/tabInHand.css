@@ -4,7 +4,7 @@
 .lens-tab-in-hand {
   position: fixed;
   inset: 0 auto auto 0;
-  z-index: var(--lens-z-toast, 70);
+  z-index: var(--lens-z-floating, 90);
   box-sizing: border-box;
   display: flex;
   align-items: center;

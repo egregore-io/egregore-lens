@@ -181,7 +181,7 @@ function leaves(element: HTMLElement, box: DOMRect, to: (box: DOMRect) => string
   picture.inert = true;
   Object.assign(picture.style, {
     position: "fixed", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    margin: "0", zIndex: "var(--lens-z-toast, 70)", pointerEvents: "none", ...look,
+    margin: "0", zIndex: "var(--lens-z-floating, 90)", pointerEvents: "none", ...look,
   });
   document.body.append(picture);
   picture.animate([{ translate: "0 0" }, { translate: to(box) }], { duration: GOES_MS, easing: GOES, fill: "forwards" }).onfinish = () => picture.remove();

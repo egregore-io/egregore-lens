@@ -69,7 +69,7 @@ export function AppearancePage({ sectionId, focusSeq, onSectionChange }: NativeS
                   <p>{look.told}</p>
                   <RowButton ref={button} kind="key" data-settings-row="live-preview" data-testid="appearance-preview-open" aria-expanded={preview !== "closed"} onClick={seePreview}>Preview</RowButton>
                 </header>}
-                <div className="lens-look-dock" ref={dock}><LookLayers look={look} open={panel} onOpen={openPanel} /></div>
+                <div className="lens-look-dock" ref={dock} data-covered={panel ? "" : undefined}><LookLayers look={look} open={panel} onOpen={openPanel} /></div>
               </div>
             </div>
             {panel && Panel ? <SidePanel name={panel} onClose={closePanel}><Panel look={look} /></SidePanel> : null}

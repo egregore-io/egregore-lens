@@ -151,6 +151,11 @@
       & .lens-look-layer > b { background: oklch(from var(--lens-picture-ink) calc(1 - l) 0 h / 0.46); }
     }
   }
+  /* A panel lies over these choices. They leave instead of showing cut in half beside it. */
+  @container look-page (min-width: 65rem) and (max-width: 110rem) {
+    .lens-look-dock :is(.lens-look-rest, .lens-look-tools) { transition: opacity var(--lens-duration-fast); }
+    .lens-look-dock[data-covered] :is(.lens-look-rest, .lens-look-tools):not(:focus-within) { opacity: 0; pointer-events: none; }
+  }
   /* The preview takes room beside the page or over it: the name makes some. */
   @container lens-look (min-width: 62.5rem) {
     .lens-look-around:not([data-preview="closed"]) .lens-look-room > header > h1 { font-size: clamp(2.125rem, 3.15vw, 3.125rem); }

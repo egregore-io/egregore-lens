@@ -2635,3 +2635,130 @@ test("Windows service warns once when Gateway storage is refused and keeps local
   assert.deepEqual(warnings, ["storage_refused"]);
   assert.equal(sup.getStatus().state, "healthy");
 });
+
+test("supervisor: older npm-managed service checks registry before recommending npm latest and points to bundled runtime when behind or unreachable", async (t) => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), "older-npm-guidance-"));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
+  const nexusHome = path.join(home, ".nexus");
+  const unitDir = path.join(home, ".config", "systemd", "user");
+  await fsp.mkdir(unitDir, { recursive: true });
+  await fsp.writeFile(path.join(unitDir, "nexus-daemon.service"), "[Unit]\nDescription=Nexus\n");
+
+  // Fake older npm-managed Nexus binary tree (required by npmManaged check).
+  const npmRoot = path.join(root, "prefix", "lib", "node_modules", "@egregore", "nexus");
+  const npmExe = path.join(npmRoot, "node_modules", "@egregore", "nexus-cli", "native", "linux-x64", "nexus");
+  await fsp.mkdir(path.dirname(npmExe), { recursive: true });
+  await fsp.writeFile(path.join(npmRoot, "package.json"), JSON.stringify({ name: "@egregore/nexus", version: "0.3.7" }));
+  await fsp.writeFile(npmExe, "");
+
+  // Fake permanent Lens bundled Nexus runtime whose path contains spaces.
+  const bundleDir = path.join(root, "Egregore Lens", "resources", "nexus");
+  const bundledBin = path.join(bundleDir, "bin", "nexus");
+  const bundledGateway = path.join(bundleDir, "gateway", "scripts", "nexus-gateway.mjs");
+  const bundledNodeDir = path.join(bundleDir, "node-runtime");
+  await fsp.mkdir(path.dirname(bundledBin), { recursive: true });
+  await fsp.mkdir(path.dirname(bundledGateway), { recursive: true });
+  await fsp.mkdir(bundledNodeDir, { recursive: true });
+  await fsp.writeFile(bundledBin, "");
+  await fsp.writeFile(bundledGateway, "");
+
+  // Stand-in npm registry serving /@egregore%2Fnexus/latest.
+  let registryMode = "behind";
+  const server = http.createServer((req, res) => {
+    if (req.url === "/@egregore%2Fnexus/latest") {
+      if (registryMode === "behind") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ name: "@egregore/nexus", version: "0.3.7" }));
+        return;
+      }
+      if (registryMode === "compatible") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ name: "@egregore/nexus", version: "0.3.10" }));
+        return;
+      }
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unavailable" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(() => resolve())));
+  const registryUrl = `http://127.0.0.1:${server.address().port}`;
+
+  let spawned = 0;
+  const makeSup = (extraEnv = {}) => createNexusSupervisor({
+    nexusHome,
+    platform: "linux",
+    env: { HOME: home, PATH: "/usr/bin:/bin", ...extraEnv },
+    npmRegistryUrl: registryUrl,
+    npmRegistryTimeoutMs: 1500,
+    readProcessExePath: () => npmExe,
+    healthIntervalMs: 60_000,
+    resolveRuntime: () => ({
+      ok: true,
+      bundleDir,
+      binaryPath: bundledBin,
+      versionLock: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+      manifest: { nexusVersion: "0.3.10", lensVersion: "0.1.21" },
+    }),
+    probeIpc: async () => ({ ok: true, daemonBootId: "old-npm-boot", pid: 4242, socketPath: "/tmp/old.sock" }),
+    probeHttp: async () => ({ ok: false, reason: "gateway_not_ours" }),
+    probeDaemonVersion: async () => ({ version: "0.3.7", pid: 4242 }),
+    spawn: () => {
+      spawned += 1;
+      return makeFakeChild(9999);
+    },
+  });
+
+  // 1. Registry behind (0.3.7 < 0.3.10): never suggest @egregore/nexus@latest; quote spaces in bundled switch command.
+  const behindSup = makeSup();
+  t.after(() => behindSup.stop());
+  const behindSnap = await behindSup.start();
+  assert.equal(behindSnap.state, "older_daemon");
+  assert.equal(behindSnap.olderDaemon.npmManaged, true);
+  assert.equal(behindSnap.olderDaemon.npmUpdateAvailable, false);
+  assert.equal(behindSnap.olderDaemon.npmLatestVersion, "0.3.7");
+  assert.equal(behindSnap.olderDaemon.updateKind, "bundled");
+  assert.equal(behindSnap.olderDaemon.updateCommand.includes("@egregore/nexus@latest"), false);
+  assert.equal(
+    behindSnap.olderDaemon.updateCommand,
+    `'${bundledBin}' daemon install --binary '${bundledBin}' && NEXUS_GATEWAY_BIN='${bundledGateway}' PATH='${bundledNodeDir}':"$PATH" '${bundledBin}' gateway install`,
+  );
+  assert.match(behindSnap.olderDaemon.details, /PID: 4242/);
+  assert.equal(spawned, 0);
+
+  // 2. Registry unreachable / error: fail closed to bundled command.
+  registryMode = "error";
+  const errSup = makeSup();
+  t.after(() => errSup.stop());
+  const errSnap = await errSup.start();
+  assert.equal(errSnap.olderDaemon.npmUpdateAvailable, false);
+  assert.equal(errSnap.olderDaemon.npmLatestVersion, null);
+  assert.equal(errSnap.olderDaemon.updateKind, "bundled");
+  assert.equal(errSnap.olderDaemon.updateCommand.includes("@egregore/nexus@latest"), false);
+
+  // 3. AppImage with registry behind: never emit ephemeral mount command.
+  registryMode = "behind";
+  const appImageSup = makeSup({ APPIMAGE: "/tmp/Egregore-Lens.AppImage" });
+  t.after(() => appImageSup.stop());
+  const appImageSnap = await appImageSup.start();
+  assert.equal(appImageSnap.olderDaemon.npmUpdateAvailable, false);
+  assert.equal(appImageSnap.olderDaemon.updateKind, "appimage");
+  assert.equal(appImageSnap.olderDaemon.updateCommand, null);
+
+  // 4. Registry compatible (0.3.10 >= 0.3.10): recommend npm install + nexus daemon install.
+  registryMode = "compatible";
+  const compatSup = makeSup();
+  t.after(() => compatSup.stop());
+  const compatSnap = await compatSup.start();
+  assert.equal(compatSnap.state, "older_daemon");
+  assert.equal(compatSnap.olderDaemon.npmManaged, true);
+  assert.equal(compatSnap.olderDaemon.npmUpdateAvailable, true);
+  assert.equal(compatSnap.olderDaemon.npmLatestVersion, "0.3.10");
+  assert.equal(compatSnap.olderDaemon.updateKind, "npm");
+  assert.equal(compatSnap.olderDaemon.updateCommand, "npm install -g @egregore/nexus@latest && nexus daemon install");
+  assert.equal(spawned, 0);
+});

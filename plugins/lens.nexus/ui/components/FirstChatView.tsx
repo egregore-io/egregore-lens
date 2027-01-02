@@ -58,6 +58,10 @@ interface FirstChatProps {
   olderDaemon?: {
     managed?: boolean;
     npmManaged?: boolean;
+    npmUpdateAvailable?: boolean;
+    npmLatestVersion?: string | null;
+    updateKind?: "npm" | "bundled" | "appimage" | "manual" | null;
+    updateCommand?: string | null;
     servicePath?: string | null;
     detectedVersion: string | null;
     expectedVersion: string | null;
@@ -142,7 +146,20 @@ export function FirstChatView({
   const [draft, setDraft] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState("");
-  const updateCommand = olderDaemon?.managed && olderDaemon.npmManaged ? "npm install -g @egregore/nexus@latest" : null;
+  const npmManagedService = Boolean(olderDaemon?.managed && olderDaemon.npmManaged);
+  const npmUpdateCommand =
+    npmManagedService && olderDaemon?.npmUpdateAvailable === true
+      ? (olderDaemon.updateCommand || "npm install -g @egregore/nexus@latest && nexus daemon install")
+      : null;
+  const olderUpdateKind = npmManagedService
+    ? (olderDaemon?.updateKind ?? (npmUpdateCommand ? "npm" : null))
+    : null;
+  const updateCommand =
+    olderUpdateKind === "npm"
+      ? npmUpdateCommand
+      : olderUpdateKind === "bundled"
+      ? (olderDaemon?.updateCommand ?? null)
+      : null;
   const useBundled = olderDaemon?.managed ? undefined : window.lensElectron?.useBundledNexus;
   const switchNexus = async () => {
     if (!useBundled || switching) return;
@@ -161,6 +178,7 @@ export function FirstChatView({
     }
   };
   const [copiedDetails, setCopiedDetails] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   // The views of a theme come a moment after the page: then its message box is a new one.
   const drawnByTheme = useDrawnByTheme("start");
@@ -347,17 +365,34 @@ export function FirstChatView({
       {ownerNotice && <p role="status">{ownerNotice}</p>}
       {(earlyQueued || installation?.queued) && !installation?.retryAvailability && installation?.job?.state !== "failed" && <p role="status">It is sent as soon as I am ready.</p>}
       {olderDaemon && <div className="nx-first-install" role="alert">
-        <p>
+        {npmManagedService ? <>
+          <p>
+            {olderDaemon.detectedVersion
+              ? `This computer runs Nexus ${olderDaemon.detectedVersion}.`
+              : "This computer runs an older Nexus."}
+            {" "}
+            {olderDaemon.expectedVersion
+              ? `Lens needs ${olderDaemon.expectedVersion} or newer.`
+              : "Lens needs a newer version."}
+            {" "}
+            {olderUpdateKind === "npm" && updateCommand
+              ? "Run this command in a terminal to update Nexus, then choose Try again."
+              : olderUpdateKind === "bundled" && updateCommand
+              ? "Run this command in a terminal to switch to the Nexus that came with Lens, then choose Try again. Your chats and agents are kept. Running agents stop briefly."
+              : olderUpdateKind === "appimage"
+              ? "Install the Lens .deb package to switch."
+              : <>Update the existing Nexus service{olderDaemon.servicePath && <> at <code>{olderDaemon.servicePath}</code></>}, restart it, then choose Try again.</>}
+          </p>
+          {updateCommand && <p><code>{updateCommand}</code></p>}
+        </> : <p>
           An older Nexus is running
           {olderDaemon.detectedVersion ? ` (${olderDaemon.detectedVersion})` : ""}
           {olderDaemon.pid ? `, PID ${olderDaemon.pid}` : ""}
           {olderDaemon.expectedVersion ? `. Lens needs ${olderDaemon.expectedVersion}.` : "."}
           {" "}{olderDaemon.managed
-            ? updateCommand
-              ? <>Run <code>{updateCommand}</code> in a terminal, then choose Try again.</>
-              : <>Update the existing Nexus service{olderDaemon.servicePath && <> at <code>{olderDaemon.servicePath}</code></>}, restart it, then choose Try again.</>
+            ? <>Update the existing Nexus service{olderDaemon.servicePath && <> at <code>{olderDaemon.servicePath}</code></>}, restart it, then choose Try again.</>
             : useBundled ? "Update it, or let Lens use its own." : "Stop that process and try again, or quit Lens."}
-        </p>
+        </p>}
         {!olderDaemon.managed && switchError && <p role="status">{switchError}</p>}
         <div role="group" aria-label="Older Nexus options" className="nx-first-signin-actions">
           <button type="button" className="nx-first-signin-primary" disabled={switching} onClick={onRefresh}>
@@ -366,12 +401,18 @@ export function FirstChatView({
           {useBundled && <button type="button" className="nx-first-login" disabled={switching} onClick={switchNexus}>
             {switching ? "Checking Nexus…" : "Use Lens' Nexus"}
           </button>}
+          {updateCommand && <button type="button" className="nx-first-login" onClick={() => {
+            void navigator.clipboard?.writeText?.(updateCommand).then(() => {
+              setCopiedCommand(true);
+              window.setTimeout(() => setCopiedCommand(false), 2000);
+            }).catch(() => {});
+          }}><CopyWord copied={copiedCommand} before="Copy command" /></button>}
           {copyDetails && <button type="button" className="nx-first-login" onClick={() => {
-            void navigator.clipboard?.writeText?.(updateCommand ?? copyDetails).then(() => {
+            void navigator.clipboard?.writeText?.(copyDetails).then(() => {
               setCopiedDetails(true);
               window.setTimeout(() => setCopiedDetails(false), 2000);
             }).catch(() => {});
-          }}><CopyWord copied={copiedDetails} before={updateCommand ? "Copy command" : "Copy details"} /></button>}
+          }}><CopyWord copied={copiedDetails} before="Copy details" /></button>}
           {onQuit && <button type="button" className="nx-first-signin-other" onClick={onQuit}>
             Quit
           </button>}

@@ -986,13 +986,75 @@ it("immediately shows crash-loop reason with Copy details, read-only older-Nexus
     expect(quitApp).toHaveBeenCalledTimes(3);
     olderView.unmount();
 
-    Object.assign(older.localOlderDaemon, { managed: true, npmManaged: true });
-    const managedView = render(<FirstChat ui={olderFix.ui} landing />);
+    Object.assign(older.localOlderDaemon, {
+      managed: true,
+      npmManaged: true,
+      npmUpdateAvailable: true,
+      updateKind: "npm",
+      updateCommand: "npm install -g @egregore/nexus@latest && nexus daemon install",
+      detectedVersion: "0.3.7",
+      expectedVersion: "0.3.10",
+    });
+    const managedNpmView = render(<FirstChat ui={olderFix.ui} landing />);
     expect(screen.queryByRole("button", { name: "Use Lens' Nexus" })).toBeNull();
     expect((screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement).disabled).toBe(false);
+    const npmAlertText = screen.getByRole("alert").textContent ?? "";
+    expect(npmAlertText).toContain("This computer runs Nexus 0.3.7. Lens needs 0.3.10 or newer. Run this command in a terminal to update Nexus, then choose Try again.");
+    expect(npmAlertText).not.toContain("PID 4242");
     fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
-    expect(writeText).toHaveBeenLastCalledWith("npm install -g @egregore/nexus@latest");
-    managedView.unmount();
+    expect(writeText).toHaveBeenLastCalledWith("npm install -g @egregore/nexus@latest && nexus daemon install");
+    fireEvent.click(screen.getByRole("button", { name: "Copy details" }));
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("PID: 4242"));
+    managedNpmView.unmount();
+
+    const bundledCmd = "'/opt/Egregore Lens/resources/nexus/bin/nexus' daemon install --binary '/opt/Egregore Lens/resources/nexus/bin/nexus' && NEXUS_GATEWAY_BIN='/opt/Egregore Lens/resources/nexus/gateway/scripts/nexus-gateway.mjs' PATH='/opt/Egregore Lens/resources/nexus/node-runtime':\"$PATH\" '/opt/Egregore Lens/resources/nexus/bin/nexus' gateway install";
+    Object.assign(older.localOlderDaemon, {
+      managed: true,
+      npmManaged: true,
+      npmUpdateAvailable: false,
+      updateKind: "bundled",
+      updateCommand: bundledCmd,
+      detectedVersion: "0.3.7",
+      expectedVersion: "0.3.10",
+    });
+    const managedBundledView = render(<FirstChat ui={olderFix.ui} landing />);
+    expect(screen.queryByRole("button", { name: "Use Lens' Nexus" })).toBeNull();
+    const bundledAlertText = screen.getByRole("alert").textContent ?? "";
+    expect(bundledAlertText).toContain("This computer runs Nexus 0.3.7. Lens needs 0.3.10 or newer. Run this command in a terminal to switch to the Nexus that came with Lens, then choose Try again. Your chats and agents are kept. Running agents stop briefly.");
+    expect(bundledAlertText).not.toContain("@egregore/nexus@latest");
+    expect(bundledAlertText).not.toContain("PID 4242");
+    fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(writeText).toHaveBeenLastCalledWith(bundledCmd);
+    managedBundledView.unmount();
+
+    Object.assign(older.localOlderDaemon, {
+      managed: true,
+      npmManaged: true,
+      npmUpdateAvailable: false,
+      updateKind: "appimage",
+      updateCommand: null,
+      detectedVersion: "0.3.7",
+      expectedVersion: "0.3.10",
+    });
+    const managedAppImageView = render(<FirstChat ui={olderFix.ui} landing />);
+    const appImageAlertText = screen.getByRole("alert").textContent ?? "";
+    expect(appImageAlertText).toContain("This computer runs Nexus 0.3.7. Lens needs 0.3.10 or newer. Install the Lens .deb package to switch.");
+    expect(appImageAlertText).not.toContain("@egregore/nexus@latest");
+    expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy details" })).toBeTruthy();
+    managedAppImageView.unmount();
+
+    Object.assign(older.localOlderDaemon, {
+      managed: true,
+      npmManaged: true,
+      npmUpdateAvailable: undefined,
+      updateKind: undefined,
+      updateCommand: undefined,
+    });
+    const managedUnverifiedView = render(<FirstChat ui={olderFix.ui} landing />);
+    expect(screen.getByRole("alert").textContent ?? "").not.toContain("@egregore/nexus@latest");
+    expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
+    managedUnverifiedView.unmount();
 
     // 3. Incompatible store shows plain message naming the store folder + Try again (calls supervisor restart), Copy details, and Quit.
     const storeFix = fixture();

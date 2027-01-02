@@ -1028,10 +1028,33 @@ describe("MockupsSurface (C47)", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Switch mock-up" }));
 
     const filterInput = screen.getByLabelText("Filter mock-ups");
+    filterInput.focus();
+    const initialList = screen.getByRole("list");
+    expect(within(initialList).getAllByRole("listitem")).toHaveLength(2);
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(filterInput, { key: "ArrowDown", ...composing });
+      expect(document.activeElement).toBe(filterInput);
+      fireEvent.keyDown(filterInput, { key: "ArrowUp", ...composing });
+      expect(document.activeElement).toBe(filterInput);
+      fireEvent.keyDown(filterInput, { key: "Enter", ...composing });
+      expect(document.activeElement).toBe(filterInput);
+      expect(screen.getByTestId("mockup-review").textContent).toBe(
+        "billing /work/repo/topic-mockups/billing.html",
+      );
+    }
+    const items = within(initialList).getAllByRole("button");
+    fireEvent.keyDown(filterInput, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    fireEvent.keyDown(items[1]!, { key: "Home" });
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0]!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(filterInput);
     fireEvent.change(filterInput, { target: { value: "T-1042" } });
     const list = screen.getByRole("list");
     expect(within(list).queryByRole("button", { name: /billing/i })).toBeNull();
-    fireEvent.click(within(list).getByRole("button", { name: /notify-settings/i }));
+    fireEvent.keyDown(filterInput, { key: "Enter" });
 
     expect((await screen.findByTestId("mockup-review")).textContent).toBe(
       "notify-settings /work/repo/topic-mockups/notify-settings.html",

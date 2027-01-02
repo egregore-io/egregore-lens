@@ -120,7 +120,7 @@
   }
 }
 @keyframes mockups-locate {
-  35% { scale: 1.25; box-shadow: 0 0 0 6px color-mix(in srgb, white 25%, transparent); }
+  35% { scale: 1.25; box-shadow: 0 0 0 6px color-mix(in srgb, var(--lens-accent) 32%, transparent); }
 }
 
 .mockups-empty {
@@ -195,6 +195,11 @@
 .mockups-tool-button:hover:not(:disabled) {
   background: var(--lens-bg-hover);
   color: var(--lens-text-secondary);
+}
+
+.mockups-tool-button:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
 }
 
 .mockups-tool-button:disabled {
@@ -364,6 +369,13 @@
   color: var(--lens-text-primary);
 }
 
+.mockups-list-toggle:active:not(:disabled),
+.mockups-switcher-trigger:active:not(:disabled),
+.mockups-approve-trigger:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .mockups-list-toggle[aria-pressed="true"] {
   background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
@@ -507,6 +519,11 @@
   cursor: default;
 }
 
+.mockups-btn:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
 .mockups-btn-secondary {
   border: 1px solid var(--lens-border-default);
   background: transparent;
@@ -518,6 +535,11 @@
   color: var(--lens-text-primary);
 }
 
+.mockups-btn-secondary:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .mockups-btn-primary {
   border: 1px solid transparent;
   background: var(--lens-accent);
@@ -526,6 +548,10 @@
 
 .mockups-btn-primary:hover:not(:disabled) {
   background: var(--lens-accent-hover);
+}
+
+.mockups-btn-primary:active:not(:disabled) {
+  filter: brightness(0.92);
 }
 
 .mockups-switcher-popover {
@@ -544,6 +570,11 @@
   border-radius: var(--lens-radius-md);
   background: var(--lens-surface-control);
   color: var(--lens-text-muted);
+}
+
+.mockups-switcher-search:focus-within {
+  border-color: var(--lens-border-focus);
+  box-shadow: 0 0 0 1px var(--lens-border-focus);
 }
 
 .mockups-switcher-search input {
@@ -582,6 +613,16 @@
 
 .mockups-switcher-item:hover {
   background: var(--lens-bg-hover);
+}
+
+.mockups-switcher-item:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: -2px;
+  background: var(--lens-bg-hover);
+}
+
+.mockups-switcher-item:active {
+  background: var(--lens-bg-active);
 }
 
 .mockups-switcher-item[data-current="true"] {
@@ -640,6 +681,17 @@
   color: var(--lens-text-primary);
 }
 
+.mockups-switcher-all:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: -2px;
+  color: var(--lens-text-primary);
+}
+
+.mockups-switcher-all:active {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .mockups-empty-browse {
   appearance: none;
   margin-top: var(--lens-space-3);
@@ -656,6 +708,16 @@
 
 .mockups-empty-browse:hover {
   background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.mockups-empty-browse:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
+.mockups-empty-browse:active {
+  background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
 
@@ -712,6 +774,16 @@
   color: var(--lens-text-secondary);
 }
 
+.mockups-list-tab:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: -1px;
+}
+
+.mockups-list-tab:active {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .mockups-list-tab[aria-selected="true"] {
   background: var(--lens-surface-current, var(--lens-bg-active));
   color: var(--lens-text-primary);
@@ -732,6 +804,11 @@
   color: var(--lens-text-primary);
   font: inherit;
   font-size: var(--lens-text-xs);
+}
+
+.mockups-list-project-select:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: -1px;
 }
 
 .mockups-list-project-name {
@@ -772,6 +849,15 @@
 .mockups-list-card:hover {
   border-color: var(--lens-border-strong);
   background: var(--lens-bg-hover);
+}
+
+.mockups-list-card:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: 1px;
+}
+
+.mockups-list-card:active {
+  background: var(--lens-bg-active);
 }
 
 .mockups-list-card[data-current="true"] {
@@ -914,6 +1000,17 @@
 .mockups-rail-item:hover {
   color: var(--lens-text-primary);
   background: var(--lens-ws-hover);
+}
+
+.mockups-rail-item:focus-visible {
+  outline: 2px solid var(--lens-border-focus);
+  outline-offset: -2px;
+  color: var(--lens-text-primary);
+}
+
+.mockups-rail-item:active {
+  color: var(--lens-text-primary);
+  background: var(--lens-bg-active);
 }
 
 .mockups-rail-item.is-active {

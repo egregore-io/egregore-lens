@@ -48,6 +48,7 @@
   & svg { width: 1rem; height: 1rem; }
   & small { font-size: 0.78125rem; }
   &:is(:hover, [aria-expanded="true"], [aria-pressed="true"]):not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
+  &:active:not(:disabled) { color: var(--lens-text-primary); background: var(--files-current); }
 }
 .files-bar .files-bar-walk:disabled { opacity: 0.32; }
 /* With little room the name comes first. */
@@ -95,6 +96,7 @@
 
   & svg { width: 0.9375rem; height: 0.9375rem; }
   &:hover { color: var(--lens-text-primary); background: var(--files-pick); }
+  &:active { color: var(--lens-text-primary); background: var(--files-current); }
 }
 .files-bar-tools { display: flex; flex: none; align-items: center; }
 .files-bar-tools:empty { display: none; }
@@ -114,6 +116,7 @@ button.files-bar-key {
   cursor: pointer;
 
   &:hover:not(:disabled) { background: var(--lens-text-primary); }
+  &:active:not(:disabled) { filter: brightness(0.92); }
   &:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
 }
 .files-bar .files-bar-word {
@@ -121,6 +124,7 @@ button.files-bar-key {
   padding: 0 0.75rem;
   border-radius: var(--lens-radius-lg);
   &:hover:not(:disabled) { color: var(--lens-text-primary); background: var(--files-pick); }
+  &:active:not(:disabled) { color: var(--lens-text-primary); background: var(--files-current); }
 }
 .files-bar-lock {
   display: flex;
@@ -352,6 +356,8 @@ button.files-bar-key {
     cursor: pointer;
   }
   & button:not(.files-bar-key):hover:not(:disabled) { color: var(--lens-text-primary); }
+  & button:not(.files-bar-key):focus-visible { outline: 0; box-shadow: var(--files-ring), var(--files-raised-edge); }
+  & button:not(.files-bar-key):active:not(:disabled) { background: var(--files-current); color: var(--lens-text-primary); }
   & svg { width: 0.9375rem; height: 0.9375rem; }
   & button.files-bar-key { margin-inline: 0; }
 }

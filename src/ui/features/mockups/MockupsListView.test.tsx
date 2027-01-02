@@ -105,4 +105,50 @@ describe("MockupsListView", () => {
     fireEvent.change(select, { target: { value: "p2" } });
     expect(onSelectProject).toHaveBeenCalledWith("p2");
   });
+
+  it("supports roving tabIndex and arrow/Home/End keyboard switching on status tabs", () => {
+    render(
+      <MockupsListView
+        entries={entries}
+        error=""
+        loading={false}
+        onOpenMockup={vi.fn()}
+        onSelectProject={vi.fn()}
+        projects={projects}
+        selectedProjectId="p1"
+      />,
+    );
+
+    const allTab = screen.getByRole("tab", { name: /^All/ });
+    const inReviewTab = screen.getByRole("tab", { name: /^In review/ });
+    const approvedTab = screen.getByRole("tab", { name: /^Approved/ });
+    const supersededTab = screen.getByRole("tab", { name: /^Superseded/ });
+
+    expect(allTab.tabIndex).toBe(0);
+    expect(inReviewTab.tabIndex).toBe(-1);
+    expect(approvedTab.tabIndex).toBe(-1);
+    expect(supersededTab.tabIndex).toBe(-1);
+
+    allTab.focus();
+    fireEvent.keyDown(allTab, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(inReviewTab);
+    expect(inReviewTab.getAttribute("aria-selected")).toBe("true");
+    expect(inReviewTab.tabIndex).toBe(0);
+    expect(allTab.tabIndex).toBe(-1);
+    expect(screen.queryByText("billing")).toBeNull();
+
+    fireEvent.keyDown(inReviewTab, { key: "End" });
+    expect(document.activeElement).toBe(supersededTab);
+    expect(supersededTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("login")).toBeTruthy();
+
+    fireEvent.keyDown(supersededTab, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(approvedTab);
+    expect(approvedTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("billing")).toBeTruthy();
+
+    fireEvent.keyDown(approvedTab, { key: "Home" });
+    expect(document.activeElement).toBe(allTab);
+    expect(allTab.getAttribute("aria-selected")).toBe("true");
+  });
 });

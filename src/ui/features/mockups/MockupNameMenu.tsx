@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronDown, Search } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays/Popover";
 import type { MockupReviewState } from "./mockupApproval";
@@ -21,8 +21,46 @@ export function MockupNameMenu({ entries, currentPath, onSelect, onShowAll }: Mo
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const filtered = useMemo(() => filterMockupCatalog(entries, query), [entries, query]);
+
+  const selectEntry = (entry: MockupCatalogEntry) => {
+    setOpen(false);
+    onSelect(entry);
+  };
+
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (filtered.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      itemRefs.current[0]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      itemRefs.current[filtered.length - 1]?.focus();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      selectEntry(filtered[0]!);
+    }
+  };
+
+  const onItemKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      itemRefs.current[(index + 1) % filtered.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (index === 0) inputRef.current?.focus();
+      else itemRefs.current[index - 1]?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      itemRefs.current[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      itemRefs.current[filtered.length - 1]?.focus();
+    }
+  };
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -56,6 +94,7 @@ export function MockupNameMenu({ entries, currentPath, onSelect, onShowAll }: Mo
           <input
             aria-label="Filter mock-ups"
             onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={onSearchKeyDown}
             placeholder="Open a mock-up by name, file or ticket…"
             ref={inputRef}
             type="search"
@@ -66,27 +105,29 @@ export function MockupNameMenu({ entries, currentPath, onSelect, onShowAll }: Mo
           {filtered.length === 0 ? (
             <p className="mockups-switcher-empty">No matching mock-ups.</p>
           ) : (
-            filtered.map((entry) => (
-              <button
-                key={entry.id}
-                className="mockups-switcher-item"
-                data-current={entry.path === currentPath ? "true" : undefined}
-                onClick={() => {
-                  setOpen(false);
-                  onSelect(entry);
-                }}
-                type="button"
-              >
-                <span className="mockups-switcher-item-main">
-                  <span className="mockups-switcher-item-name">{entry.name}</span>
-                  <span className="mockups-switcher-item-meta">
-                    {[entry.versionLabel, entry.ticket?.ref, entry.folder].filter(Boolean).join(" · ")}
+            filtered.map((entry, index) => (
+              <div key={entry.id} role="listitem">
+                <button
+                  className="mockups-switcher-item"
+                  data-current={entry.path === currentPath ? "true" : undefined}
+                  onClick={() => selectEntry(entry)}
+                  onKeyDown={(event) => onItemKeyDown(event, index)}
+                  ref={(element) => {
+                    itemRefs.current[index] = element;
+                  }}
+                  type="button"
+                >
+                  <span className="mockups-switcher-item-main">
+                    <span className="mockups-switcher-item-name">{entry.name}</span>
+                    <span className="mockups-switcher-item-meta">
+                      {[entry.versionLabel, entry.ticket?.ref, entry.folder].filter(Boolean).join(" · ")}
+                    </span>
                   </span>
-                </span>
-                <span className="mockups-state-badge" data-state={entry.state}>
-                  {stateLabel(entry.state)}
-                </span>
-              </button>
+                  <span className="mockups-state-badge" data-state={entry.state}>
+                    {stateLabel(entry.state)}
+                  </span>
+                </button>
+              </div>
             ))
           )}
         </div>

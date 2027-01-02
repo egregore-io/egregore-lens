@@ -193,6 +193,12 @@ function parseCompactionEpisode(
   const durationMs = asNullableNumber(
     raw.durationMs ?? raw.duration_ms ?? obj.durationMs ?? obj.duration_ms,
   );
+  const preTokens = asNullableNumber(
+    raw.preTokens ?? raw.pre_tokens ?? obj.preTokens ?? obj.pre_tokens,
+  );
+  const postTokens = asNullableNumber(
+    raw.postTokens ?? raw.post_tokens ?? obj.postTokens ?? obj.post_tokens,
+  );
   return {
     operationId,
     phase,
@@ -204,6 +210,8 @@ function parseCompactionEpisode(
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
+    ...(preTokens !== null ? { preTokens } : {}),
+    ...(postTokens !== null ? { postTokens } : {}),
   };
 }
 

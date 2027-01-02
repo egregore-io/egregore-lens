@@ -32,7 +32,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Clock, RotateCcw, Send, TriangleAlert, X } from "lucide-react";
+import { Clock, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { LookedAtContext } from "@/stores/workbench/agentReach";
 import { phoneCacheActive } from "@/lib/phoneCache";
@@ -7369,15 +7369,62 @@ function makeLiveConversation(ui: NexusUi) {
                         icon={<TriangleAlert className="nx-compact-held-cue-icon" aria-hidden="true" />}
                         label="Permission requests cannot be read right now. If the agent waits, it may be waiting for you." />
                     ) : request && phase === "requested" ? (
-                      <AuxNoticeStrip
-                        tone="neutral"
-                        className="nx-compact-held-cue nx-compact-request-cue"
-                        role="status"
-                        title={compactPrompt?.error ?? (request.dispatchRevision === null
-                          ? "Waiting · sent when the current turn ends" : "/compact is sent.")}
-                        icon={<Send className="nx-compact-held-cue-icon" aria-hidden="true" />}
-                        label={request.bridgeStartedAt ? <CompactElapsed since={request.bridgeStartedAt} /> : `Compact sent to ${displayTarget}`}
-                      />
+                      request.dispatchRevision === null ? (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue nx-compact-request-cue"
+                          data-testid="nexus-compact-waiting-cue"
+                          role="status"
+                          title={compactPrompt?.error ?? "Waiting · sent when the current turn ends"}
+                          icon={<Clock className="nx-compact-held-cue-icon" aria-hidden="true" />}
+                          label={`Compact waits until ${displayTarget} has finished`}
+                          action={
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  ui.cancelComposerCompact(sessionLaneKey);
+                                }}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const clientMessageId = ui.createSessionMessageId(target);
+                                  void ui
+                                    .interruptSession(target, clientMessageId, sessionAuthority, {
+                                      clientClickedAtMs: Date.now(),
+                                    })
+                                    .catch((error) => {
+                                      console.warn(
+                                        `[lens.nexus] stop-and-compact(${target}) error:`,
+                                        error,
+                                      );
+                                    });
+                                }}
+                              >
+                                Stop and compact now
+                              </button>
+                            </>
+                          }
+                        />
+                      ) : (
+                        <AuxNoticeStrip
+                          tone="neutral"
+                          className="nx-compact-held-cue nx-compact-request-cue"
+                          role="status"
+                          title={compactPrompt?.error ?? "Compacting context."}
+                          icon={<span className="nx-compact-spin" aria-hidden="true" />}
+                          label={
+                            request.bridgeStartedAt ? (
+                              <CompactElapsed since={request.bridgeStartedAt} />
+                            ) : (
+                              `Compacting ${displayTarget}…`
+                            )
+                          }
+                        />
+                      )
                     ) : mode === "session" &&
                     !linkedSourceBlocked &&
                     compactionLive &&

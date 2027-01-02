@@ -68,6 +68,8 @@ export type NexusCompactionEpisode = Readonly<{
   startedAt?: number | null;
   endedAt?: number | null;
   durationMs?: number | null;
+  preTokens?: number | null;
+  postTokens?: number | null;
   /** Local wall-clock ms when Lens observed verified completion (gates confirmation window across remounts). */
   observedAtMs?: number | null;
   /** Monotonic local epoch assigned when Lens accepted this live start; invalidated by later runtime/source outages. */
@@ -3939,6 +3941,16 @@ export class NexusSessionStreamStore {
           vendorVersion: episode.vendorVersion ?? active.vendorVersion ?? null,
           clientMessageId: episode.clientMessageId ?? active.clientMessageId ?? null,
           startedAt: episode.startedAt ?? active.startedAt ?? null,
+          ...(episode.preTokens != null
+            ? { preTokens: episode.preTokens }
+            : active.preTokens != null
+              ? { preTokens: active.preTokens }
+              : {}),
+          ...(episode.postTokens != null
+            ? { postTokens: episode.postTokens }
+            : active.postTokens != null
+              ? { postTokens: active.postTokens }
+              : {}),
           observedAtMs: Date.now(),
         };
         this.commit(mutation.session, {
@@ -7297,6 +7309,16 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
       ? Math.trunc(raw.durationMs)
       : null;
+  const rawPre = raw.preTokens ?? raw.pre_tokens;
+  const preTokens =
+    typeof rawPre === "number" && Number.isFinite(rawPre) && rawPre >= 0
+      ? Math.trunc(rawPre)
+      : null;
+  const rawPost = raw.postTokens ?? raw.post_tokens;
+  const postTokens =
+    typeof rawPost === "number" && Number.isFinite(rawPost) && rawPost >= 0
+      ? Math.trunc(rawPost)
+      : null;
   return {
     operationId,
     phase,
@@ -7307,6 +7329,8 @@ function normalizeCompactionEpisode(value: unknown): NexusCompactionEpisode | nu
     ...(startedAt !== null ? { startedAt } : {}),
     ...(endedAt !== null ? { endedAt } : {}),
     ...(durationMs !== null ? { durationMs } : {}),
+    ...(preTokens !== null ? { preTokens } : {}),
+    ...(postTokens !== null ? { postTokens } : {}),
   };
 }
 

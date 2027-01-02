@@ -406,7 +406,7 @@ describe("AgentBrief", () => {
       const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(current);
       resolve();
       await waitFor(() => expect(ui.ctx.fail).toHaveBeenCalledTimes(1));
-      expect(screen.queryByRole("button", { name: "Compact sent" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Compacted" })).toBeNull();
       expect(
         (screen.getByRole("button", { name: "Compact context" }) as HTMLButtonElement)
           .disabled,

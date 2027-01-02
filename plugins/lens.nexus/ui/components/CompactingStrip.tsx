@@ -113,6 +113,30 @@ export function compactingTooltip(trigger?: "auto" | "manual" | null): string {
   return trigger ? `Compacting context · ${trigger}` : "Compacting context";
 }
 
+function formatCompactTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${m >= 10 ? Math.round(m) : Number(m.toFixed(1))}M`;
+  }
+  if (tokens >= 10_000) return `${Math.round(tokens / 1_000)}k`;
+  if (tokens >= 1_000) return `${Number((tokens / 1_000).toFixed(1))}k`;
+  return String(tokens);
+}
+
+/** Formats observed before/after context token counts for a completed compaction, or null. */
+export function formatCompactionTokenDelta(
+  preTokens?: number | null,
+  postTokens?: number | null,
+): string | null {
+  const pre = typeof preTokens === "number" && Number.isFinite(preTokens) && preTokens >= 0 ? Math.trunc(preTokens) : null;
+  const post = typeof postTokens === "number" && Number.isFinite(postTokens) && postTokens >= 0 ? Math.trunc(postTokens) : null;
+  if (pre !== null && post !== null) {
+    return `${formatCompactTokenCount(pre)} → ${formatCompactTokenCount(post)}`;
+  }
+  if (post !== null) return `→ ${formatCompactTokenCount(post)}`;
+  return null;
+}
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -255,6 +279,7 @@ export function CompactingStrip({
   const livePhase =
     initialWindow.phase === "gone" ? "gone" : confirmPhase;
   if (lastCompleted && (livePhase === "shown" || livePhase === "out")) {
+    const sizeDelta = formatCompactionTokenDelta(lastCompleted.preTokens, lastCompleted.postTokens);
     return (
       <div
         className={
@@ -270,6 +295,11 @@ export function CompactingStrip({
       >
         <Check className="nx-compact-strip-icon" aria-hidden="true" />
         <span className="nx-compact-strip-label">Context compacted</span>
+        {sizeDelta ? (
+          <span className="nx-compact-strip-trigger" data-testid="nexus-compacting-size-delta">
+            {sizeDelta}
+          </span>
+        ) : null}
       </div>
     );
   }

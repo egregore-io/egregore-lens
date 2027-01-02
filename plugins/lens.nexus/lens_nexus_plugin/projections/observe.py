@@ -308,6 +308,12 @@ def _parse_compaction_value(
     duration_ms = _compaction_non_neg_int(
         value.get("durationMs") if "durationMs" in value else value.get("duration_ms")
     )
+    pre_tokens = _compaction_non_neg_int(
+        value.get("preTokens") if "preTokens" in value else value.get("pre_tokens")
+    )
+    post_tokens = _compaction_non_neg_int(
+        value.get("postTokens") if "postTokens" in value else value.get("post_tokens")
+    )
     fallback_ts = _compaction_non_neg_int(event_ts)
     if canonical == "started" and started_at is None and fallback_ts is not None:
         started_at = fallback_ts
@@ -325,6 +331,8 @@ def _parse_compaction_value(
         **({"startedAt": started_at} if started_at is not None else {}),
         **({"endedAt": ended_at} if ended_at is not None else {}),
         **({"durationMs": duration_ms} if duration_ms is not None else {}),
+        **({"preTokens": pre_tokens} if pre_tokens is not None else {}),
+        **({"postTokens": post_tokens} if post_tokens is not None else {}),
         **({"detail": detail} if detail else {}),
     }
     return canonical, phase_lower, episode
@@ -6649,6 +6657,8 @@ class ObserveReader:
                 trigger = episode.get("trigger") or known.get("trigger")
                 vendor_version = episode.get("vendorVersion") or known.get("vendorVersion")
                 client_message_id = episode.get("clientMessageId") or known.get("clientMessageId")
+                pre_tokens = episode.get("preTokens") if episode.get("preTokens") is not None else known.get("preTokens")
+                post_tokens = episode.get("postTokens") if episode.get("postTokens") is not None else known.get("postTokens")
                 completed: dict[str, Any] = {
                     "operationId": op_id,
                     "phase": "ended",
@@ -6659,6 +6669,8 @@ class ObserveReader:
                     **({"startedAt": started_at} if started_at is not None else {}),
                     **({"endedAt": ended_at} if ended_at is not None else {}),
                     **({"durationMs": duration_ms} if duration_ms is not None else {}),
+                    **({"preTokens": pre_tokens} if pre_tokens is not None else {}),
+                    **({"postTokens": post_tokens} if post_tokens is not None else {}),
                 }
                 existing_row = compaction_rows.get(row_id)
                 if existing_row is not None:

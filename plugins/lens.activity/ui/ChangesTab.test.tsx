@@ -1301,3 +1301,92 @@ it("pins Approve all to displayed keys and OIDs, clears checked marks on head or
   });
   expect(screen.queryByText(/Could not read branch queue/)).toBeNull();
 });
+
+it("keeps Merge open and returns trigger focus on Escape in TargetBranchPicker, and dismisses the History ticket menu on outside click or Escape", async () => {
+  const readyItem = makeChange("b1", {
+    kind: "branch",
+    changeKey: "repo-1:branch:feat/keyboard-menus",
+    branch: "feat/keyboard-menus",
+    merged: false,
+    title: "Keyboard menu coverage",
+    tickets: [
+      { itemId: "item-11", ref: "REF-11", title: "First item", status: "in_progress" },
+      { itemId: "item-12", ref: "REF-12", title: "Second item", status: "in_review" },
+    ],
+    gate: {
+      gateId: "install",
+      gateName: "Merge",
+      stopped: false,
+      stoppedBy: null,
+      reason: "Ready to merge",
+      turn: "",
+      passedGateIds: ["review", "tests"],
+    },
+  });
+  const harness = createHarness((verb) => {
+    if (verb === "changes_list") {
+      return makeResponse({ branches: [readyItem], totalBranches: 1 });
+    }
+    if (verb === "changes_merge_queue") {
+      return {
+        projectId: "proj-1",
+        repoId: "repo-1",
+        repoLabel: "demo",
+        targetBranch: "nightly",
+        targetOid: "nightoid111",
+        targetBranches: [
+          { name: "nightly", oid: "nightoid111", readyCount: 1 },
+          { name: "main", oid: "mainoid111", readyCount: 0 },
+        ],
+        ready: [readyItem],
+        recentBatches: [],
+        recentMerged: [],
+      };
+    }
+    return { ok: true };
+  });
+
+  render(<ChangesTab store={harness.store} projectId="proj-1" />);
+  await screen.findByRole("heading", { name: "1 change ready to merge" });
+
+  // Open Merge walkthrough, open branch picker, arrow to an option, and press Escape.
+  fireEvent.click(screen.getByRole("button", { name: /Go through them/ }));
+  await screen.findByRole("heading", { name: "1 change ready" });
+  const branchBtn = screen.getByRole("button", { name: /^into nightly$/ });
+  branchBtn.focus();
+  fireEvent.click(branchBtn);
+  const branchMenu = screen.getByRole("menu", { name: "Merge into" });
+  fireEvent.keyDown(branchBtn, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(branchMenu).getAllByRole("menuitemradio")[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+  // Branch menu closes, focus returns to its trigger, and Merge stays open.
+  expect(screen.queryByRole("menu", { name: "Merge into" })).toBeNull();
+  expect(document.activeElement).toBe(branchBtn);
+  expect(screen.getByRole("heading", { name: "1 change ready" })).toBeTruthy();
+
+  // Navigate back to Gates, then into History, and test ticket filter outside-click + Escape.
+  fireEvent.click(screen.getByRole("button", { name: "Changes" }));
+  await screen.findByRole("heading", { name: "1 change ready to merge" });
+  fireEvent.click(screen.getByRole("button", { name: /All changes/ }));
+  await screen.findByRole("heading", { name: /1 open branch/ });
+
+  const ticketBtn = screen.getByRole("button", { name: /Every ticket/ });
+  fireEvent.click(ticketBtn);
+  expect(screen.getByRole("menu", { name: "Filter by ticket" })).toBeTruthy();
+
+  // Clicking outside dismisses the ticket menu.
+  fireEvent.mouseDown(document.body);
+  expect(screen.queryByRole("menu", { name: "Filter by ticket" })).toBeNull();
+
+  // Reopen, arrow to first ticket item, press Escape: closes menu, keeps History open, returns focus.
+  ticketBtn.focus();
+  fireEvent.click(ticketBtn);
+  const ticketMenu = screen.getByRole("menu", { name: "Filter by ticket" });
+  fireEvent.keyDown(ticketBtn, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(ticketMenu).getAllByRole("menuitem")[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu", { name: "Filter by ticket" })).toBeNull();
+  expect(document.activeElement).toBe(ticketBtn);
+  expect(screen.getByRole("heading", { name: /1 open branch/ })).toBeTruthy();
+});

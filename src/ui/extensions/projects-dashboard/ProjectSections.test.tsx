@@ -867,3 +867,65 @@ it("shows History toggle in General settings, preserves metadata when toggled, a
   expect(screen.getByRole("switch", { name: "History" }).getAttribute("aria-checked")).toBe("false");
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("supports Escape revert/close, keyboard colour slider, and focus return across Project Settings controls", async () => {
+  const detail = {
+    project: { id: "p-kbd", name: "Original", purpose: "Old purpose", color: "#5890c8", updated_at: 1, status_revision: 1, metadata: {} },
+    resources: [],
+    runtime_links: [],
+  } as unknown as ProjectDetail;
+  let current = { ...detail.project };
+  env.get.mockImplementation(async () => ({ project: current }));
+  env.update.mockImplementation(async (_id, patch) => {
+    current = { ...current, ...patch, updated_at: current.updated_at + 1 };
+    return current;
+  });
+
+  render(
+    <ProjectSettings
+      detail={detail}
+      entries={[]}
+      board={false}
+      go={vi.fn()}
+      onSaved={vi.fn()}
+      onLinkFolder={vi.fn(async () => ({ status: "linked" as const, resourceId: "res-1" }))}
+    >
+      {null}
+    </ProjectSettings>,
+  );
+
+  // Escape in Name reverts unsaved edit without writing to the backend.
+  const nameField = screen.getByLabelText("Name") as HTMLInputElement;
+  nameField.focus();
+  fireEvent.change(nameField, { target: { value: "Accidental typo" } });
+  fireEvent.keyDown(nameField, { key: "Escape" });
+  expect(nameField.value).toBe("Original");
+  expect(env.update).not.toHaveBeenCalled();
+
+  // Own colour picker opens, adjusts via arrow keys on the SV slider, and closes on Escape returning focus.
+  const ownColorBtn = screen.getByRole("button", { name: "Own colour" });
+  fireEvent.click(ownColorBtn);
+  const svSlider = screen.getByRole("slider", { name: "Colour saturation and brightness" });
+  svSlider.focus();
+  fireEvent.keyDown(svSlider, { key: "ArrowRight" });
+  await waitFor(() => expect(env.update).toHaveBeenCalled());
+  fireEvent.keyDown(svSlider, { key: "Escape" });
+  expect(screen.queryByRole("slider", { name: "Colour saturation and brightness" })).toBeNull();
+  expect(document.activeElement).toBe(ownColorBtn);
+
+  // Archive confirm cancels on Escape and returns focus to the Archive button.
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  const cancelArchive = screen.getByRole("button", { name: "Cancel" });
+  cancelArchive.focus();
+  fireEvent.keyDown(cancelArchive, { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Archive" }));
+
+  // Switching to Folders focuses the opened panel heading; Escape on Link folder returns focus to Link folder.
+  fireEvent.click(screen.getByRole("button", { name: /^Folders/ }));
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: /^Folders/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Link folder" }));
+  const folderField = screen.getByLabelText("Folder path");
+  folderField.focus();
+  fireEvent.keyDown(folderField, { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Link folder" }));
+});

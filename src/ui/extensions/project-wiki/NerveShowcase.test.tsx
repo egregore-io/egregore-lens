@@ -80,3 +80,37 @@ it("uses the Deco shelf with real counts, document targets and contributor total
   expect(onOpenDocument).toHaveBeenCalledWith(expect.objectContaining({ slug: "scope" }));
   expect(screen.getByLabelText("Who writes here").textContent).toContain("one 2 pages");
 });
+
+it("keeps loading and failed showcase hero states non-interactive and only offers Create when loaded empty", () => {
+  const emptyGroups = groupNerveDocsBySection([], SEEDED_SECTIONS.map(s => s.id));
+  const onCreate = vi.fn();
+
+  // Loading: non-interactive status, never invokes onCreate.
+  render(
+    <NerveShowcase layout="horizon" docs={[]} groups={emptyGroups} sections={SEEDED_SECTIONS}
+      loaded={false} failed={false} onOpenDocument={vi.fn()} onOpenSection={vi.fn()} onCreate={onCreate} />,
+  );
+  expect(screen.queryByRole("button", { name: "Start a page" })).toBeNull();
+  fireEvent.click(screen.getByText("Loading pages…"));
+  expect(onCreate).not.toHaveBeenCalled();
+  cleanup();
+
+  // Failed: alert status, never invokes onCreate.
+  render(
+    <NerveShowcase layout="horizon" docs={[]} groups={emptyGroups} sections={SEEDED_SECTIONS}
+      loaded={false} failed onOpenDocument={vi.fn()} onOpenSection={vi.fn()} onCreate={onCreate} />,
+  );
+  expect(screen.queryByRole("button", { name: "Start a page" })).toBeNull();
+  fireEvent.click(screen.getByText("Pages unavailable"));
+  expect(onCreate).not.toHaveBeenCalled();
+  expect(screen.getByText("Could not load pages.")).toBeTruthy();
+  cleanup();
+
+  // Loaded empty: interactive Create button works.
+  render(
+    <NerveShowcase layout="horizon" docs={[]} groups={emptyGroups} sections={SEEDED_SECTIONS}
+      loaded failed={false} onOpenDocument={vi.fn()} onOpenSection={vi.fn()} onCreate={onCreate} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Start a page" }));
+  expect(onCreate).toHaveBeenCalledTimes(1);
+});

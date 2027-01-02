@@ -1059,9 +1059,10 @@ function DashboardSurface({
   );
   const openCodingMode = useCallback(async () => {
     if (scope.kind !== "project" || !projectDetail) return;
+    const sessions = projectDetail.sessions ?? [];
     const existing =
-      projectDetail.sessions.find((session) => session.id === sessionId) ??
-      [...projectDetail.sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
+      sessions.find((session) => session.id === sessionId) ??
+      [...sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
     let targetId: string | null = existing?.id ?? null;
     if (!targetId) {
       const visit = currentProjectGeneration.current;
@@ -1102,8 +1103,8 @@ function DashboardSurface({
     scope.kind === "project" &&
     Boolean(
       projectDetail &&
-        (projectDetail.resources.some(isWorkspaceResource) ||
-          projectDetail.sessions.length),
+        ((projectDetail.resources ?? []).some(isWorkspaceResource) ||
+          (projectDetail.sessions ?? []).length),
     );
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const detachFolder = useCallback(
@@ -1705,7 +1706,7 @@ function DashboardSurface({
                   else chooseDashboardTab("coding-files");
                 }}
                 folders={<ProjectReposPanel key={scope.projectId}
-                  workspaces={projectDetail.resources.filter(isWorkspaceResource)}
+                  workspaces={(projectDetail.resources ?? []).filter(isWorkspaceResource)}
                   onBrowse={browseFolder} onDetach={resourceId => void detachFolder(resourceId)}
                   onLinkPath={linkFolder} showEmptyLinkLabel />}
                 board={Boolean(actionItemsSource)} go={chooseDashboardTab}

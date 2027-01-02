@@ -120,6 +120,7 @@ function renderDecoHome(options?: {
   onNewBrief?: () => void;
   onNewReport?: () => void;
   onCreate?: () => void;
+  onRefresh?: () => void;
 }) {
   const onOpenDocument = options?.onOpenDocument ?? vi.fn();
   const onOpenSection = options?.onOpenSection ?? vi.fn();
@@ -127,6 +128,7 @@ function renderDecoHome(options?: {
   const onNewBrief = options?.onNewBrief ?? vi.fn();
   const onNewReport = options?.onNewReport ?? vi.fn();
   const onCreate = options?.onCreate ?? vi.fn();
+  const onRefresh = options?.onRefresh ?? vi.fn();
   render(
     <ThemeScope value={{ "data-pc-design": options?.design ?? "deco" }}>
       <ProjectNerveHome
@@ -143,10 +145,11 @@ function renderDecoHome(options?: {
         onNewBrief={onNewBrief}
         onNewReport={onNewReport}
         onCreate={onCreate}
+        onRefresh={onRefresh}
       />
     </ThemeScope>,
   );
-  return { onOpenDocument, onOpenSection, onOpenTemplates, onNewBrief, onNewReport, onCreate };
+  return { onOpenDocument, onOpenSection, onOpenTemplates, onNewBrief, onNewReport, onCreate, onRefresh };
 }
 
 describe("Obsidian Deco Nerve Center first page", () => {
@@ -345,4 +348,52 @@ it("keeps the kinds in folders in Paper: one is open with its last pages, and le
   fireEvent.click(plans);
   expect(plans.getAttribute("aria-expanded")).toBe("false");
   expect(folders.queryByRole("listitem")).toBeNull();
+});
+
+it("shows a single failed-load alert and retry action without duplication, and labels non-search empty filter reset accurately", async () => {
+  const failedIndex: ProjectNerveIndex = {
+    total: null,
+    failed: true,
+    kinds: [
+      { kind: "plans", label: "Plans", docs: null },
+      { kind: "reports", label: "Reports", docs: null },
+      { kind: "docs", label: "Docs", docs: null },
+    ],
+  };
+  const onRefresh = vi.fn();
+  renderDecoHome({ index: failedIndex, onRefresh });
+  expect(screen.getAllByText("Could not read this project's pages.")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+  cleanup();
+
+  // Same single alert in Deep Sea theme too.
+  await wearShipped("deep-sea");
+  renderDecoHome({ index: failedIndex, onRefresh });
+  expect(screen.getAllByText("Could not read this project's pages.")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+  cleanup();
+  await wearShipped(null);
+
+  // Loading state also renders a single placeholder instead of two.
+  const loadingIndex: ProjectNerveIndex = {
+    total: null,
+    kinds: [
+      { kind: "plans", label: "Plans", docs: null },
+      { kind: "reports", label: "Reports", docs: null },
+      { kind: "docs", label: "Docs", docs: null },
+    ],
+  };
+  renderDecoHome({ index: loadingIndex });
+  expect(screen.getAllByText("Loading pages...")).toHaveLength(1);
+  cleanup();
+
+  // Filtering to an empty section without a search query offers "Show all pages" instead of "Clear the search".
+  renderDecoHome();
+  fireEvent.click(screen.getByRole("button", { name: /^RCAs/ }));
+  const resetBtn = screen.getByRole("button", { name: "Show all pages" });
+  expect(screen.queryByRole("button", { name: "Clear the search" })).toBeNull();
+  fireEvent.click(resetBtn);
+  expect(within(screen.getByRole("list", { name: "All pages" })).getAllByRole("button")).toHaveLength(3);
 });

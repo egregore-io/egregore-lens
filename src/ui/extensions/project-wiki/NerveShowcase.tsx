@@ -92,10 +92,20 @@ export function NerveShowcase({
           <Icon aria-hidden="true" size={17} />{deco ? kind === "plans" ? "Featured plan" : "Featured page" : label(kind)}<ChevronRight aria-hidden="true" size={17} />
         </button>
       ) : <span className="lens-nerve-feature-kind"><Icon size={17} />{projectName}</span>}
-      <button type="button" className="lens-nerve-feature-title" aria-label={featured ? `Read ${featured.title}` : "Start a page"}
-        onClick={() => featured ? onOpenDocument(docRefOf(featured)) : onCreate()}>
-        {featured ? featured.title : loaded ? "Create your first page" : failed ? "Pages unavailable" : "Loading pages…"}
-      </button>
+      {featured ? (
+        <button type="button" className="lens-nerve-feature-title" aria-label={`Read ${featured.title}`}
+          onClick={() => onOpenDocument(docRefOf(featured))}>
+          {featured.title}
+        </button>
+      ) : loaded && !failed ? (
+        <button type="button" className="lens-nerve-feature-title" aria-label="Start a page" onClick={onCreate}>
+          Create your first page
+        </button>
+      ) : (
+        <span className="lens-nerve-feature-title" role={failed ? "alert" : "status"}>
+          {failed ? "Pages unavailable" : "Loading pages…"}
+        </span>
+      )}
       {featured && <>
         <p className="lens-nerve-feature-byline">
           {(deco || layout === "reader") && <Person name={nerveByline(featured)} />}
@@ -113,7 +123,7 @@ export function NerveShowcase({
     <section className="lens-nerve-recent" aria-label="Recently updated">
       <h2>{deco ? <><Clock size={16} /> Recently updated
         {groups.has("reports") && <button type="button" onClick={() => onOpenSection("reports")}>Reports</button>}</> : "Recently updated pages"}</h2>
-      {!loaded ? failed ? <p>Not read.</p> : <LoadingPlaceholder label="Loading pages..." />
+      {!loaded ? failed ? <p role="alert">Could not load pages.</p> : <LoadingPlaceholder label="Loading pages..." />
         : !docs.length ? <p>Nothing written yet.</p> : (
           <ul className="lens-nerve-recent-list">
             {docs.slice(0, limit).map(doc => {

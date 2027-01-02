@@ -17,8 +17,8 @@ export type ThemingSelection = {
 
 export type ThemingRecord = ThemingSelection & {
   appearance: AppearanceSettings;
-  /** Dark, light or as the computer, as each theme with a side of its own was last worn. "" stands for all others. */
-  sides: Readonly<Record<string, ThemeMode>>;
+  /** Dark, light or as the computer, as the themes without a side of their own were last worn. */
+  sharedSide?: ThemeMode;
 };
 
 const STORAGE_KEY = "lens.theming.v1";
@@ -43,6 +43,9 @@ function readRaw(): Record<string, unknown> {
 
 export function readThemingRecord(): ThemingRecord {
   const raw = readRaw();
+  // An older Lens kept a side for each theme, and under "" the one of all others.
+  const kept = raw.sides as Record<string, unknown> | null | undefined;
+  const sharedSide = (raw.sharedSide ?? kept?.[""]) as ThemeMode;
   return {
     themeId: raw.themeId === undefined ? DEFAULT_THEME_ID : typeof raw.themeId === "string" ? raw.themeId : null,
     palette: typeof raw.palette === "string" ? raw.palette : null,
@@ -50,7 +53,7 @@ export function readThemingRecord(): ThemingRecord {
       ? raw.snippets.filter((item): item is string => typeof item === "string")
       : [],
     appearance: normalizeAppearanceSettings(raw.appearance),
-    sides: Object.fromEntries(Object.entries(raw.sides ?? {}).filter(([, side]) => MODES.has(side))),
+    ...(MODES.has(sharedSide) ? { sharedSide } : {}),
   };
 }
 
@@ -67,9 +70,8 @@ export function writeThemingSelection(selection: ThemingSelection): void {
   writeRecord({ ...readThemingRecord(), ...selection });
 }
 
-export function writeThemeSide(theme: string, side: ThemeMode): void {
-  const record = readThemingRecord();
-  writeRecord({ ...record, sides: { ...record.sides, [theme]: side } });
+export function writeSharedSide(sharedSide: ThemeMode): void {
+  writeRecord({ ...readThemingRecord(), sharedSide });
 }
 
 export function writeThemingAppearance(appearance: AppearanceSettings): void {

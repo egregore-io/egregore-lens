@@ -71,7 +71,7 @@ describe("the layers of the look", () => {
     expect(layers()).toEqual([null, null, "light", "matte"]);
   });
 
-  it("wears Paper by day and Deep Sea dark at first, and later each as it was left", () => {
+  it("starts Paper light and Deep Sea dark whenever they are picked, and leaves the others as they were", () => {
     render(<AppearancePage />);
     const side = () => fake.now.appearance.themeMode;
     press("identity-paper");
@@ -80,10 +80,21 @@ describe("the layers of the look", () => {
     expect(side()).toBe("dark");
     press("identity-paper");
     press("appearance-theme-dark");
-    press("identity-deco");
+    expect(side()).toBe("dark");
+    press("identity-starlight");
     expect(side()).toBe("dark");
     press("identity-paper");
+    expect(side()).toBe("light");
+    press("identity-deco");
     expect(side()).toBe("dark");
+  });
+
+  it("gives the others back the side that an older Lens kept for them, also when Paper was on", () => {
+    localStorage.setItem("lens.theming.v1", JSON.stringify({ sides: { "": "system", paper: "dark" } }));
+    fake.set({ activeThemeId: "paper", appearance: { ...DEFAULT_APPEARANCE, themeMode: "light" } });
+    render(<AppearancePage />);
+    press("identity-deco");
+    expect(fake.now.appearance.themeMode).toBe("system");
   });
 
   it("says what is on, with the name of the day in light", () => {

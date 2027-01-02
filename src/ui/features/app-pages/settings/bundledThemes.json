@@ -1,5 +1,5 @@
 {
-  "$comment": "The themes that Settings shows first. `theme_id` null is Obsidian Void. `day` is the name in light, where it has one of its own. `side` is how it is first worn, where it was drawn for one of them. The colours called palettes are in src/palettes.",
+  "$comment": "The themes that Settings shows first. `theme_id` null is Obsidian Void. `day` is the name in light, where it has one of its own. `side` is how it starts whenever it is picked, where it was drawn for one of them. The colours called palettes are in src/palettes.",
   "themes": [
     {
       "kind": "theme",

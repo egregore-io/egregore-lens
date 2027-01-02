@@ -67,7 +67,7 @@
   & .lens-tab-card { border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: inset 0 1px 0 var(--pp-cut), inset 0 0 0 1px var(--pp-edge), 0 0 8px -1px var(--pp-far); }
   & .lens-tab-card:hover { background: var(--pp-under); }
   & .lens-tab-card[data-on] { background: var(--pp-page); box-shadow: inset 0 1px 0 var(--pp-cut), inset 1px 0 0 var(--pp-edge), inset -1px 0 0 var(--pp-edge), 0 0 8px -1px var(--pp-far); }
-  & .lens-pane-tabs .lens-pane-tabs-more { block-size: 30px; margin-inline-start: 4px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); & svg { display: none; } }
+  & .lens-pane-tabs .lens-pane-tabs-more { block-size: 30px; margin-inline-start: 4px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); & svg { display: none; } @container (max-width: 220px) { & svg { display: block; } } }
 
   /* What stands in the header over the right page, and over the dividers. */
   & .lens-app-header {

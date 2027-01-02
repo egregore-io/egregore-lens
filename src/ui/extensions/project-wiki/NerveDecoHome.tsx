@@ -444,7 +444,7 @@ export function NerveDecoHome({
     </div>,
     Passage: passage?.projectId === projectId && <SearchPassage selection={passage} close={() => selectPassage(undefined)} />,
     NoPages: heroDoc ? null : !loaded && index.failed ? (
-      <div className="nerve-deco-hero-in">
+      <div className="nerve-deco-hero-in" role="alert">
         <span className="nerve-deco-hero-kicker">Pages unavailable</span>
         <p className="nerve-deco-hero-lead">Could not read this project's pages.</p>
         {onRefresh ? (
@@ -509,7 +509,7 @@ export function NerveDecoHome({
         </button>
       ) : null}
     </section>,
-    All: <section className="nerve-deco-all" aria-label="Pages">
+    All: (!loaded && !searching && !heroDoc) ? null : <section className="nerve-deco-all" aria-label="Pages">
       <div className="nerve-deco-all-bar">
         <h2>All pages</h2>
         <div className="nerve-deco-pills" role="group" aria-label="Filter pages by section">
@@ -656,7 +656,7 @@ export function NerveDecoHome({
                 setAuthorFilter("");
               }}
             >
-              Clear the search
+              {searching ? "Clear the search" : "Show all pages"}
             </button>
           ) : (
             <button type="button" onClick={onCreate}>

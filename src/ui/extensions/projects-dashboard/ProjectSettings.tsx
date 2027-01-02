@@ -240,6 +240,15 @@ export function ProjectSettings({
   const purposePendingCountRef = useRef(0);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
   const mountedRef = useRef(true);
+  const nameEscapedRef = useRef(false);
+  const purposeEscapedRef = useRef(false);
+  const ownColorBtnRef = useRef<HTMLButtonElement>(null);
+  const archiveBtnRef = useRef<HTMLButtonElement>(null);
+  const linkFolderBtnRef = useRef<HTMLButtonElement>(null);
+  const panelTitleRef = useRef<HTMLHeadingElement>(null);
+  const focusPanelTitleRef = useRef(false);
+  const focusArchiveBtnRef = useRef(false);
+  const focusLinkFolderBtnRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -247,6 +256,24 @@ export function ProjectSettings({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!focusPanelTitleRef.current) return;
+    focusPanelTitleRef.current = false;
+    panelTitleRef.current?.focus({ preventScroll: true });
+  }, [openPanel]);
+
+  useEffect(() => {
+    if (confirmArchive || !focusArchiveBtnRef.current) return;
+    focusArchiveBtnRef.current = false;
+    archiveBtnRef.current?.focus();
+  }, [confirmArchive]);
+
+  useEffect(() => {
+    if (linkingFolder || !focusLinkFolderBtnRef.current) return;
+    focusLinkFolderBtnRef.current = false;
+    linkFolderBtnRef.current?.focus();
+  }, [linkingFolder]);
 
   // Synchronize local fields when the project prop refreshes from external events,
   // never clobbering unsaved Name or Purpose edits on the same project.
@@ -463,6 +490,10 @@ export function ProjectSettings({
   );
 
   const commitName = () => {
+    if (nameEscapedRef.current) {
+      nameEscapedRef.current = false;
+      return;
+    }
     const trimmed = nameDraft.trim();
     const capturedProjectId = projectIdRef.current;
     const capturedSeq = nameEditSeqRef.current;
@@ -498,6 +529,10 @@ export function ProjectSettings({
   };
 
   const commitPurpose = () => {
+    if (purposeEscapedRef.current) {
+      purposeEscapedRef.current = false;
+      return;
+    }
     const trimmed = purposeDraft.trim();
     const capturedProjectId = projectIdRef.current;
     const capturedSeq = purposeEditSeqRef.current;
@@ -907,6 +942,7 @@ export function ProjectSettings({
                   className="ps-open-btn"
                   aria-expanded={false}
                   onClick={() => {
+                    focusPanelTitleRef.current = true;
                     setOpenPanel(panel.id);
                     setConfirmArchive(false);
                   }}
@@ -917,7 +953,7 @@ export function ProjectSettings({
               ) : (
                 <div className={`ps-in lens-set-page${panel.id === "team" ? " is-team" : ""}`}>
                   <div className="ps-body lens-set">
-                    <h2 className="ps-panel-title">
+                    <h2 className="ps-panel-title" ref={panelTitleRef} tabIndex={-1}>
                       {panel.title}
                       <small>{panel.summary}</small>
                     </h2>
@@ -938,7 +974,18 @@ export function ProjectSettings({
                               }}
                               onBlur={commitName}
                               onKeyDown={(event) => {
-                                if (event.key === "Enter") event.currentTarget.blur();
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                if (event.key === "Enter") {
+                                  event.currentTarget.blur();
+                                } else if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  nameEscapedRef.current = true;
+                                  nameEditSeqRef.current += 1;
+                                  nameDirtyRef.current = false;
+                                  setNameDraft(latestProjectRef.current.name);
+                                  event.currentTarget.blur();
+                                }
                               }}
                             />
                           </SettingLine>
@@ -956,7 +1003,18 @@ export function ProjectSettings({
                               }}
                               onBlur={commitPurpose}
                               onKeyDown={(event) => {
-                                if (event.key === "Enter") event.currentTarget.blur();
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                if (event.key === "Enter") {
+                                  event.currentTarget.blur();
+                                } else if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  purposeEscapedRef.current = true;
+                                  purposeEditSeqRef.current += 1;
+                                  purposeDirtyRef.current = false;
+                                  setPurposeDraft(latestProjectRef.current.purpose ?? "");
+                                  event.currentTarget.blur();
+                                }
                               }}
                             />
                           </SettingLine>
@@ -985,6 +1043,7 @@ export function ProjectSettings({
                                 />
                               ))}
                               <button
+                                ref={ownColorBtnRef}
                                 type="button"
                                 className="ps-swatch ps-swatch-own"
                                 aria-label="Own colour"
@@ -999,6 +1058,14 @@ export function ProjectSettings({
                                 className="ps-picker"
                                 role="group"
                                 aria-label="Own colour"
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    setPickerOpen(false);
+                                    ownColorBtnRef.current?.focus();
+                                  }
+                                }}
                                 style={
                                   {
                                     "--ps-picker-color": color,
@@ -1008,6 +1075,25 @@ export function ProjectSettings({
                               >
                                 <div
                                   className="ps-picker-sv"
+                                  role="slider"
+                                  tabIndex={0}
+                                  aria-label="Colour saturation and brightness"
+                                  aria-valuemin={0}
+                                  aria-valuemax={100}
+                                  aria-valuenow={Math.round(sat * 100)}
+                                  aria-valuetext={`${Math.round(sat * 100)}% saturation, ${Math.round(val * 100)}% brightness (${color})`}
+                                  onKeyDown={(event) => {
+                                    const step = event.shiftKey ? 0.1 : 0.05;
+                                    let nextSat = sat;
+                                    let nextVal = val;
+                                    if (event.key === "ArrowRight") nextSat = Math.min(1, sat + step);
+                                    else if (event.key === "ArrowLeft") nextSat = Math.max(0.02, sat - step);
+                                    else if (event.key === "ArrowUp") nextVal = Math.min(1, val + step);
+                                    else if (event.key === "ArrowDown") nextVal = Math.max(0.05, val - step);
+                                    else return;
+                                    event.preventDefault();
+                                    commitColor(hsvToHex(hue, nextSat, nextVal));
+                                  }}
                                   onPointerDown={(event) => {
                                     draggingSvRef.current = true;
                                     event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -1060,6 +1146,7 @@ export function ProjectSettings({
                                     onClick={() => {
                                       commitColor(color);
                                       setPickerOpen(false);
+                                      ownColorBtnRef.current?.focus();
                                     }}
                                   >
                                     Done
@@ -1215,8 +1302,25 @@ export function ProjectSettings({
                             stacked
                           >
                             {confirmArchive ? (
-                              <span className="ps-confirm-actions">
-                                <RowButton kind="quiet" disabled={busy} onClick={() => setConfirmArchive(false)}>
+                              <span
+                                className="ps-confirm-actions"
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    focusArchiveBtnRef.current = true;
+                                    setConfirmArchive(false);
+                                  }
+                                }}
+                              >
+                                <RowButton
+                                  kind="quiet"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    focusArchiveBtnRef.current = true;
+                                    setConfirmArchive(false);
+                                  }}
+                                >
                                   Cancel
                                 </RowButton>
                                 <RowButton kind="key" disabled={busy} onClick={runArchiveToggle}>
@@ -1224,7 +1328,7 @@ export function ProjectSettings({
                                 </RowButton>
                               </span>
                             ) : (
-                              <RowButton disabled={busy} onClick={() => setConfirmArchive(true)}>
+                              <RowButton ref={archiveBtnRef} disabled={busy} onClick={() => setConfirmArchive(true)}>
                                 {project.status === "archived" ? "Restore" : "Archive"}
                               </RowButton>
                             )}
@@ -1304,10 +1408,14 @@ export function ProjectSettings({
                                     if (folderMessage) setFolderMessage(null);
                                   }}
                                   onKeyDown={(event) => {
+                                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                     if (event.key === "Enter") {
                                       event.preventDefault();
                                       void submitFolderLink();
                                     } else if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      focusLinkFolderBtnRef.current = true;
                                       setLinkingFolder(false);
                                       setFolderPathDraft("");
                                       setFolderMessage(null);
@@ -1330,6 +1438,7 @@ export function ProjectSettings({
                                   kind="quiet"
                                   disabled={folderBusy}
                                   onClick={() => {
+                                    focusLinkFolderBtnRef.current = true;
                                     setLinkingFolder(false);
                                     setFolderPathDraft("");
                                     setFolderMessage(null);
@@ -1340,7 +1449,7 @@ export function ProjectSettings({
                               </div>
                             ) : (
                               <div className="ps-folder-actions">
-                                <RowButton onClick={() => setLinkingFolder(true)}>
+                                <RowButton ref={linkFolderBtnRef} onClick={() => setLinkingFolder(true)}>
                                   <Plus aria-hidden="true" />
                                   Link folder
                                 </RowButton>

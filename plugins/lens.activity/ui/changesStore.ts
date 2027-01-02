@@ -824,7 +824,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       channel.readAt = Date.now();
 
       const mergedMerges = mergeRefreshedHead(
-        response.merges,
+        Array.isArray(response.merges) ? response.merges : [],
         response.mergesNextCursor ?? null,
         channel.snapshot.merges,
         channel.snapshot.mergesNextCursor,
@@ -833,7 +833,7 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
       channel.mergesPaged = mergedMerges.paged;
 
       const mergedBranches = mergeRefreshedHead(
-        response.branches,
+        Array.isArray(response.branches) ? response.branches : [],
         response.branchesNextCursor ?? null,
         channel.snapshot.branches,
         channel.snapshot.branchesNextCursor,
@@ -862,8 +862,8 @@ export function createChangesStore({ backend, lanes }: Pick<PluginContext, "back
         error: null,
         enabledAt: response.enabledAt,
         live: response.live,
-        gates: response.gates,
-        repos: response.repos,
+        gates: Array.isArray(response.gates) ? response.gates : channel.snapshot.gates,
+        repos: Array.isArray(response.repos) ? response.repos : [],
         merges: mergedMerges.items,
         totalMerges:
           typeof response.totalMerges === "number"

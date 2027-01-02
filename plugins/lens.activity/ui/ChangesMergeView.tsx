@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, RefreshCw, RotateCcw } from "lucide-react";
 import type {
   ChangeMergeApproval,
@@ -85,6 +85,8 @@ export function TargetBranchPicker({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -94,7 +96,11 @@ export function TargetBranchPicker({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -106,9 +112,40 @@ export function TargetBranchPicker({
 
   if (!targetBranch || branches.length === 0) return null;
 
+  const handlePickerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      const items = Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+      );
+      if (items.length === 0) return;
+      event.preventDefault();
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      let next = 0;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = items.length - 1;
+      else if (event.key === "ArrowDown") next = idx >= 0 ? (idx + 1) % items.length : 0;
+      else next = idx >= 0 ? (idx - 1 + items.length) % items.length : items.length - 1;
+      items[next]?.focus();
+    }
+  };
+
   return (
-    <div className="changes-bp" ref={wrapRef}>
+    <div className="changes-bp" ref={wrapRef} onKeyDown={handlePickerKeyDown}>
       <button
+        ref={triggerRef}
         type="button"
         className="changes-btn changes-bp-btn"
         aria-expanded={open}
@@ -121,7 +158,7 @@ export function TargetBranchPicker({
         <ChevronDown className="changes-ico" aria-hidden="true" />
       </button>
       {open ? (
-        <div className="changes-menu changes-bp-menu" role="menu" aria-label="Merge into">
+        <div ref={menuRef} className="changes-menu changes-bp-menu" role="menu" aria-label="Merge into">
           <small className="changes-bp-head">Merge into</small>
           {branches.map((branch) => {
             const active = branch.name === targetBranch;
@@ -134,6 +171,7 @@ export function TargetBranchPicker({
                 className="changes-menu-item changes-bp-item"
                 onClick={() => {
                   setOpen(false);
+                  triggerRef.current?.focus();
                   if (branch.name !== targetBranch) onSelect(branch.name);
                 }}
               >

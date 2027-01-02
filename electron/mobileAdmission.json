@@ -96,6 +96,7 @@
     "scaffolds.get_scaffold_state",
     "workspace.read_workspace_tree",
     "workspace.read_workspace_file",
+    "workspace.read_binary_file_chunk",
     "workspace.read_image_thumbnail",
     "logs.sources",
     "logs.search",

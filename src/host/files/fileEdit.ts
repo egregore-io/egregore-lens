@@ -5,6 +5,7 @@ import { resolveRealTarget } from "./fileRead";
 
 const MAX_TEXT_EDIT_BYTES = 2 * 1024 * 1024;
 const MAX_BINARY_EDIT_BYTES = 50 * 1024 * 1024;
+const MAX_BINARY_CHUNK_BYTES = 1024 * 1024;
 const RENAME_MAX_ATTEMPTS = 5;
 const RENAME_RETRY_BASE_MS = 25;
 const RETRYABLE_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -385,19 +386,24 @@ export class CoreFileEditor {
     return { path: resolved, editable: true, reason: null, grant_id: grantId, size_bytes: raw.length, sha256: digest };
   }
 
-  readBinaryChunk(input: { grant_id: string; offset: number; length: number }) {
-    const grant = this.binaryGrants.get(input.grant_id);
-    if (!grant) throw new Error("Binary edit grant not found");
-    const fd = fs.openSync(grant.resolvedPath, fs.constants.O_RDONLY);
+  /** One piece of a file, by its path: reading needs no edit grant. A phone does not come here. */
+  readBinaryChunk(input: { path: string; cwd?: string | null; offset: number; length: number }) {
+    const resolved = resolveRealTarget(input.path, input.cwd, this.defaultCwd);
+    if (!fs.statSync(resolved).isFile()) throw new Error("Not a regular file");
+    const fd = fs.openSync(resolved, fs.constants.O_RDONLY);
     try {
-      const len = Math.max(0, Math.min(input.length, 4 * 1024 * 1024));
-      const buf = Buffer.allocUnsafe(len);
-      const read = fs.readSync(fd, buf, 0, len, input.offset);
+      const total = fs.fstatSync(fd).size;
+      if (total > MAX_BINARY_EDIT_BYTES) throw new Error("File exceeds the 50 MiB binary preview/edit limit");
+      const offset = Math.max(0, input.offset);
+      const buf = Buffer.allocUnsafe(Math.max(1, Math.min(input.length, MAX_BINARY_CHUNK_BYTES)));
+      const read = fs.readSync(fd, buf, 0, buf.length, offset);
       return {
-        grant_id: grant.grantId,
-        offset: input.offset,
-        bytes_base64: buf.subarray(0, read).toString("base64"),
-        eof: input.offset + read >= grant.sizeBytes,
+        path: resolved,
+        offset,
+        size_bytes: read,
+        total_bytes: total,
+        eof: offset + read >= total,
+        data_base64: buf.subarray(0, read).toString("base64"),
       };
     } finally {
       fs.closeSync(fd);

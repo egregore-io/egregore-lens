@@ -7,7 +7,7 @@ import { PhonePage } from "@/ui/workbench/frame/PhonePage";
 import { agentActivityLine, isLivePresence, remoteNodeOf, type NexusMember } from "../model";
 import type { NexusUi } from "../runtime";
 import type { NexusSnapshot } from "../store";
-import { NeedsInputCard, unreadLabel, useLocalNode, useRecentConversations, useUnreadConversations } from "./DashboardActivity";
+import { NeedsInputCard, unreadLabel, useLocalNode, useRecentConversations, useUnreadConversations } from "./nexusHomeHooks";
 import { Avatar } from "./NexusDirectory";
 import "./phoneNexus.css";
 

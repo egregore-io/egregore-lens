@@ -1444,10 +1444,7 @@ describe("Devices wiring and wording", () => {
   it("wires the Devices view across Dashboard, Nexus settings and Peer links", async () => {
     const harness = createHarness();
     const Dashboard = makeDashboard(harness.ui);
-    const view = render(<Dashboard params={{}} active updateParams={vi.fn()} />);
-    fireEvent.click(screen.getByTestId("nexus-dashboard-devices-card"));
-    expect(harness.openSurface).toHaveBeenCalledWith("nexus", { view: "devices" }, { title: "Nexus" });
-    view.rerender(<Dashboard params={{ view: "devices" }} active updateParams={vi.fn()} />);
+    render(<Dashboard params={{ view: "devices" }} active updateParams={vi.fn()} />);
     expect(await screen.findByTestId("nexus-devices-view")).toBeTruthy();
 
     cleanup();

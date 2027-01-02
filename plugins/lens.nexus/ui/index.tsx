@@ -488,13 +488,13 @@ const plugin: LensPlugin = {
       async () => (await import("./components/Dashboard")).makeDashboard(ui),
     ));
     ctx.surfaces.bind("nexus-agents", deferredSurface(async () => {
-      const { AgentsView } = await import("./components/AgentDirectory");
+      const { AgentsHome } = await import("./components/Dashboard");
       return function AgentsWindow({ inMain = true, close }: SurfaceRenderProps) {
         const beside = useMemo(() => (inMain ? null : (agentKey: string) => {
           openAgentChatBeside(ui, agentKey);
           close?.();
         }), [inMain, close]);
-        return <AgentChatBeside.Provider value={beside}><AgentsView ui={ui} /></AgentChatBeside.Provider>;
+        return <AgentChatBeside.Provider value={beside}><AgentsHome ui={ui} /></AgentChatBeside.Provider>;
       };
     }));
     ctx.surfaces.bind("nexus-channels", deferredSurface(
@@ -512,7 +512,7 @@ const plugin: LensPlugin = {
       );
     }));
     ctx.surfaces.bind("nexus-settings", deferredSurface(
-      async () => (await import("./components/Dashboard")).makeNexusSettings(ui),
+      async () => (await import("./components/NexusSettingsSurface")).makeNexusSettings(ui),
     ));
     // Register Provider Management and Machines and Devices as indented children
     // under Nexus in the Settings rail so navigation stays grouped cleanly.
@@ -595,7 +595,7 @@ const plugin: LensPlugin = {
     ));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.rail.bind("nexus-usage-strip", makeNexusUsageStrip(ui));
-    ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
+    ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus-agents", {}, { title: "Agents" }));
     ctx.commands.bind("open-links", () => ctx.nav.openSurface("nexus", { view: "links" }));
     ctx.commands.bind("open-manager", () =>
       ctx.nav.openSurface("nexus", { view: "manager", section: "accounts" }),

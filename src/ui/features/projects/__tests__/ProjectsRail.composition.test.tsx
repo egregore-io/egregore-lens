@@ -216,6 +216,28 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
     }
   });
 
+  it("opens nexus-agents from the desktop Nexus rail button and highlights restored default nexus tabs", () => {
+    railModel.current.surfaces = [{ ownerId: "lens.nexus", surfaceId: "nexus" }];
+    layoutPort.current = makeLayoutPort({
+      id: "saved-nexus",
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus",
+      params: {},
+      title: "Nexus",
+    });
+    render(<ProjectsRail />);
+    const nexusButton = launcher().getByRole("button", { name: "Nexus" });
+    expect(nexusButton.getAttribute("aria-current")).toBe("page");
+    fireEvent.click(nexusButton);
+    expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+      "lens.nexus",
+      "nexus-agents",
+      {},
+      { chrome: "main", slot: "main", title: "Agents" },
+    );
+  });
+
   it("unpins and repins Files in center in the spine without hiding the expanded entry", () => {
     window.localStorage.setItem("lens.rail.editor-pinned", "true");
     const view = render(<ProjectsRail />);

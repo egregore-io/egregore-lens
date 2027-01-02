@@ -341,11 +341,11 @@
   "plugins/lens.nexus/ui/components/Conversation.tsx renderer-json stringify f7ad5f03351a57c40415": [
     2276
   ],
-  "plugins/lens.nexus/ui/components/DashboardActivity.tsx renderer-json parse c0d8d505bdea2ee9dcc4": [
-    75
+  "plugins/lens.nexus/ui/components/nexusHomeHooks.tsx renderer-json parse c0d8d505bdea2ee9dcc4": [
+    73
   ],
-  "plugins/lens.nexus/ui/components/DashboardActivity.tsx renderer-json stringify 9c4645825945989ffbd7": [
-    72
+  "plugins/lens.nexus/ui/components/nexusHomeHooks.tsx renderer-json stringify 9c4645825945989ffbd7": [
+    70
   ],
   "plugins/lens.nexus/ui/components/DevicesRemoteAccessView.tsx renderer-json stringify 061649f16085511ffba4": [
     396

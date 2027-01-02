@@ -365,7 +365,9 @@ export function ProjectsRail({
     activeMainSurface.extensionId === "lens.nexus" &&
     (activeMainSurface.extensionSurfaceId === "nexus-agents" ||
       (activeMainSurface.extensionSurfaceId === "nexus" &&
-        activeMainSurface.params?.view === "agents"));
+        (!activeMainSurface.params?.view ||
+          activeMainSurface.params.view === "dashboard" ||
+          activeMainSurface.params.view === "agents")));
 
   const openJobsPage = () => {
     finishNarrowNav();
@@ -862,8 +864,8 @@ export function ProjectsRail({
         id: "lens.nexus",
         label: "Nexus",
         icon: "nexus",
-        active: nexusActive,
-        open: () => openNexusDashboard(),
+        active: agentsPageActive,
+        open: openAgentsPage,
         peek: peek("ext:lens.nexus"),
       },
       {
@@ -1297,10 +1299,10 @@ export function ProjectsRail({
                     <button
                       type="button"
                       className={`lens-rl-row lens-rl-nav-row${
-                        nexusActive ? " is-active" : ""
+                        agentsPageActive ? " is-active" : ""
                       }`}
-                      aria-current={nexusActive ? "page" : undefined}
-                      onClick={() => openNexusDashboard()}
+                      aria-current={agentsPageActive ? "page" : undefined}
+                      onClick={openAgentsPage}
                     >
                       <Network
                         className="lens-rail-icon-sm"

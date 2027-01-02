@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { NexusUi } from "../runtime";
 import { GatewaySettings, isLocalGateway } from "./GatewaySettings";
@@ -18,6 +18,8 @@ function makeUi(invoke: (cmd: string, data?: unknown) => Promise<unknown>, conne
   const ui = {
     ctx: { backend: { invoke: vi.fn(invoke) }, nav: { openSurface } },
     store: { getSnapshot: () => snap, subscribe: () => () => {} },
+    suggestedIdentityName: () => null,
+    completeFirstBoot: vi.fn().mockResolvedValue(null),
   } as unknown as NexusUi;
   return { ui, openSurface };
 }
@@ -62,7 +64,61 @@ it("shows the not-available state when the probe command is missing, and saves a
   fireEvent.click(screen.getByRole("button", { name: /Remote access/ }));
   expect(onDevices).toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
-  expect(openSurface).toHaveBeenCalledWith("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  expect(openSurface).not.toHaveBeenCalledWith("nexus", { view: "dashboard", signin: "1" }, { title: "Nexus" });
+  expect(screen.getByTestId("nexus-setup")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("nexus-setup-passkey"));
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  expect(openSurface).toHaveBeenCalledWith("nexus", { view: "devices", page: "signup" }, { title: "Nexus" });
+  expect(onDevices).toHaveBeenCalledTimes(1);
+});
+
+it("does not queue or restore the sign-in wizard across uncached offline or disconnect", () => {
+  let snap = {
+    members: [],
+    threads: [],
+    runtimes: [],
+    gatewayOffline: false,
+    status: { configured: true, connected: false, gatewayUrl: "http://127.0.0.1:4197" },
+  };
+  const listeners = new Set<() => void>();
+  const openSurface = vi.fn();
+  const ui = {
+    ctx: { backend: { invoke: vi.fn(async () => ({ node: null, links: [] })) }, nav: { openSurface } },
+    store: {
+      getSnapshot: () => snap,
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    },
+    suggestedIdentityName: () => null,
+    completeFirstBoot: vi.fn().mockResolvedValue(null),
+  } as unknown as NexusUi;
+  const setConnected = (connected: boolean) => {
+    act(() => {
+      snap = { ...snap, gatewayOffline: false, status: { ...snap.status, connected } };
+      for (const cb of listeners) cb();
+    });
+  };
+  const { rerender } = render(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  // Uncached offline (gatewayOffline=false, status.connected=false)
+  const reconnect = screen.getByRole("button", { name: /Reconnect/ });
+  expect((reconnect as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(reconnect);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  setConnected(true);
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+
+  // Open while connected, disconnect (gatewayOffline=false, status.connected=false), then reconnect
+  fireEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
+  expect(screen.getByTestId("nexus-setup")).toBeTruthy();
+  setConnected(false);
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
+  setConnected(true);
+  rerender(<GatewaySettings ui={ui} onSetGateway={vi.fn()} onDevices={vi.fn()} />);
+  expect(screen.queryByTestId("nexus-setup")).toBeNull();
 });
 
 it("shows the offline lead and tells local from remote Gateways", () => {

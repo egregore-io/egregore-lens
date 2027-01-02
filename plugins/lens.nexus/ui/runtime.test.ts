@@ -3850,9 +3850,9 @@ describe("NexusUi session runtime contract", () => {
     }, { cleanup: expect.anything() });
     expect(ui.activeLane()).toBeNull();
     expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-      "nexus",
+      "nexus-agents",
       {},
-      { title: "Nexus" },
+      { title: "Agents" },
     );
   });
 
@@ -4416,9 +4416,9 @@ describe("NexusUi session runtime contract", () => {
       }, { cleanup: expect.anything() });
       expect(ui.activeLane()).toBeNull();
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
-        "nexus",
+        "nexus-agents",
         {},
-        { title: "Nexus" },
+        { title: "Agents" },
       );
       expect(ui.store.getSnapshot().members.map((m) => m.name)).toEqual(["integrator"]);
 

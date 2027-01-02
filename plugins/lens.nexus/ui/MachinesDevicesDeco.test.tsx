@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { bindSettingsLinkOpener } from "@/ui/features/app-pages/settings/settingsLinks";
 import { MachinesDevicesDeco } from "./MachinesDevicesDeco";
-import { makeDashboard, makeNexusSettings } from "./components/Dashboard";
+import { makeDashboard } from "./components/Dashboard";
+import { makeNexusSettings } from "./components/NexusSettingsSurface";
 import {
   consumePendingMachinesSettingsIntent,
   NEXUS_MACHINES_SETTINGS_PAGE_ID,

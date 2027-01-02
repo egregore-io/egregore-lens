@@ -5,6 +5,7 @@ const { createMobileDesktop } = require("./mobileDesktop.cjs");
 const { replicaResult } = require("./mobileReplica.cjs");
 const { createHash, randomUUID } = require("node:crypto");
 const admission = require("./mobileAdmission.json");
+const { readPreviewPiece } = require("./phonePreview.cjs");
 const reads = new Set([...require("./mobileReplica.json"), ...admission.extraReads, ...admission.ticketReads]);
 const startupCommands = new Set(["plugins.interop_bootstrap", "plugins.interop_bind_frontend",
   "plugins.interop_activate", "nexus.status", "nexus.members", "nexus.runtimes", "lanes.subscribe",
@@ -289,6 +290,7 @@ function createMobilePeer(ws, options, budget, bindOwnerDiscussions) {
       if (/^[a-z_]{1,24}\.[a-z_]{1,48}$/.test(command)) connectionLog("rpc_refused", { operation: command });
       throw new Error("Unavailable on this phone.");
     }
+    if (command === "workspace.read_binary_file_chunk") return readPreviewPiece(args);
     if (command.startsWith("phoneChat.")) {
       if (closed || !options.phoneChat) throw new Error("Phone chat unavailable.");
       if (command === "phoneChat.status") return options.phoneChat.status();

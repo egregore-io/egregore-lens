@@ -953,11 +953,11 @@ test("owner phone reads the local roster, history and live answers through a res
   assert.equal((await query({ method: "send_now" })).value.kind, "forbidden");
   assert.equal((await request(ws, "nexus.unknown")).__lensInvokeResult, false);
   assert.equal((await request(ws, "terminalInput", {}, "desktop")).__lensInvokeResult, false);
-  for (const command of ["board.item_get", "board.item_update", "projects.project_doc_write", "comments.entry_append",
-    "workspace.read_binary_file_chunk"]) {
+  for (const command of ["board.item_get", "board.item_update", "projects.project_doc_write", "comments.entry_append"]) {
     assert.equal((await request(ws, command)).__lensInvokeResult, true, command);
   }
   assert.doesNotMatch((await request(ws, "readWorkspaceImageDataUrl", {}, "desktop")).message, /Unavailable on this phone/);
+  assert.match((await request(ws, "workspace.read_binary_file_chunk")).message, /full path/);
   assert.equal(calls.length, 1);
   // The phone hears that its waiting messages have gone out, and only asks about one exact session.
   const waits = { agentId: "writer", name: "writer", expectedSessionId: "chat" };
@@ -1008,4 +1008,47 @@ test("owner phone reads the local roster, history and live answers through a res
   assert.equal((await tap("chat.prompt")).kind, "not_sent");
   assert.deepEqual(calls.slice(1, 4).map(([, command]) => command.method), ["chat.prompt", "chat.stop", "agent.model"]);
   assert.equal(calls[2][1].params.text, undefined);
+});
+
+test("a phone reads the pieces of a PDF or a film and of no other file", async t => {
+  const asked = [];
+  const { connect, options } = await launch(t, { invoke: async command => { asked.push(command); } });
+  const ws = await connect();
+  t.after(() => ws.terminate());
+  const dir = options.sessionsRoot;
+  const box = (kind, ...parts) => {
+    const body = Buffer.concat(parts.map(part => Buffer.from(part, "latin1")));
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(body.length + 8);
+    head.write(kind, 4, "latin1");
+    return Buffer.concat([head, body]).toString("latin1");
+  };
+  const movie = (brand, holds) => box("ftyp", brand, "\0\0\0\0") + box("mdat", "x".repeat(70_000)) +
+    box("moov", box("trak", box("mdia", box("hdlr", "\0".repeat(8), holds, "\0".repeat(12)))));
+  const webm = codec => `\x1a\x45\xdf\xa3\x42\x82\x84webm\x86\x85${codec}`;
+  const read = (name, body, args = {}) => {
+    fs.writeFileSync(path.join(dir, name), body, "latin1");
+    return request(ws, "workspace.read_binary_file_chunk", { path: path.join(dir, name), offset: 0, length: 8, ...args });
+  };
+  for (const [name, body] of [["plan.pdf", "%PDF-1.7 synthetic"], ["clip.mp4", movie("isom", "vide")], ["clip.webm", webm("V_VP9")],
+    ["clip.ogv", "OggS\0\x02\x80theora"]]) {
+    const answer = await read(name, body);
+    assert.equal(answer.__lensInvokeResult, true, name);
+    assert.equal(Buffer.from(answer.value.data_base64, "base64").toString("latin1"), body.slice(0, 8), name);
+    assert.deepEqual([answer.value.total_bytes, answer.value.eof], [body.length, false], name);
+  }
+  const rest = await read("plan.pdf", "%PDF-1.7 synthetic", { offset: 8, length: 99 });
+  assert.deepEqual([rest.value.size_bytes, rest.value.eof], [10, true]);
+  for (const [name, body] of [["still.avif", box("ftyp", "avif", "\0\0\0\0") + box("meta", "\0".repeat(20))], ["still.mp4", box("ftyp", "avif", "\0\0\0\0")],
+    ["song.m4a", movie("M4A ", "soun")], ["song.mp4", movie("isom", "soun")], ["song.ogg", "OggS\0\x02\x01vorbis"], ["song.webm", webm("A_OPUS")],
+    ["data.db", "SQLite format 3\0"], ["key.pdf", "PRIVATE KEY synthetic"], ["empty.pdf", ""]]) {
+    const answer = await read(name, body);
+    assert.equal(answer.__lensInvokeResult, false, name);
+    assert.match(answer.message, /Only PDF and video files/, name);
+  }
+  fs.truncateSync(path.join(dir, "plan.pdf"), 50 * 1024 * 1024 + 1);
+  assert.match((await request(ws, "workspace.read_binary_file_chunk", { path: path.join(dir, "plan.pdf") })).message, /50 MiB/);
+  const long = await read("long.pdf", "%PDF-" + "x".repeat(2 * 1024 * 1024), { length: 9 * 1024 * 1024 });
+  assert.equal(long.value.size_bytes, 1024 * 1024);
+  assert.deepEqual(asked, []);
 });

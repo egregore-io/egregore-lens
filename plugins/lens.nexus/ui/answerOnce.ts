@@ -165,6 +165,8 @@ const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b
 
 /** The proxy and the program's file may begin the same turn this far apart. */
 const SAME_TURN_MS = 30_000;
+/** The IDs Nexus gives a message it finds in the program's own file, when nothing ties it to the one that was sent. */
+const FOUND_IN_FILE = /^(?:claude|codex|agy)_user[:_]/;
 const sideOf = (row: NexusConversationRow) =>
   row.bridgeTurnId?.startsWith("seen-turn-") ? "seen" : row.bridgeTurnId?.startsWith("turn_") ? "filed" : null;
 
@@ -281,6 +283,8 @@ export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[
     if (best !== index) parent.set(index, best);
     return best;
   }
+  const sent = new Map<string, number[]>();
+  const found: number[] = [];
   const rank = (row: Row) => saved(row) || row.pactOrder || row.order?.kind === "pact" ? 3
     : row.rowSource === "live" ? 2 : row.outgoingStatus ? 0 : 1;
   for (let i = 0; i < rows.length; i++) {
@@ -298,9 +302,23 @@ export function inputsOnce<Row extends NexusConversationRow>(rows: readonly Row[
       if (rank(rows[a]!) >= rank(rows[b]!)) parent.set(b, a);
       else parent.set(a, b);
     };
+    const words = JSON.stringify([row.sessionId, helperPartitionOf(row), row.body.trim()]);
+    if (client && FOUND_IN_FILE.test(client)) found.push(i);
+    else if (client?.startsWith("lens:nexus:")) sent.set(words, [...sent.get(words) ?? [], i]);
     if (client) bind("client", client);
     if (message?.startsWith("pact_u_")) bind("record", message);
     if (pact?.fileIdentity) bind("position", JSON.stringify([pact.fileIdentity, pact.revision, pact.ordinal]));
+  }
+  const copied = new Set<number>();
+  for (const index of found) {
+    const row = rows[index]!;
+    if (parent.has(index) || !row.body.trim()) continue;
+    const away = (other: number) => Math.abs(rows[other]!.when - row.when);
+    const original = (sent.get(JSON.stringify([row.sessionId, helperPartitionOf(row), row.body.trim()])) ?? [])
+      .map(root).filter((other) => other !== index && !copied.has(other) && away(other) <= SAME_TURN_MS).sort((a, b) => away(a) - away(b))[0];
+    if (original === undefined) continue;
+    copied.add(original);
+    parent.set(index, original);
   }
   if (!parent.size) return rows;
   // Preserve the client correlation even when only the live copy carried it.

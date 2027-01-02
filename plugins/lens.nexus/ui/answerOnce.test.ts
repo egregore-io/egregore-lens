@@ -203,3 +203,16 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);
 });
+
+it("draws a sent message once when the program's file brings it again under its own ID", () => {
+  const input = (key: string, clientMessageId: string, when: number, more: Partial<NexusConversationRow> = {}) => ({
+    key, author: "operator", authorKind: "operator", sessionId: "s_1", mine: true, when, body: "Look at this", clientMessageId, rowSource: "pact", ...more,
+  }) as NexusConversationRow;
+  const answer = input("answer", "", 11_000, { mine: false, body: "Done." });
+  const keys = (rows: NexusConversationRow[]) => inputsOnce(rows).map((one) => one.key);
+  const outgoing = input("outgoing", "lens:nexus:planner:a", 1_000, { rowSource: undefined, outgoingStatus: "sent" });
+  expect(keys([outgoing, answer, input("file", "agy_user:1", 16_000, { rowSource: "live" })])).toEqual(["outgoing", "answer"]);
+  // Sent twice and found twice: two. Typed in the program itself, once more or much later: it stays.
+  expect(keys([input("one", "lens:nexus:planner:a", 1_000), input("file", "claude_user:1", 2_000), input("two", "lens:nexus:planner:b", 20_000),
+    input("file-2", "claude_user:2", 21_000), input("typed", "claude_user:3", 22_000), input("later", "claude_user:4", 90_000)])).toEqual(["one", "two", "typed", "later"]);
+});

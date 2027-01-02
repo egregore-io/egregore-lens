@@ -37,6 +37,8 @@ export function HarnessChoices({ kind, setKind, choices = HARNESSES }: {
   kind: LaunchableHarness;
   setKind(kind: LaunchableHarness): void;
 }) {
+  const selectedIdx = choices.indexOf(kind);
+  const tabbableIdx = selectedIdx >= 0 ? selectedIdx : 0;
   return (
     <div
       className="nx-newagent-chips"
@@ -44,12 +46,16 @@ export function HarnessChoices({ kind, setKind, choices = HARNESSES }: {
       aria-label="Harness"
       onKeyDown={(event) => {
         if (!choices.length) return;
-        const currentIndex = Math.max(0, choices.indexOf(kind));
+        const radios = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+        );
+        const focusedIndex = radios.indexOf(document.activeElement as HTMLButtonElement);
+        const baseIndex = focusedIndex >= 0 ? focusedIndex : tabbableIdx;
         let nextIndex = -1;
         if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-          nextIndex = (currentIndex + 1) % choices.length;
+          nextIndex = (baseIndex + 1) % choices.length;
         } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-          nextIndex = (currentIndex - 1 + choices.length) % choices.length;
+          nextIndex = (baseIndex - 1 + choices.length) % choices.length;
         } else if (event.key === "Home") {
           nextIndex = 0;
         } else if (event.key === "End") {
@@ -58,17 +64,16 @@ export function HarnessChoices({ kind, setKind, choices = HARNESSES }: {
         if (nextIndex < 0) return;
         event.preventDefault();
         setKind(choices[nextIndex]!);
-        const radios = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
         radios[nextIndex]?.focus();
       }}
     >
-      {choices.map((harness) => (
+      {choices.map((harness, index) => (
         <button
           key={harness}
           type="button"
           role="radio"
           aria-checked={kind === harness}
-          tabIndex={kind === harness ? 0 : -1}
+          tabIndex={index === tabbableIdx ? 0 : -1}
           className="nx-newagent-chip"
           data-on={kind === harness}
           onClick={() => setKind(harness)}

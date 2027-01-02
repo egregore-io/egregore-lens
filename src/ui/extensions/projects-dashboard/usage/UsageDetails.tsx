@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Bell, BellOff, Clock3, Eye, RefreshCw, SlidersHorizontal } from "lucide-react";
 import type { ResetOutcome, UsageAccount, UsageProvider } from "@/ports/usage/UsagePort";
 import { Button } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns/layout";
 import { amount, duration, localLabel, profileName, profiles, readingStatus, tone, weeklyWarning, type UsageData } from "./usagePresentation";
 import { UsageAllowanceBars } from "./UsageAllowanceBars";
 
@@ -156,7 +157,9 @@ export function UsageDetails({ usage, now }: { usage: UsageData; now: number }) 
   return <div className="usage-details">
     <div className="usage-top"><Thresholds usage={usage} /><AgentAlerts usage={usage} now={now} /></div>
     {(usage.error || refreshError) && <p role="alert">{usage.error || "Could not refresh usage."}</p>}
-    {usage.loading && !usage.accounts.length && <p role="status">Checking usage…</p>}
+    {usage.loading && !usage.accounts.length && !usage.error && (
+      <PageComing shape="cards" label="Checking usage…" />
+    )}
     {(Object.keys(profiles) as UsageProvider[]).map(provider =>
       <VendorDetails key={provider} provider={provider} usage={usage} now={now} onCheckError={setRefreshError} />)}
   </div>;

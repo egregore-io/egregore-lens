@@ -305,4 +305,31 @@ describe("AgentsGrid live compaction badge", () => {
       "Frontend Craft",
     );
   });
+
+  it("shows card-shaped loading state while empty and marks offline empty state with offline tone", () => {
+    const { ui, snapshot, setSnapshot } = makeGridHarness();
+    act(() => {
+      setSnapshot({ ...snapshot, members: [], loading: true });
+    });
+
+    const { rerender } = render(<AgentsGrid ui={ui} />);
+    const loadingStatus = screen.getByRole("status");
+    expect(loadingStatus.getAttribute("aria-busy")).toBe("true");
+    expect(loadingStatus.getAttribute("data-shape")).toBe("cards");
+    expect(loadingStatus.textContent).toContain("Loading agents…");
+
+    act(() => {
+      setSnapshot({
+        ...snapshot,
+        members: [],
+        loading: false,
+        gatewayOffline: true,
+        status: { configured: true, connected: false, gatewayUrl: "http://127.0.0.1:4100" },
+      });
+    });
+    rerender(<AgentsGrid ui={ui} />);
+    const offlineStatus = screen.getByRole("status");
+    expect(offlineStatus.getAttribute("data-tone")).toBe("offline");
+    expect(offlineStatus.textContent).toContain("Nexus is offline");
+  });
 });

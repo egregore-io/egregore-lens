@@ -485,4 +485,20 @@ describe("in a theme that draws the page", () => {
     expect(letters()).toHaveLength(3);
     expect(letters()[0].getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("renders row-shaped loading placeholders while comment threads are loading", () => {
+    render(
+      <ProjectCommentThreads
+        projectId="p1"
+        rows={null}
+        unavailable={false}
+        decisions={noDecisions()}
+        onOpen={vi.fn()}
+      />,
+    );
+    const status = screen.getByRole("status");
+    expect(status.getAttribute("aria-busy")).toBe("true");
+    expect(status.getAttribute("data-shape")).toBe("rows");
+    expect(status.textContent).toContain("Loading comment threads…");
+  });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Gauge, KeyRound, Pencil, Route, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { PageComing } from "@/ui/design/patterns/layout";
 import { humanErrorMessage } from "@/lib/humanErrors";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
 import { parseActiveProviderAgentsResult, useUsage, type ActiveProviderAgent, type UsageProvider } from "@/ports/usage/UsagePort";
@@ -215,8 +216,10 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
 }
 
 function Accounts({usage, now}: {usage: UsageData; now: number}) {
+  if (usage.loading && !usage.accounts.length && !usage.error) {
+    return <PageComing shape="cards" label="Loading accounts…" />;
+  }
   return <>{usage.error && <p role="alert">{usage.error}</p>}
-    {usage.loading && !usage.accounts.length && <p role="status">Loading accounts…</p>}
     {(Object.keys(profiles) as UsageProvider[]).map(provider =>
       <VendorAccounts key={provider} provider={provider} usage={usage} now={now} />)}
   </>;

@@ -920,4 +920,26 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
     expect(document.querySelector(".usage-page.is-solo")).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "CLI Manager sections" })).toBeNull();
   });
+
+  it("renders card-shaped placeholders while accounts and usage load without flashing empty vendor sections", () => {
+    usage.accounts = [];
+    usage.loading = true;
+    usage.error = null;
+    try {
+      const { rerender } = render(<CliProxyPage section="accounts" onSection={vi.fn()} />);
+      const accountsStatus = screen.getByRole("status");
+      expect(accountsStatus.getAttribute("aria-busy")).toBe("true");
+      expect(accountsStatus.getAttribute("data-shape")).toBe("cards");
+      expect(accountsStatus.textContent).toContain("Loading accounts…");
+      expect(screen.queryByRole("region", { name: "Claude" })).toBeNull();
+
+      rerender(<CliProxyPage section="usage" onSection={vi.fn()} />);
+      const usageStatus = screen.getByRole("status");
+      expect(usageStatus.getAttribute("aria-busy")).toBe("true");
+      expect(usageStatus.getAttribute("data-shape")).toBe("cards");
+      expect(usageStatus.textContent).toContain("Checking usage…");
+    } finally {
+      usage.loading = false;
+    }
+  });
 });

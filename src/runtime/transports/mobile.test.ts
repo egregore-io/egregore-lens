@@ -511,7 +511,7 @@ describe("mobile transport", () => {
     expect(lanes(second)).toHaveLength(2);
     expect(gaps).toEqual(["chat"]);
     second.close();
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(1000);
     const third = Socket.instances[2];
     third.open();
     expect(lanes(third).map(f => (f.args as { lane: string }).lane)).toEqual(["chat", "side"]);
@@ -628,7 +628,7 @@ describe("mobile transport", () => {
     await vi.advanceTimersByTimeAsync(6000);
     expect(Socket.instances).toHaveLength(1);
     tab.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(6000);
+    await vi.advanceTimersByTimeAsync(3000);
     expect(Socket.instances).toHaveLength(2);
   });
 
@@ -750,6 +750,22 @@ describe("mobile transport", () => {
     expect(mobile.isMobileAuthRequired()).toBe(false);
     Socket.instances[Socket.instances.length - 1].open();
     expect(mobile.getMobileConnectionStatus()).toBe("connected");
+  });
+
+  it("hears a refusal whose close event comes after the handshake deadline", async () => {
+    const cache = await import("@/lib/phoneCache");
+    const cleared = vi.spyOn(cache, "wipePhoneCache");
+    void mobile.installMobileTransport();
+    const first = Socket.instances[0]!;
+    await vi.advanceTimersByTimeAsync(3500);
+    first.readyState = 2;
+    await vi.advanceTimersByTimeAsync(1000);
+    first.close(4403);
+    expect(mobile.isMobileAuthRequired()).toBe(true);
+    expect(mobile.getMobileConnectionStatus()).toBe("disconnected");
+    expect(cleared).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(Socket.instances).toHaveLength(1);
   });
 
   it("matches replies by id, preserves typed errors and rejects plain errors", async () => {
@@ -1099,9 +1115,10 @@ describe("mobile transport", () => {
     await expect(call).rejects.toThrow("Title is required");
   });
 
-  it("backs off 1s -> 2s -> 4s … capped at 30s, recovers when the relay returns, and resets on success", async () => {
+  it("backs off 1s -> 2s -> 4s … capped at 30s in the background, recovers when the relay returns, and resets on success", async () => {
     expect(mobile.MOBILE_RETRY_BASE_MS).toBe(1000);
     expect(mobile.MOBILE_RETRY_CAP_MS).toBe(30_000);
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "hidden" }));
     const initial = await connect();
 
     initial.close(1006);
@@ -1138,6 +1155,29 @@ describe("mobile transport", () => {
     expect(Socket.instances).toHaveLength(beforeResetRetry);
     await vi.advanceTimersByTimeAsync(1);
     expect(Socket.instances).toHaveLength(beforeResetRetry + 1);
+  });
+
+  it("is back soon after a network change that leaves the first tries hanging, while somebody looks", async () => {
+    const connection = new EventTarget();
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+    vi.stubGlobal("navigator", { connection });
+    const old = await connect();
+    // A dead line answers nothing and holds back its close event.
+    vi.spyOn(Socket.prototype, "close").mockImplementation(() => {});
+    connection.dispatchEvent(new Event("change"));
+    expect(old.sent).toEqual([{ type: "ping" }]);
+    await vi.advanceTimersByTimeAsync(4500);
+    const began = Date.now();
+    expect(Socket.instances).toHaveLength(2);
+    const startedAfter: number[] = [0];
+    while (Date.now() - began < 40_000) {
+      const before = Socket.instances.length;
+      await vi.advanceTimersByTimeAsync(500);
+      if (Socket.instances.length > before) startedAfter.push(Date.now() - began);
+    }
+    expect(startedAfter).toEqual([0, 5000, 11_000, 21_000, 36_000]);
+    Socket.instances.at(-1)!.open();
+    expect(mobile.getMobileConnectionStatus()).toBe("connected");
   });
 
   it("jitters each delay by at most 20% and never past the 30s cap", () => {

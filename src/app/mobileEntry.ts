@@ -21,22 +21,22 @@ function clockTime(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+const LOST_CONNECTION = "Your phone lost its connection, trying again";
+
 /** the plain connection state the phone shows. */
-export function connectionText(detail: MobileConnectionDetail, now = Date.now()): string {
+export function connectionText(detail: MobileConnectionDetail): string {
   if (detail.status === "connected") return "Connected";
   const since = detail.disconnectedAt === undefined ? "" : clockTime(detail.disconnectedAt);
   if (detail.status === "disconnected" || detail.offline) {
     return since ? `Disconnected since ${since}` : "Disconnected";
   }
   if (detail.status === "connecting") return "Connecting…";
-  if (detail.nextRetryAt === undefined) return "Reconnecting (trying now)";
-  const seconds = Math.max(1, Math.ceil((detail.nextRetryAt - now) / 1000));
-  return `Reconnecting (next try in ${seconds}s)`;
+  return LOST_CONNECTION;
 }
 
 /** What the person reads when something has not opened for a while. */
 export function slowLoadingText(detail: MobileConnectionDetail): string {
-  return detail.status === "reconnecting" ? "The line was cut. Lens is trying again." : "The connection is slow. Lens is still loading.";
+  return detail.status === "reconnecting" ? LOST_CONNECTION : "The connection is slow. Lens is still loading.";
 }
 
 function b64urlToBytes(input: string): Uint8Array {
@@ -217,7 +217,6 @@ export function connectWorkbench() {
   document.body.prepend(bar);
   let lastStatus = getMobileConnectionDetail().status;
   let connectedUntil = 0;
-  let ticker: ReturnType<typeof setInterval> | undefined;
   let connectedTimer: ReturnType<typeof setTimeout> | undefined;
   function render() {
     const detail = getMobileConnectionDetail();
@@ -237,13 +236,6 @@ export function connectWorkbench() {
     bar.dataset.slow = String(slow);
     bar.dataset.state = status;
     bar.dataset.offline = String(detail.offline);
-    // The countdown ticks only while it is on screen.
-    if (reconnecting && detail.nextRetryAt !== undefined) {
-      ticker ??= setInterval(render, 1000);
-    } else if (ticker !== undefined) {
-      clearInterval(ticker);
-      ticker = undefined;
-    }
     unlock.hidden = !(stopped && auth);
     retry.hidden = !stopped || auth;
     enter.hidden = !stopped || (auth && !unlockFailed);

@@ -157,6 +157,7 @@ export function PdfInlineAskPopover({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
+      if (isImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       closeAndRestoreFocus();

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   ChevronDown,
   Columns2,
@@ -60,6 +60,7 @@ export function PreviewPlacementMenu({
   onSelect,
 }: PreviewPlacementMenuProps) {
   const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const autoSideLabel = activeChatSide === "left" ? "Right" : "Left";
   const label = previewPlacementLabel(mode, resolvedSide, livePlacement);
   const effective = livePlacement ?? (mode === "auto" ? resolvedSide : mode);
@@ -113,11 +114,41 @@ export function PreviewPlacementMenu({
         align="end"
         className="lens-preview-placement-popover"
         sideOffset={5}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          const menu = menuRef.current;
+          if (!menu) return;
+          const target =
+            menu.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]:not(:disabled)') ??
+            menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)');
+          target?.focus();
+        }}
       >
         <div
+          ref={menuRef}
           className="lens-preview-placement-menu"
           role="menu"
           aria-label="Preview placement"
+          onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
+            );
+            if (items.length === 0) return;
+            const current = items.indexOf(document.activeElement as HTMLButtonElement);
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              items[(current + 1 + items.length) % items.length]?.focus();
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              items[(current - 1 + items.length) % items.length]?.focus();
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              items[0]?.focus();
+            } else if (event.key === "End") {
+              event.preventDefault();
+              items[items.length - 1]?.focus();
+            }
+          }}
         >
           <span className="lens-preview-placement-heading">
             Preview placement

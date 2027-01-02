@@ -161,7 +161,6 @@ function copiesIn(filed: readonly string[], seen: readonly string[]): boolean[] 
 
 /** What was compared before. A chat is drawn many times while an answer comes, and its older answers stay as they are. */
 const compared = new Map<string, Readonly<{ filed: readonly string[]; seen: readonly string[]; copies: readonly boolean[] }>>();
-const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((text, at) => text === b[at]);
 
 /** The proxy and the program's file may begin the same turn this far apart. */
 const SAME_TURN_MS = 30_000;
@@ -170,25 +169,41 @@ const FOUND_IN_FILE = /^(?:claude|codex|agy)_user[:_]/;
 const sideOf = (row: NexusConversationRow) =>
   row.bridgeTurnId?.startsWith("seen-turn-") ? "seen" : row.bridgeTurnId?.startsWith("turn_") ? "filed" : null;
 
-type SavedTurn = { id: string; lane: string; began: number; asked: string[]; calls: Set<string>; said: NexusConversationRow[] };
+const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((text, at) => text === b[at]);
 
-/** What was decided before about two turns, by their IDs and how much of them there was. */
-const decided = new Map<string, boolean>();
+type SavedTurn = { id: string; lane: string; began: number; sent: string[]; asked: string[]; calls: string[]; said: string[] };
 
-/** Whether two saved turns are one: the same question, or the same step or long answer. */
-function isSameTurn(filed: SavedTurn, seen: SavedTurn): boolean {
-  const key = [filed, seen].map((turn) => [turn.id, turn.asked.length, turn.calls.size, turn.said.length].join()).join(" ");
-  let same = decided.get(key);
-  if (same === undefined) {
-    const [asked, wrapped] = [filed, seen].map((turn) => turn.asked.join(" ").replace(/\s+/g, " ").trim()) as [string, string];
-    const long = (turn: SavedTurn) => turn.said.map(words).filter((text) => text.length >= LONG_ENOUGH);
-    const texts = new Set(long(seen));
-    // The proxy sees the question with what the program wrapped around it.
-    same = (asked !== "" && wrapped !== "" && (wrapped.includes(asked) || asked.includes(wrapped))) ||
-      [...filed.calls].some((call) => seen.calls.has(call)) || long(filed).some((text) => texts.has(text));
-    if (decided.size > 2000) decided.clear();
-    decided.set(key, same);
+/** What was decided before about two turns, and from which contents. */
+const decided = new Map<string, Readonly<{ from: readonly string[]; same: boolean }>>();
+
+/** The proxy sees a question as it is, or on lines or between marks of its own in what the program wrapped around it. */
+function wraps(whole: string, question: string): boolean {
+  for (let at = whole.indexOf(question); at >= 0; at = whole.indexOf(question, at + 1)) {
+    const before = whole.slice(Math.max(0, at - 20), at).replace(/[ \t]+$/, "");
+    const after = whole.slice(at + question.length, at + question.length + 20).replace(/^[ \t]+/, "");
+    if ((at === 0 || /[>\n]$/.test(before)) && (!after || /^[<\n]/.test(after))) return true;
   }
+  return false;
+}
+
+/** The messages a question brings from Nexus. Each copy writes what stands around them in its own way. */
+const broughtByNexus = (question: string) => [...question.matchAll(/<nexus (?:[^<>]*? )?id="([^"]+)"/g)].map((found) => found[1]!);
+
+/** Whether two saved turns are one: the same question, or the same step or long answer. Two messages sent from Lens are two. */
+function isSameTurn(filed: SavedTurn, seen: SavedTurn): boolean {
+  const from = [filed, seen].flatMap((turn) => [turn.sent, turn.asked, turn.calls, turn.said].flatMap((part) => [String(part.length), ...part]));
+  const key = `${filed.id} ${seen.id}`;
+  const known = decided.get(key);
+  if (known && sameTexts(known.from, from)) return known.same;
+  const [asked, whole] = [filed, seen].map((turn) => turn.asked.join("\n").replace(/\r\n?/g, "\n").trim()) as [string, string];
+  const long = (turn: SavedTurn) => turn.said.map((text) => text.trim()).filter((text) => text.length >= LONG_ENOUGH);
+  const texts = new Set(long(seen));
+  const otherSend = filed.sent.length > 0 && seen.sent.length > 0 && !filed.sent.some((id) => seen.sent.includes(id));
+  const brought = new Set(broughtByNexus(whole));
+  const same = !otherSend && ((asked !== "" && wraps(whole, asked)) || broughtByNexus(asked).some((id) => brought.has(id)) ||
+    filed.calls.some((call) => seen.calls.includes(call)) || long(filed).some((text) => texts.has(text)));
+  if (decided.size > 2000) decided.clear();
+  decided.set(key, { from, same });
   return same;
 }
 
@@ -200,11 +215,14 @@ function sameTurns(rows: readonly NexusConversationRow[]): Map<string, string> {
     if (!side || !saved(row)) continue;
     const id = row.bridgeTurnId!;
     let turn = turns[side].get(id);
-    if (!turn) turns[side].set(id, turn = { id, lane: helperPartitionOf(row), began: row.when, asked: [], calls: new Set(), said: [] });
+    if (!turn) turns[side].set(id, turn = { id, lane: helperPartitionOf(row), began: row.when, sent: [], asked: [], calls: [], said: [] });
     turn.began = Math.min(turn.began, row.when);
-    if (row.tool) turn.calls.add(row.tool.id);
-    else if (row.mine) turn.asked.push(row.body);
-    else turn.said.push(row);
+    if (row.tool) turn.calls.push(row.tool.id);
+    else if (!row.mine) turn.said.push(words(row));
+    else {
+      turn.asked.push(row.body);
+      if (row.clientMessageId && !FOUND_IN_FILE.test(row.clientMessageId)) turn.sent.push(row.clientMessageId);
+    }
   }
   const pairs = new Map<string, string>();
   const seenTurns = [...turns.seen.values()];

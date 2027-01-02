@@ -189,6 +189,17 @@ it("draws an answer once when the proxy and the program's file both recorded it"
     .toEqual(["sent-1", "wrapped-1", "seen-reply-1", "sent-2", "wrapped-2", "seen-reply-2"]);
   const [sent, reply] = pair(3, 1_000);
   const other = [sent!, reply!, asked("else", "seen-turn-4", "Done?", 11_000), row("else-reply", "seen-turn-4", "Yes.", { when: 12_000 })];
+  const brought = (key: string, turn: string, when: number, head: string) =>
+    row(key, turn, `<nexus-batch${head}><nexus id="m_1" from="reviewer">Look</nexus></nexus-batch>`, { mine: true, when });
+  expect(recordedOnce([brought("batch", "turn_6", 1_000, ' n="1"'), row("ok", "turn_6", "Fine.", { when: 9_000 }),
+    brought("batch-2", "seen-turn-6", 8_000, ""), row("seen-ok", "seen-turn-6", "Fine.", { when: 9_000 })]).map((one) => one.key))
+    .toEqual(["batch", "batch-2", "seen-ok"]);
+  // Two short questions sent one after the other, each recorded on one side only.
+  const twoSends = (second: string, ids: readonly (string | undefined)[]) => [
+    row("go", "seen-turn-5", "Go", { mine: true, when: 1_000, clientMessageId: ids[0] }), row("yes", "seen-turn-5", "Yes.", { when: 2_000 }),
+    row("go-2", "turn_5", second, { mine: true, when: 9_000, clientMessageId: ids[1] }), row("yes-2", "turn_5", "Yes.", { when: 10_000 }),
+  ];
+  const sends = [["Go", ["lens:nexus:x:a", "lens:nexus:x:b"]], ["Go ahead", ["lens:nexus:x:a", "lens:nexus:x:b"]], ["Go ahead", []], ["G", []]] as const;
   const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
   const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
   const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];
@@ -198,7 +209,7 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const indented = [row("outside", "seen-turn-ef4e6ad7", code[0]!), row("inside", "turn_8eb181bb", code[1]!)];
   const branched = [row("if", "seen-turn-ef4e6ad7", "if ready:\n    send()"), row("after", "seen-turn-ef4e6ad7", "close()"),
     row("within", "turn_8eb181bb", "if ready:\n    send()\n    close()")];
-  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, branched, other]) {
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, branched, other, ...sends.map(([second, ids]) => twoSends(second, ids))]) {
     expect(recordedOnce(rows)).toBe(rows);
   }
   expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);

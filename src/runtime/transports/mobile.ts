@@ -90,6 +90,13 @@ export function mobileRetryDelay(attempt: number, random: () => number = Math.ra
   const jittered = base * (1 + (random() * 2 - 1) * RETRY_JITTER);
   return Math.round(Math.min(MOBILE_RETRY_CAP_MS, Math.max(MOBILE_RETRY_BASE_MS * (1 - RETRY_JITTER), jittered)));
 }
+/** Somebody who looks at the phone never waits longer than this for the next try. */
+const WATCHED_RETRY_CAP_MS = 5000;
+/** A working line answers within a second. Right after the phone changed networks a try can hang without an end,
+ * so the first tries give up early and make room for the next. A line that is only slow gets the full time later. */
+const WATCHED_HANDSHAKE_MS = [4000, 4000, 6000];
+const HANDSHAKE_MS = 10_000;
+const handshakeTime = () => (pageHidden() ? undefined : WATCHED_HANDSHAKE_MS[attempts]) ?? HANDSHAKE_MS;
 const PROBE_TIMEOUT_MS = 4500;
 const FOREGROUND_STALE_MS = 1000;
 let lastInboundAt = 0;
@@ -903,7 +910,7 @@ function disconnect(code: number, cause: CloseCause = "socket", wasClean = false
     publish("disconnected");
     return;
   }
-  const delay = mobileRetryDelay(attempts);
+  const delay = Math.min(mobileRetryDelay(attempts), pageHidden() ? MOBILE_RETRY_CAP_MS : WATCHED_RETRY_CAP_MS);
   attempts += 1;
   reportRendererFailure(
     "mobile.socket.disconnected",
@@ -940,15 +947,18 @@ function connect() {
   socket = current;
   const trace = { connectionId: connectionId(), startedAt: Date.now(), backgrounded: pageHidden(), networkChanged: false };
   socketTrace = trace;
+  const handshakeMs = handshakeTime();
   const deadline = setTimeout(() => {
     reportRendererFailure(
       "mobile.socket.handshake_timeout",
       "lens.runtime.mobile",
-      "mobile WebSocket handshake timed out after 10000ms",
+      `mobile WebSocket handshake timed out after ${handshakeMs}ms`,
       { level: "error", details: { connectionId: trace.connectionId } },
     );
+    // A dead line can hold back the close event as well: do not wait for it.
+    if (socket === current) disconnect(1006);
     current.close();
-  }, 10_000);
+  }, handshakeMs);
   current.onopen = () => {
     if (socket !== current) return;
     try {

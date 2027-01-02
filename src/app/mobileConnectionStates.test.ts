@@ -21,16 +21,13 @@ describe("the phone says plainly whether it is connected", () => {
     const now = Date.now();
     const base = { offline: false, refused: false };
     expect(connectionText({ ...base, status: "connected" })).toBe("Connected");
-    expect(connectionText({ ...base, status: "reconnecting", disconnectedAt: now, nextRetryAt: now + 4000 }, now))
-      .toBe("Reconnecting (next try in 4s)");
-    expect(connectionText({ ...base, status: "reconnecting", disconnectedAt: now, nextRetryAt: now + 1 }, now))
-      .toBe("Reconnecting (next try in 1s)");
-    expect(connectionText({ ...base, status: "reconnecting", disconnectedAt: now }, now)).toBe("Reconnecting (trying now)");
+    expect(connectionText({ ...base, status: "reconnecting", disconnectedAt: now, nextRetryAt: now + 4000 })).toBe("Your phone lost its connection, trying again");
+    expect(connectionText({ ...base, status: "reconnecting", disconnectedAt: now })).toBe("Your phone lost its connection, trying again");
     const clock = new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    expect(connectionText({ ...base, status: "disconnected", refused: true, disconnectedAt: now }, now))
+    expect(connectionText({ ...base, status: "disconnected", refused: true, disconnectedAt: now }))
       .toBe(`Disconnected since ${clock}`);
     // No network: Disconnected, even while the transport keeps its retry schedule.
-    expect(connectionText({ ...base, status: "reconnecting", offline: true, disconnectedAt: now, nextRetryAt: now + 8000 }, now))
+    expect(connectionText({ ...base, status: "reconnecting", offline: true, disconnectedAt: now, nextRetryAt: now + 8000 }))
       .toBe(`Disconnected since ${clock}`);
   });
 
@@ -40,10 +37,10 @@ describe("the phone says plainly whether it is connected", () => {
     const base = { offline: false, refused: false };
     expect(slowLoadingText({ ...base, status: "connected" })).toBe("The connection is slow. Lens is still loading.");
     expect(slowLoadingText({ ...base, status: "connecting" })).toBe("The connection is slow. Lens is still loading.");
-    expect(slowLoadingText({ ...base, status: "reconnecting" })).toBe("The line was cut. Lens is trying again.");
+    expect(slowLoadingText({ ...base, status: "reconnecting" })).toBe("Your phone lost its connection, trying again");
   });
 
-  it("counts down to the next try, then says Connected and gets out of the way", async () => {
+  it("says that it tries again, then says Connected and gets out of the way", async () => {
     let detail: MobileConnectionDetail = { status: "connecting", offline: false, refused: false };
     const listeners = new Set<() => void>();
     const set = (next: MobileConnectionDetail) => {
@@ -74,11 +71,7 @@ describe("the phone says plainly whether it is connected", () => {
     const droppedAt = Date.now();
     set({ status: "reconnecting", disconnectedAt: droppedAt, nextRetryAt: droppedAt + 8000, offline: false, refused: false });
     expect(bar.hidden).toBe(false);
-    expect(message.textContent).toBe("Reconnecting (next try in 8s)");
-    vi.advanceTimersByTime(3000);
-    expect(message.textContent).toBe("Reconnecting (next try in 5s)");
-    vi.advanceTimersByTime(4000);
-    expect(message.textContent).toBe("Reconnecting (next try in 1s)");
+    expect(message.textContent).toBe("Your phone lost its connection, trying again");
 
     set({ status: "reconnecting", disconnectedAt: droppedAt, offline: true, refused: false });
     expect(bar.dataset.offline).toBe("true");

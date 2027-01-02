@@ -55,7 +55,7 @@ describe("phone Reconnecting… indicator and open chat resume", () => {
     expect(bar!.hidden).toBe(false);
     expect(bar!.dataset.state).toBe("reconnecting");
     expect(message.hidden).toBe(false);
-    expect(message.textContent).toBe("Reconnecting (trying now)");
+    expect(message.textContent).toBe("Your phone lost its connection, trying again");
 
     // on reconnect it says Connected briefly, then hides.
     setStatus("connected");

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useDeferredValue, useMemo, type ReactNode } from "react";
 import { ArrowRight, ChevronLeft, Pin } from "lucide-react";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
 import { ClothBackdrop, SoftScroll } from "@/ui/design/patterns";
@@ -62,7 +62,8 @@ export function ProjectsRoom({
       side="top" align="start" testId="projects-home-subagents" />,
   };
   usePublishProjectsRoom(paneId, room);
-  const listed = useProjectsRoomShown(paneId);
+  // When somebody goes to another page this one stands until that one is built, and keeps its head as it was.
+  const listed = useDeferredValue(useProjectsRoomShown(paneId));
 
   const phone = usePhoneLayout();
   const themed = useDrawnByTheme("projects");
@@ -123,7 +124,7 @@ function Today({ menu, sentence, unread, matters, needs, cards, shown, working, 
     still.length ? ` ${sentenceCase(counted(still.length, "thing stands", "things stand"))} still.` : "",
   ].join("");
   const facts = <WorkFacts counts={{ blocked: sum("blocked"), review: sum("review"), progress: sum("progress") }} />;
-  return <TodayPlace {...{ sentence, line, matters, working, still, openStill, now }} cards={shown} choose={showProject} parts={{ Menu: menu, Facts: facts, Needs: needs }}>
+  return <TodayPlace reading={unread} {...{ sentence, line, matters, working, still, openStill, now }} cards={shown} choose={showProject} parts={{ Menu: menu, Facts: facts, Needs: needs }}>
     <div className="projects-today" data-calm={!matters || undefined}>
       <header>
         {menu}

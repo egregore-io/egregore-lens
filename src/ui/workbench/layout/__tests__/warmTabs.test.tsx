@@ -508,7 +508,7 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
 
   it("draws a chat once when its tab is opened", async () => {
     const ids = createIdFactory();
-    const chat = (title: string): SurfaceOpenInput => ({ kind: "extension", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", presentation: "chat", title, params: { title } });
+    const chat = (title: string): SurfaceOpenInput => ({ kind: "chat", title, sessionId: title });
     let state = openTab(createDefaultLayout(ids), chat("One"), ids, { target: "current" }).state;
     state = openTab(state, chat("Two"), ids, { target: "current" }).state;
     const drawn: string[] = [];

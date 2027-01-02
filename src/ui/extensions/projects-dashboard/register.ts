@@ -4,6 +4,7 @@ import {
   getOverlay,
   registerOverlay,
 } from "@/ui/workbench/overlays/overlayRegistry";
+import { pageReadyAhead } from "@/ui/workbench/layout/pageReadyAhead";
 import { panePickerSourceFrom } from "@/ui/workbench/protocol/panePickerSource";
 import { PROJECTS_CENTER_TITLE } from "./projectsDashboardNavigation";
 import {
@@ -37,7 +38,7 @@ const ProjectsPreferencesSurface = lazyComponent(() =>
   import("./ProjectsPreferences").then((m) => ({ default: m.ProjectsPreferencesSurface })),
 );
 
-const ProjectDocumentSurface = lazyComponent(() =>
+const ProjectDocumentSurface = pageReadyAhead(() =>
   import("../project-wiki/ProjectDocumentSurface").then((m) => ({ default: m.ProjectDocumentSurface })),
 );
 const ProjectWikiSurface = lazyComponent(() =>
@@ -58,7 +59,7 @@ const ProjectCodingHeaderControls = lazyComponent(() =>
 const ProjectsHomeItemSurface = lazyComponent(() =>
   import("./ProjectsHomeItem").then((m) => ({ default: m.ProjectsHomeItemSurface })),
 );
-const ProjectsDashboardSurface = lazyComponent(() =>
+const ProjectsDashboardSurface = pageReadyAhead(() =>
   import("./ProjectsDashboardSurface").then((m) => ({ default: m.ProjectsDashboardSurface })),
 );
 const PageHistoryDoor = lazyComponent(() =>

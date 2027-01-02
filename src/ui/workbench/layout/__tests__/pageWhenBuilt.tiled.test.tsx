@@ -10,6 +10,7 @@ import { createIdFactory, type SurfaceInstance, type SurfaceOpenInput, type Work
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { usePageTurn } from "../pageTurn";
 import { TiledRegion } from "../TiledRegion";
+import { pageReadyAhead } from "../pageReadyAhead";
 
 const chatInput = (title: string): SurfaceOpenInput => ({
   kind: "extension",
@@ -201,4 +202,26 @@ it("lets a page begin to go with the press on another tab, and brings it back wh
   } finally {
     Reflect.deleteProperty(HTMLElement.prototype, "animate");
   }
+});
+
+it("draws a page whose code was fetched ahead at once, without its placeholder", async () => {
+  const quiet: (() => void)[] = [];
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => quiet.push(run));
+  const load = vi.fn(async () => ({ default: () => <p>Board</p> }));
+  const Page = pageReadyAhead(load, () => <p>Coming</p>);
+  const early = render(<Page />);
+  expect(early.container.textContent).toBe("Coming");
+  early.unmount();
+  quiet.splice(0).forEach((run) => run());
+  await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  await Promise.resolve();
+  const drawn: string[] = [];
+  const seen = new MutationObserver((changes) => changes.forEach((change) => change.addedNodes.forEach((node) => drawn.push(node.textContent ?? ""))));
+  const host = document.body.appendChild(document.createElement("div"));
+  seen.observe(host, { childList: true, subtree: true });
+  render(<Page />, { container: host });
+  await vi.waitFor(() => expect(host.textContent).toBe("Board"));
+  await Promise.resolve();
+  expect(drawn).not.toContain("Coming");
+  seen.disconnect();
 });

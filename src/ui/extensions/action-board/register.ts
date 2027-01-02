@@ -1,6 +1,7 @@
 import { createElement, Fragment, lazy, Suspense, type ComponentProps, type ComponentType, type FC } from "react";
 import { ClipboardList, ListTodo } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta, ProjectIntegrationContribution, RailPageFacts, RailPageSource } from "@/ports";
+import { pageReadyAhead } from "@/ui/workbench/layout/pageReadyAhead";
 import { panePickerSourceFrom } from "@/ui/workbench/protocol/panePickerSource";
 import { getOverlay, registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
 import { registerTicketReader } from "@/ui/workbench/protocol/ticketReader";
@@ -76,7 +77,7 @@ function ActionBoardRailSkeleton() {
   );
 }
 
-const ActionBoardRail = lazyComponent(
+const ActionBoardRail = pageReadyAhead(
   () => import("./ActionBoardRail").then((m) => ({ default: m.ActionBoardRail })),
   ActionBoardRailSkeleton,
 );
@@ -108,17 +109,17 @@ function ActionBoardTrackData({ children }: ProjectTrackDataProps) {
     createElement(LazyActionBoardTrackData, { children }),
   );
 }
-const ActionBoardSurface = lazyComponent(() =>
+const ActionBoardSurface = pageReadyAhead(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardSurface })),
 );
 const ActionBoardDetailSurface = lazyComponent(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardDetailSurface })),
 );
-const ActionBoardTaskSurface = lazyComponent(() =>
+const ActionBoardTaskSurface = pageReadyAhead(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardTaskSurface })),
 );
 const TicketTabSign = lazyComponent(() => import("./TicketTabSign"));
-const ActionBoardHeaderControls = lazyComponent(() =>
+const ActionBoardHeaderControls = pageReadyAhead(() =>
   import("./ActionBoardSurface").then((m) => ({ default: m.ActionBoardHeaderControls })),
 );
 const ActionBoardDecisionSurface = lazyComponent(() =>

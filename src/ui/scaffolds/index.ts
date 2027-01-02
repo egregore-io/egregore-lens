@@ -18,6 +18,7 @@ import {
   Wrench,
   Plus,
 } from "lucide-react";
+import { pageReadyAhead } from "@/ui/workbench/layout/pageReadyAhead";
 import { registerPaneContribution, type PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { WorkspaceLanding } from "@/ui/workbench/surfaces/WorkspaceLanding";
@@ -88,13 +89,13 @@ const ScaffoldsPane = lazyPane(
   () => import("@/ui/features/app-pages").then((m) => ({ default: m.ScaffoldsPane })),
   "Opening Scaffolds…",
 );
-const SettingsNavPane = lazyPane(
+const SettingsNavPane = pageReadyAhead(
   () => import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsNavPane })),
-  "Opening Settings…",
+  () => createElement(SurfacePending, { label: "Opening Settings…" }),
 );
-const SettingsPane = lazyPane(
+const SettingsPane = pageReadyAhead(
   () => import("@/ui/features/app-pages").then((m) => ({ default: m.SettingsPane })),
-  "Opening Settings…",
+  () => createElement(SurfacePending, { label: "Opening Settings…" }),
 );
 const InternalNotesSurface = lazyPane(
   () => import("./internal_notes/InternalNotesSurface").then((m) => ({ default: m.InternalNotesSurface })),
@@ -176,8 +177,8 @@ registerPaneContribution({
   Render: ProjectsRail,
 });
 
-const FilesSurface = lazy(() => import("@/ui/features/explorer/ExplorerSurface")
-  .then(module => ({ default: module.FilesSurface })));
+const FilesSurface = pageReadyAhead(() => import("@/ui/features/explorer/ExplorerSurface")
+  .then(module => ({ default: module.FilesSurface })), () => createElement(SurfacePending, { label: "Opening Files…" }));
 registerPaneContribution({
   id: FILES_SURFACE_ID,
   kind: "native",
@@ -195,9 +196,7 @@ registerPaneContribution({
   headerInset: "offset",
   detachable: true,
   instanceState: filesSurfaceState,
-  Render: props => createElement(Suspense, {
-    fallback: createElement(SurfacePending, { label: "Opening Files…" }),
-  }, createElement(FilesSurface, props)),
+  Render: FilesSurface,
 });
 
 registerPaneContribution({

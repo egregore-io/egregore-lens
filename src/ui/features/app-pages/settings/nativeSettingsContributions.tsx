@@ -1,5 +1,6 @@
 import { SurfacePending } from "@/ui/design/primitives/display/SurfacePending";
 import { createElement, lazy, Suspense, type ComponentType } from "react";
+import { pageReadyAhead } from "@/ui/workbench/layout/pageReadyAhead";
 import { egregoreChatEnabled } from "@/lib/buildFeatures";
 import { PREVIEW_BUILD } from "@/ui/features/editor/vimSettings";
 import { settingsRowId } from "./controls";
@@ -43,8 +44,9 @@ function lazySettingsPage(
 const YourProfilePage = lazySettingsPage(() =>
   import("./YourProfilePage").then((m) => ({ default: m.YourProfilePage })),
 );
-const AppearancePage = lazySettingsPage(() =>
+const AppearancePage = pageReadyAhead(() =>
   import("./AppearancePage").then((m) => ({ default: m.AppearancePage })),
+  () => <SurfacePending />,
 );
 const ArchivedChatsPage = lazySettingsPage(() =>
   import("./ArchivedChatsPage").then((m) => ({ default: m.ArchivedChatsPage })),

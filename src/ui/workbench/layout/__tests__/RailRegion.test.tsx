@@ -148,7 +148,7 @@ describe("RailRegion", () => {
     expect(markup).toContain('data-pane="outline"');
   });
 
-  it("keeps a single roving tab stop and restores focus to a surviving tab after Delete close", () => {
+  it("keeps a single roving tab stop and restores focus to the committed active tab after Delete and Backspace", () => {
     function Harness() {
       const [panes, setPanes] = useState([
         { surfaceId: "files", title: "Files", closable: true },
@@ -175,7 +175,7 @@ describe("RailRegion", () => {
           closePane: (id) => {
             setPanes((prev) => {
               const next = prev.filter((pane) => pane.surfaceId !== id);
-              if (activePaneId === id && next[0]) setActivePaneId(next[0].surfaceId);
+              setActivePaneId((current) => (current === id ? next[0]?.surfaceId ?? "" : current));
               return next;
             });
           },
@@ -189,8 +189,19 @@ describe("RailRegion", () => {
     expect(tabs.map((tab) => tab.tabIndex)).toEqual([-1, 0, -1]);
     tabs[1]!.focus();
     fireEvent.keyDown(tabs[1]!, { key: "Delete" });
-    const remaining = view.getAllByRole("tab");
-    expect(remaining).toHaveLength(2);
-    expect(document.activeElement).toBe(remaining[1]);
+    const afterDelete = view.getAllByRole("tab");
+    expect(afterDelete).toHaveLength(2);
+    // Committed active pane is Files (index 0): focus, aria-selected, and tabIndex must agree.
+    expect(afterDelete[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(afterDelete[0]!.tabIndex).toBe(0);
+    expect(afterDelete[1]!.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(afterDelete[0]);
+
+    fireEvent.keyDown(afterDelete[0]!, { key: "Backspace" });
+    const afterBackspace = view.getAllByRole("tab");
+    expect(afterBackspace).toHaveLength(1);
+    expect(afterBackspace[0]!.getAttribute("aria-selected")).toBe("true");
+    expect(afterBackspace[0]!.tabIndex).toBe(0);
+    expect(document.activeElement).toBe(afterBackspace[0]);
   });
 });

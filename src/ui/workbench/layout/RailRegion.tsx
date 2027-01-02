@@ -97,21 +97,21 @@ function RailTabsComposition({
   const showTabs =
     contract.chrome.controls === "tabs" && composition.paneChrome === "tabs";
   const tabRefs = useRef(new Map<string, HTMLButtonElement | null>());
-  const pendingFocusId = useRef<string | null>(null);
+  const closedFocusRef = useRef<string | null>(null);
+  const activeId = railPaneId(activePane);
 
   useEffect(() => {
-    const nextId = pendingFocusId.current;
-    if (!nextId) return;
-    pendingFocusId.current = null;
-    tabRefs.current.get(nextId)?.focus();
-  });
+    const closedId = closedFocusRef.current;
+    if (!closedId) return;
+    if (composition.panes.some((pane) => railPaneId(pane) === closedId)) return;
+    closedFocusRef.current = null;
+    tabRefs.current.get(activeId)?.focus();
+  }, [activeId, composition.panes]);
 
   const closeWithFocusFallback = (id: string) => {
-    const idx = composition.panes.findIndex((candidate) => railPaneId(candidate) === id);
-    const pane = idx >= 0 ? composition.panes[idx] : undefined;
+    const pane = composition.panes.find((candidate) => railPaneId(candidate) === id);
     if (!pane || pane.closable === false || pane.pinned || !contract.actions.closePane) return;
-    const neighbor = composition.panes[idx + 1] ?? composition.panes[idx - 1];
-    pendingFocusId.current = neighbor ? railPaneId(neighbor) : null;
+    closedFocusRef.current = id;
     contract.actions.closePane(id);
   };
 

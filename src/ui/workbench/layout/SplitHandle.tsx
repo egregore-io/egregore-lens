@@ -61,20 +61,25 @@ export function SplitHandle({
     return 0.5;
   }, [axis]);
 
+  const syncValueNow = useCallback(() => {
+    const handle = handleRef.current;
+    if (!handle) return;
+    const next = Math.round(readCurrentRatio(handle) * 100);
+    setValueNow((prev) => (prev === next ? prev : next));
+  }, [readCurrentRatio]);
+
   useEffect(() => {
     const handle = handleRef.current;
     const container = handle?.parentElement;
     if (!handle || !container) return;
-    const sync = () => {
-      const next = Math.round(readCurrentRatio(handle) * 100);
-      setValueNow((prev) => (prev === next ? prev : next));
-    };
-    sync();
+    syncValueNow();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(sync);
+    const observer = new ResizeObserver(syncValueNow);
     observer.observe(container);
+    if (handle.previousElementSibling) observer.observe(handle.previousElementSibling);
+    if (handle.nextElementSibling) observer.observe(handle.nextElementSibling);
     return () => observer.disconnect();
-  }, [readCurrentRatio]);
+  }, [syncValueNow]);
 
   useEffect(() => {
     return () => {
@@ -254,9 +259,8 @@ export function SplitHandle({
         if (onResizeRatio(finalRatio) === false) {
           if (prevEl) prevEl.style.flex = prevFlex;
           if (nextEl) nextEl.style.flex = nextFlex;
-        } else {
-          setValueNow(Math.round(finalRatio * 100));
         }
+        window.requestAnimationFrame(syncValueNow);
         notifyEdgeMoved(false);
       }
       setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
@@ -341,9 +345,8 @@ export function SplitHandle({
           : Math.round(Math.min(0.98, Math.max(0.02, current + (mirrored ? -dir : dir) * step)) * 1000) / 1000;
     event.preventDefault();
     event.stopPropagation();
-    if (onResizeRatio(next) !== false) {
-      setValueNow(Math.round(next * 100));
-    }
+    onResizeRatio(next);
+    window.requestAnimationFrame(syncValueNow);
   };
 
   return (

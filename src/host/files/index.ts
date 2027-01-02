@@ -118,7 +118,8 @@ export function createCoreFilesService(options: {
 
         case "workspace.read_binary_file_chunk":
           return editor.readBinaryChunk({
-            grant_id: String(args.grant_id ?? ""),
+            path: String(args.path ?? ""),
+            cwd: (args.cwd as string | null | undefined) ?? null,
             offset: Number(args.offset ?? 0),
             length: Number(args.length ?? 1024 * 1024),
           });

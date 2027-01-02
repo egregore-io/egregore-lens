@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 
 /** Where a file cannot be sent in parts, as on a phone, a video is held whole while it is open. */
-const LARGEST_WHOLE = 120 * 1024 * 1024;
+const LARGEST_WHOLE = 50 * 1024 * 1024;
 
 /** An address from which a video plays. `path` null: nothing to play. `version` changes when the file does. */
 export function useVideoSource(path: string | null, size?: number, version?: string | null) {

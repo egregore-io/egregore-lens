@@ -953,7 +953,8 @@ test("owner phone reads the local roster, history and live answers through a res
   assert.equal((await query({ method: "send_now" })).value.kind, "forbidden");
   assert.equal((await request(ws, "nexus.unknown")).__lensInvokeResult, false);
   assert.equal((await request(ws, "terminalInput", {}, "desktop")).__lensInvokeResult, false);
-  for (const command of ["board.item_get", "board.item_update", "projects.project_doc_write", "comments.entry_append"]) {
+  for (const command of ["board.item_get", "board.item_update", "projects.project_doc_write", "comments.entry_append",
+    "workspace.read_binary_file_chunk"]) {
     assert.equal((await request(ws, command)).__lensInvokeResult, true, command);
   }
   assert.doesNotMatch((await request(ws, "readWorkspaceImageDataUrl", {}, "desktop")).message, /Unavailable on this phone/);

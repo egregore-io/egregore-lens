@@ -72,8 +72,7 @@
   cursor: default;
 }
 
-.lens-tile-split-handle:hover,
-.lens-tile-split-handle:focus-visible {
+.lens-tile-split-handle:hover {
   /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
      Dracula nulls it (handle gone entirely; the resize cursor remains).
      Hover-INTENT only (Operator): the ±4px hit area sits in normal mouse-travel
@@ -83,7 +82,13 @@
   /* Enter is delayed; leave inherits the base rule's 0ms and clears
      instantly. */
   transition-delay: 350ms;
-  outline: none;
+}
+
+.lens-tile-split-handle:focus-visible {
+  background: var(--lens-split-handle-hover);
+  transition-delay: 0ms;
+  outline: 2px solid var(--lens-accent);
+  outline-offset: 1px;
 }
 
 .lens-tile-frame {
@@ -366,6 +371,7 @@
 }
 
 .lens-rail-tab-close {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -374,6 +380,12 @@
   flex: 0 0 auto;
   border-radius: var(--lens-radius-xs, 6px);
   color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-rail-tab-close::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
 }
 
 .lens-rail-tab-close:hover {
@@ -448,6 +460,7 @@
 }
 
 .lens-rail-tile-frame-action {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -458,6 +471,12 @@
   background: transparent;
   color: var(--color-muted-foreground, var(--lens-text-muted));
   cursor: pointer;
+}
+
+.lens-rail-tile-frame-action::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
 }
 
 .lens-rail-tile-frame-action:hover {

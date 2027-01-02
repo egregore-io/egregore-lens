@@ -87,6 +87,22 @@ function renderRailComposition(
                   data-active={active ? "true" : "false"}
                   key={id}
                   onClick={() => contract.actions.focusPane?.(id)}
+                  onKeyDown={(event) => {
+                    if (
+                      !event.defaultPrevented &&
+                      canClose &&
+                      contract.actions.closePane &&
+                      !event.ctrlKey &&
+                      !event.metaKey &&
+                      !event.altKey &&
+                      !event.shiftKey &&
+                      (event.key === "Delete" || event.key === "Backspace")
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      contract.actions.closePane(id);
+                    }
+                  }}
                   role="tab"
                   type="button"
                 >

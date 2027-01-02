@@ -511,11 +511,18 @@
      title and shows on hover, keyboard focus and on the showing tab. Keyed
      on the label so it holds for every pane tab (side, main, exclusive). */
   .lens-header-pane-tab-label .lens-tab-close {
+    position: relative;
     display: none;
     width: 16px;
     height: 16px;
     border-radius: calc(var(--lens-radius-md) - 3px);
     color: var(--lens-text-muted);
+  }
+
+  .lens-header-pane-tab-label .lens-tab-close::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
   }
 
   button:hover .lens-header-pane-tab-label .lens-tab-glyph[data-swap="true"] {

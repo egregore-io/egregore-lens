@@ -891,16 +891,6 @@ function HeaderEditorTabs({
     <div
       className="lens-header-side-tab-row u-row u-flex-1 u-min-w-0 u-h-full u-items-center u-gap-1"
       data-hand-strip=""
-      role={exclusive ? undefined : "tablist"}
-      {...paneTabStripShortcuts(
-        sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
-        (id) => {
-          if (port) runSurfaceFrameAction(port, "close", id);
-        },
-        (id, step) => {
-          if (port) stepTab(port, id, step);
-        },
-      )}
     >
       <SurfaceTabStripMenu
         surfaces={surfaces}
@@ -911,6 +901,16 @@ function HeaderEditorTabs({
         <div
           ref={strip}
           className="lens-header-side-tabs"
+          role={exclusive ? undefined : "tablist"}
+          {...paneTabStripShortcuts(
+            sessionActive ? sessionSurfaceId : activeOwnTabId ? null : activeId,
+            (id) => {
+              if (port) runSurfaceFrameAction(port, "close", id);
+            },
+            (id, step) => {
+              if (port) stepTab(port, id, step);
+            },
+          )}
         >
           {ownTabs.map((tab) => {
             const isActive = activeOwnTabId === tab.id;

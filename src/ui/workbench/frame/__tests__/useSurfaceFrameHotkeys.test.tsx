@@ -200,6 +200,30 @@ describe("runSurfaceFrameAction", () => {
     expect(port.closeSurface).not.toHaveBeenCalled();
   });
 
+  it("moves focus and activates sibling tabs with ArrowRight, ArrowLeft, Home, and End", () => {
+    const activated: string[] = [];
+    const view = render(
+      <div role="tablist" {...paneTabStripShortcuts("a")}>
+        <button role="tab" {...paneTabShortcutTarget("a")} onClick={() => activated.push("a")}>A</button>
+        <button role="tab" {...paneTabShortcutTarget("b")} onClick={() => activated.push("b")}>B</button>
+        <button role="tab" {...paneTabShortcutTarget("c")} onClick={() => activated.push("c")}>C</button>
+      </div>,
+    );
+    const tabs = view.getAllByRole("tab");
+    tabs[0]!.focus();
+    fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[1]);
+    fireEvent.keyDown(tabs[1]!, { key: "End" });
+    expect(document.activeElement).toBe(tabs[2]);
+    fireEvent.keyDown(tabs[2]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[0]);
+    fireEvent.keyDown(tabs[0]!, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(tabs[2]);
+    fireEvent.keyDown(tabs[2]!, { key: "Home" });
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(activated).toEqual(["b", "c", "a", "c", "a"]);
+  });
+
   it("refuses an action the placement greys (no link to copy here)", () => {
     const port = railPort();
     expect(runSurfaceFrameAction(port, "copy-link")).toBe(false);

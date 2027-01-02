@@ -431,6 +431,53 @@ describe("drag/resize/floating-chat perf invariants", () => {
       expect(onResizeRatio).toHaveBeenCalledTimes(1);
       expect(onResizeRatio).toHaveBeenCalledWith(0.75);
     });
+
+    it("resizes via keyboard arrows, Home, End, and resets on Enter", () => {
+      const onResizeRatio = vi.fn();
+      const onDoubleClick = vi.fn();
+      const utils = render(
+        <div data-testid="split-container" style={{ width: "1000px", height: "400px" }}>
+          <div style={{ flex: "0.4 1 0%" }} />
+          <SplitHandle axis="row" onResizeRatio={onResizeRatio} onDoubleClick={onDoubleClick} />
+          <div style={{ flex: "0.6 1 0%" }} />
+        </div>,
+      );
+      const container = utils.getByTestId("split-container");
+      const handle = utils.getByRole("separator", { name: "Resize horizontal panes" });
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 400,
+        right: 1000,
+        bottom: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(handle, "getBoundingClientRect").mockReturnValue({
+        left: 400,
+        top: 0,
+        width: 1,
+        height: 400,
+        right: 401,
+        bottom: 400,
+        x: 400,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      fireEvent.keyDown(handle, { key: "ArrowRight" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.45);
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.35);
+      fireEvent.keyDown(handle, { key: "Home" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.2);
+      fireEvent.keyDown(handle, { key: "End" });
+      expect(onResizeRatio).toHaveBeenLastCalledWith(0.8);
+      fireEvent.keyDown(handle, { key: "Enter" });
+      expect(onDoubleClick).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("FloatingSurfaceLayer P2 #2 viewport-shrink, release coords, and cancel", () => {

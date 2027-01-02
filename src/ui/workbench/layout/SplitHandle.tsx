@@ -1,6 +1,7 @@
 import {
   useEffect,
   useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -257,13 +258,68 @@ export function SplitHandle({
     beginDrag(event.currentTarget, undefined, event.clientX, event.clientY);
   };
 
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Enter" && onDoubleClick) {
+      event.preventDefault();
+      event.stopPropagation();
+      onDoubleClick();
+      return;
+    }
+    const decreaseKey = axis === "row" ? "ArrowLeft" : "ArrowUp";
+    const increaseKey = axis === "row" ? "ArrowRight" : "ArrowDown";
+    if (
+      event.key !== decreaseKey &&
+      event.key !== increaseKey &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const handle = event.currentTarget;
+    const container = handle.parentElement;
+    if (!container) return;
+    const prevEl = handle.previousElementSibling;
+    const rect = container.getBoundingClientRect();
+    const handleRect = handle.getBoundingClientRect();
+    const mirrored = Boolean(
+      axis === "row" &&
+        prevEl instanceof HTMLElement &&
+        prevEl.classList.contains("lens-tiled-rail") &&
+        prevEl.getBoundingClientRect().left > handleRect.left,
+    );
+    const current = (() => {
+      if (axis === "row" && rect.width > 0) {
+        const raw = (handleRect.left - rect.left) / rect.width;
+        return Math.min(0.98, Math.max(0.02, mirrored ? 1 - raw : raw));
+      }
+      if (axis === "column" && rect.height > 0) {
+        return Math.min(0.98, Math.max(0.02, (handleRect.top - rect.top) / rect.height));
+      }
+      return 0.5;
+    })();
+    const step = event.shiftKey ? 0.1 : 0.05;
+    const dir = event.key === increaseKey ? 1 : -1;
+    const next =
+      event.key === "Home"
+        ? 0.2
+        : event.key === "End"
+          ? 0.8
+          : Math.min(0.98, Math.max(0.02, current + (mirrored ? -dir : dir) * step));
+    event.preventDefault();
+    event.stopPropagation();
+    onResizeRatio(next);
+  };
+
   return (
     <div
       className={`lens-tile-split-handle lens-tile-split-handle-${axis}`}
       data-grip={grip ? "" : undefined}
       role="separator"
+      aria-label={axis === "row" ? "Resize horizontal panes" : "Resize vertical panes"}
       aria-orientation={axis === "row" ? "vertical" : "horizontal"}
       tabIndex={0}
+      onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}
       onMouseDown={handleMouseDown}
       onDoubleClick={onDoubleClick}

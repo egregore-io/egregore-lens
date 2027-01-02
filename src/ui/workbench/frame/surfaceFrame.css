@@ -129,6 +129,14 @@
   background: var(--color-secondary, var(--lens-bg-hover));
 }
 
+.lens-surface-frame-title-button:focus-visible,
+.lens-surface-frame-switch-option:focus-visible,
+.lens-surface-frame-item-button:focus-visible,
+.lens-surface-frame-action:focus-visible {
+  outline: 2px solid var(--lens-accent);
+  outline-offset: -2px;
+}
+
 .lens-surface-frame-items {
   display: inline-flex;
   align-items: center;
@@ -276,7 +284,14 @@
 }
 
 .lens-surface-frame-item-button {
+  position: relative;
   cursor: pointer;
+}
+
+.lens-surface-frame-item-button::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0;
 }
 
 .lens-surface-frame-item-button:hover {
@@ -360,6 +375,7 @@
 }
 
 .lens-surface-frame-switch-option {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -372,6 +388,12 @@
   color: var(--color-muted-foreground, var(--lens-text-muted));
   font: inherit;
   cursor: pointer;
+}
+
+.lens-surface-frame-switch-option::after {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
 }
 
 .lens-surface-frame-switch-option > svg {
@@ -424,6 +446,19 @@
   display: inline-flex;
   flex: none;
   margin-inline-start: 4px;
+}
+
+.lens-surface-frame-general::after {
+  content: "";
+  position: absolute;
+  inset: -10px -4px;
+}
+
+.lens-surface-frame-general:hover::after,
+.lens-surface-frame-general:focus-within::after,
+.lens-surface-frame-general[data-menu-open="true"]::after,
+.lens-surface-frame-general[data-always-visible="true"]::after {
+  pointer-events: none;
 }
 
 /* The three dots: the folded capsule. */
@@ -545,8 +580,10 @@ html[data-lens-phone] .lens-surface-frame-general[data-always-visible="true"] .l
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: var(--lens-radius-xs, 6px);
   background: none;

@@ -16,6 +16,7 @@ const uiCacheFiles = [
   "ui-cache.sqlite3-shm",
   "ui-cache.sqlite3-journal",
 ] as const;
+const reservedProjectDirs = new Set(["kernel", "review-snapshots"]);
 const folders = [
   ["files", "attachments", "Chat attachments"], ["files", "review-files", "Files under review"],
   ["files", "comment-files", "Files in comments"], ["cache", "review-renditions", "Review previews"],
@@ -142,13 +143,20 @@ async function measure(roots: Roots, nexus: NexusRead): Promise<{ snapshot: Stor
   if (uiCacheFailed) await add("projects", "ui-cache", "Local UI cache database", []);
   else if (uiCacheFound.length === 0) addEmpty("projects", "ui-cache", "Local UI cache database");
   else await add("projects", "ui-cache", "Local UI cache database", uiCacheFound);
-  await add("cache", "cache", "Cached data", [cacheDir], null, path => uiCachePaths.has(path));
+  try {
+    await plain(cacheDir);
+    await add("cache", "cache", "Cached data", [cacheDir], null, path => uiCachePaths.has(path));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") addEmpty("cache", "cache", "Cached data");
+    else await add("cache", "cache", "Cached data", []);
+  }
   for (const [kind, file, label] of folders) await add(kind, file, label, [join(roots.data, file)]);
   for (const [kind, file, label] of browser) await add(kind, file, label, [join(roots.userData, file)]);
   for (const [kind, dir] of [["projects", join(roots.data,"projects")], ["versions", join(roots.runtime,"versions")]] as const) {
     const names = await children(dir).catch(() => null);
     if (!names) await add(kind, kind, kind === "versions" ? "Installed versions" : "Project files", []);
-    for (const [i,name] of (names ?? []).entries()) {
+    const visible = kind === "projects" ? (names ?? []).filter(name => !reservedProjectDirs.has(name)) : (names ?? []);
+    for (const [i,name] of visible.entries()) {
       const label = kind === "projects" ? "Project " + (i + 1) : name;
       await add(kind, kind + ":" + name, label, [join(dir, name)], name);
     }

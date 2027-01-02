@@ -11,8 +11,19 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     const data = join(root, "data");
     const plugins = join(root, "plugins");
     const file = join(data, "attachments", "one");
-    for (const dir of [join(data,"cache"), join(data,"attachments"),join(plugins,"example"),join(data,"plugins","example","data")])
+    for (const dir of [
+      join(data,"cache"),
+      join(data,"attachments"),
+      join(data,"projects","kernel"),
+      join(data,"projects","review-snapshots"),
+      join(data,"projects","alpha"),
+      join(plugins,"example"),
+      join(data,"plugins","example","data"),
+    ])
       await mkdir(dir, { recursive: true });
+    await writeFile(join(data,"projects","kernel","state.db"), "db");
+    await writeFile(join(data,"projects","review-snapshots","snap"), "s");
+    await writeFile(join(data,"projects","alpha","page.md"), "p");
     await writeFile(file, "hello");
     await link(file, join(data,"cache","two"));
     await writeFile(join(data,"cache","plain-cache"), "temp");
@@ -37,7 +48,9 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     expect(first.entries.find(e=>e.key==="lens:ui-cache")).toMatchObject({ kind:"projects", bytes:13, files:2 });
     expect(first.entries.find(e=>e.key==="lens:cache")).toMatchObject({ kind:"cache", bytes:4, files:1 });
     expect(first.entries.find(e=>e.key==="lens:cache")?.details).toMatchObject([{label:"plain-cache",bytes:4}]);
-    expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(37);
+    expect(first.entries.reduce((sum,e)=>sum+(e.bytes ?? 0),0)).toBe(41);
+    expect(first.entries.filter(e=>e.key.startsWith("lens:projects:")).map(e=>e.owner)).toEqual(["alpha"]);
+    expect(first.entries.find(e=>e.label==="Project 1")?.owner).toBe("alpha");
     expect(first.entries.find(e=>e.label==="Example · notes")).toMatchObject({bytes:12,files:2});
     expect(first.entries.find(e=>e.label==="Example · empty")).toMatchObject({bytes:0,files:0});
     expect(first.entries.find(e=>e.kind==="recording")?.bytes).toBeNull();

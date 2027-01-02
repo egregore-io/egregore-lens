@@ -15,9 +15,30 @@ export const categories = {
   downloads: ["Downloads", "Updates downloaded by Lens.", "ours"],
   other: ["Other", "Other local data.", "ours"],
 } as const;
+export const descriptions: Record<string, readonly [string, string]> = {
+  "Chats in Lens": ["Everything you and your agents wrote, and what the agents did, recorded as it happened. Lens shows your chats from here, and search looks in here. PACT is the name of this recording.", "You can't read or find the chat in Lens any more. The agent still has its own copy and can go on."],
+  "Former agents": ["Chats of agents that are no longer in your list of agents.", "These chats are gone for good, if the agent's own copy is gone too."],
+  "Chats of the agents": ["Claude, Codex and the other agents each keep their own copy of a chat, in a folder of their own. An agent reads it to go on where it stopped.", "The agent can't go on from that chat. You can still read it in Lens."],
+  "Codex": ["The chats Codex keeps for itself. Long chats become large, because every picture and every answer of a tool is in them.", "Codex can't go on from these chats. You can still read them in Lens."],
+  "Archived in Codex": ["Chats that were put away in Codex. Codex no longer lists them, and keeps the whole file.", "They can't be brought back in Codex. You can still read them in Lens."],
+  "Claude": ["The chats Claude keeps for itself, one folder for each place it worked in.", "Claude can't go on from these chats. You can still read them in Lens."],
+  "Antigravity": ["Chats and working files of Antigravity.", "Antigravity can't go on from these chats."],
+  "OpenCode": ["The chats OpenCode keeps for itself.", "OpenCode can't go on from these chats. You can still read them in Lens."],
+  "Files in chats": ["Pictures, videos and documents that you or an agent put into a chat.", "The chat stays. Where the file was, it says that it was deleted."],
+  "Projects": ["The tickets, pages and mock-ups of your projects. The code itself lies in your own folders and is not counted here.", "Here you delete only what a project no longer needs. A whole project is deleted on the project itself."],
+  "Chat search": ["A list made from all your chats, so that Lens finds a place by what it is about, even when you remember other words.", "Nothing is lost. Search finds less until Lens has made the list again."],
+  "Browser": ["Everything the browser inside Lens keeps: where you are signed in, what websites stored, and copies of pages you opened.", ""],
+  "Plugins": ["What each plugin saved: your projects with their tickets, pages and mock-ups, and other plugin data.", ""],
+  "Caches": ["Copies that make Lens faster: small pictures, lists and pages it has already drawn once.", "Nothing is lost. Lens is a little slower at first, until it has made them again."],
+  "Logs": ["Notes about what Lens and Nexus did. They help to find the cause when something goes wrong.", "Nothing of yours is lost. An old fault can't be looked into any more."],
+  "Local UI cache database": ["Local database stored inside the cache folder. Keep this separate from ordinary cached files.", ""],
+  "Installed versions": ["Current and previous versions kept for rollback.", ""],
+  "Backups": ["Saved copies of local data.", ""],
+  "Downloads": ["Updates downloaded by Lens.", ""],
+};
 export type Item = {
   id: string; name: string; group: string; note: string; size: number | null;
-  partial?: boolean; children?: Item[]; status?: string;
+  partial?: boolean; children?: Item[]; status?: string; rest?: boolean;
 };
 export function formatBytes(value: number | null) {
   if (value == null) return "Unknown";
@@ -72,12 +93,12 @@ export function tree(entries: StorageEntry[]): Item[] {
 }
 
 // Lay out a row along the short side while adding a plate improves its worst aspect ratio.
-export function plates(items: Item[], width: number, height: number) {
+export function plates(items: Item[], width: number, height: number, groupOverflow = false) {
   if (width <= 0 || height <= 0) return [];
   const all = items.filter(item => item.size && item.size > 0);
   const room = width < 500 ? 6 : 9;
-  const rest = all.length > room ? all.splice(room - 1) : [];
-  if (rest.length) all.push(branch("more", rest.length + " more", "ours", "", rest));
+  const rest = groupOverflow && all.length > room ? all.splice(room - 1) : [];
+  if (rest.length) all.push({ ...branch("more", rest.length + " more", "ours", "", rest), rest: true });
   const floor = (total(all) ?? 0) * (width < 500 ? .065 : .025) * (all.length < 4 ? 4 : all.length < 6 ? 2 : 1);
   const weights = all.map(item => Math.max(item.size ?? 0, floor));
   const scale = width * height / (weights.reduce((a,b) => a + b, 0) || 1);

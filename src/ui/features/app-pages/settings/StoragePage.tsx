@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { readStorage, type StorageSnapshot } from "@/runtime/storage";
-import { formatBytes, plates, total, tree, type Item } from "./storageLayout";
+import { descriptions, formatBytes, plates, total, tree, type Item } from "./storageLayout";
 import "./storage.css";
 
 function Lines({ index }: { index: number }) {
@@ -18,6 +18,10 @@ function Lines({ index }: { index: number }) {
     })}
   </svg>;
 }
+function explained(entry: readonly [string, string]) {
+  const [what, gone] = entry;
+  return <><p>{what}</p>{gone && (gone.startsWith("Here") ? <p>{gone}</p> : <p><b>If you delete it:</b> {gone}</p>)}</>;
+}
 function amount(item: Item) {
   return (item.partial && item.size != null ? "≥ " : "") + formatBytes(item.size);
 }
@@ -28,6 +32,7 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const [detail, show] = useState("");
   const [expanded, expand] = useState<string[]>([]);
   const ref = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [box, resize] = useState([0, 0]);
   useEffect(() => {
     if (!ref.current || typeof ResizeObserver === "undefined") return;
@@ -42,22 +47,37 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
   const incomplete = Boolean(snapshot.incomplete) || top.some(n => n.partial);
   const disk = snapshot.disk;
   const used = disk?.localBytes ?? 0;
+  const tight = Boolean(disk && disk.total > 0 && disk.free < 20_000_000_000);
   const [number, unit] = formatBytes(measured).split(" ");
-  const diagram = useMemo(() => plates(items, box[0], box[1]), [items, box]);
-  const open = (item: Item) => {
-    if (item.children) {
-      setPath([...path, item]);
-      show(""); expand([]); highlight("");
-    } else show(detail === item.id ? "" : item.id);
+  const diagram = useMemo(() => plates(items, box[0], box[1], Boolean(at)), [items, box, at]);
+  const goTo = (next: Item[]) => {
+    setPath(next);
+    show(""); expand([]); highlight("");
   };
-  const sections = at ? [["all", "Largest first"]] : [["yours","Yours"],["ours","Needed by Lens and Nexus"],["go","Can go"]];
+  const open = (item: Item) => {
+    if (item.rest) {
+      expand(["all"]);
+      listRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (item.children) {
+      goTo([...path, item]);
+    } else if (descriptions[item.name]) show(detail === item.id ? "" : item.id);
+  };
+  const sections: readonly (readonly [string, string, string])[] = at
+    ? [["all", "Largest first", ""]]
+    : [["yours", "Yours", ""], ["ours", "Needed by Lens and Nexus", ""], ["go", "Can go", "Nothing of yours is in here"]];
+  const freeNote = disk && disk.total > 0
+    ? (tight ? " Only " : " ") + formatBytes(disk.free) + " is free on this disk."
+    : "";
+  const about = at ? descriptions[at.name] : undefined;
   return <>
     <section className="st-top">
-      <div className="st-sum"><b>{number}{unit && <small>{unit}</small>}</b>
-        <span>{incomplete ? "Measured so far. Unknown sizes are left out." : "Used by Lens, Nexus and your agents."}</span></div>
+      <div className="st-sum" data-tight={tight || undefined}><b>{number}{unit && <small>{unit}</small>}</b>
+        <span>{incomplete ? "Measured so far. Unknown sizes are left out." : "Used by Lens, Nexus and your agents."}{freeNote}</span></div>
       {disk && disk.total > 0 && used <= disk.total - disk.free && <>
         <div className="st-disk" role="img" aria-label="Space on the Lens data disk">
-          <i data-part="lens" style={{ width: used / disk.total * 100 + "%" }} />
+          <i data-part="lens" style={{ width: (used > 0 ? Math.max(0.6, used / disk.total * 100) : 0) + "%" }} />
           <i data-part="rest" style={{ width: (disk.total - disk.free - used) / disk.total * 100 + "%" }} />
         </div>
         <p className="st-legend"><span data-part="lens">Measured Lens files here <b>{formatBytes(used)}</b></span>
@@ -66,41 +86,44 @@ function Inventory({ snapshot }: { snapshot: StorageSnapshot }) {
       </>}
     </section>
     <nav className="st-way" aria-label="Where you are">
-      {at ? <><button type="button" onClick={() => { setPath([]); show(""); expand([]); highlight(""); }}>All</button>
-        {path.map((n,i) => <span key={n.id}> / {n === at ? n.name : <button type="button" onClick={() => setPath(path.slice(0,i+1))}>{n.name}</button>}</span>)}
+      {at ? <><button type="button" onClick={() => goTo([])}>All</button>
+        {path.map((n,i) => <span key={n.id}> <i>/</i> {n === at ? n.name : <button type="button" onClick={() => goTo(path.slice(0,i+1))}>{n.name}</button>}</span>)}
         <em>{amount(at)}</em></> : "Everything by size"}
     </nav>
-    {at?.note && <div className="st-about"><p>{at.note}</p></div>}
+    {(about || at?.note) && <div className="st-about">{about ? explained(about) : <p>{at?.note}</p>}</div>}
     <div className="st-map" ref={ref} hidden={!items.some(n => n.size)} role="group" aria-label="Picture of the storage">
       <div className="st-level" data-narrow={box[0] < 500 || undefined}>
         {diagram.map(({item,left,top,width,height}, i) => {
           const size = width > 230 && height > 130 ? "l" : width > 150 && height > 66 ? "s" : "xs";
           return <button type="button" className="st-plate" key={item.id} data-size={size} data-kind={item.group}
-            data-lit={lit === item.id || undefined} data-tall={height > 62 || undefined}
-            style={{left,top,width,height}} title={item.note} aria-label={item.name + ", " + amount(item)}
+            data-lit={lit === item.id || undefined} data-tall={height > 62 || undefined} data-rest={item.rest || undefined}
+            style={{left,top,width,height}} title={descriptions[item.name]?.[0] ?? item.note}
+            aria-label={item.rest ? "Show all " + items.filter(n => n.size && n.size > 0).length + ", " + item.name + ", " + amount(item) : item.name + ", " + amount(item)}
             onClick={() => open(item)} onMouseEnter={() => highlight(item.id)} onMouseLeave={() => highlight("")}>
-            <span>{size === "l" && item.group !== "go" && <Lines index={i}/>}<b>{item.name}</b><small>{amount(item)}</small></span>
+            <span>{size === "l" && !item.rest && item.group !== "go" && <Lines index={i}/>}<b>{item.name}</b><small>{amount(item)}</small></span>
           </button>;
         })}
       </div>
     </div>
-    <div className="st-list">{sections.map(([id, heading]) => {
+    <div className="st-list" ref={listRef}>{sections.map(([id, heading, hint]) => {
       const rows = items.filter(item => at || item.group === id);
       if (!rows.length) return null;
       const wide = expanded.includes(id) || rows.slice(3).some(item => item.id === detail);
-      return <section key={id}><h3>{heading}</h3>
-        {rows.slice(0, wide ? rows.length : 3).map(item =>
-          <div className="st-row" data-plain="" data-lit={lit === item.id || undefined} key={item.id}
+      return <section key={id}><h3>{heading}{hint && <span>{hint}</span>}</h3>
+        {rows.slice(0, wide ? rows.length : 3).map(item => {
+          const info = descriptions[item.name];
+          return <div className="st-row" data-plain="" data-lit={lit === item.id || undefined} key={item.id}
             onMouseEnter={() => highlight(item.id)} onMouseLeave={() => highlight("")}>
             <button type="button" className="st-name" onClick={() => open(item)}><b>{item.name}</b><small>{item.note}</small></button>
-            <button type="button" className="st-why" aria-label={"About " + item.name} aria-expanded={detail === item.id}
-              onClick={() => show(detail === item.id ? "" : item.id)}>?</button>
+            {info ? <button type="button" className="st-why" aria-label={"What is " + item.name + "?"} aria-expanded={detail === item.id}
+              onClick={() => show(detail === item.id ? "" : item.id)}>?</button> : <i />}
             <span className="st-line"><i style={{width: 100 * (item.size ?? 0) / largest + "%"}} /></span>
             <span className="st-gb">{amount(item)}</span>
             <span className="st-do">{item.children ? <button type="button" className="st-open" aria-label={"Open " + item.name}
               onClick={() => open(item)}><ChevronRight size={16}/></button> : item.status}</span>
-            {detail === item.id && <div className="st-told"><p>{item.note || "No measurement available."} {item.partial && "Some sizes are unknown."}</p></div>}
-          </div>)}
+            {info && detail === item.id && <div className="st-told">{explained(info)}</div>}
+          </div>;
+        })}
         {!wide && rows.length > 3 && <Button variant="ghost" onClick={() => expand([...expanded,id])}>Show {rows.length - 3} more</Button>}
       </section>;
     })}</div>

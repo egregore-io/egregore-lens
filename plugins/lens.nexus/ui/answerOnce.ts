@@ -165,11 +165,16 @@ const sameTexts = (a: readonly string[], b: readonly string[]) => a.length === b
 
 /** An answer can be recorded twice: as the proxy saw it, and again from the program's own file, which
  * may join several texts into one. What the proxy has is drawn, and of the file only what it lacks.
- * Words that were said twice stay twice. */
+ * Words that were said twice stay twice. A step is the same one when its call has the same ID. */
 export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Row[]): readonly Row[] {
   const copies = new Set<Row>();
   let lanes = new Map<string, { filed: Row[]; seen: Row[] }>();
+  let steps = new Map<string, { filed?: Row; seen?: Row }>();
   const compare = () => {
+    for (const { filed, seen } of steps.values()) {
+      if (filed && seen) copies.add(filed.tool!.result && !seen.tool!.result ? seen : filed);
+    }
+    steps = new Map();
     for (const lane of lanes.values()) {
       if (!lane.filed.length || !lane.seen.length) continue;
       const filed = lane.filed.map((row) => row.body);
@@ -186,11 +191,18 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
   for (const row of rows) {
     if (row.mine) { compare(); continue; }
     const turn = row.bridgeTurnId;
-    // Of a shortened row nobody knows the rest.
-    if (!turn || !saved(row) || row.bridgeTruncated || !words(row)) continue;
+    if (!turn || !saved(row)) continue;
     const side = turn.startsWith("seen-turn-") ? "seen" : turn.startsWith("turn_") ? "filed" : null;
     if (!side) continue;
-    const key = `${helperPartitionOf(row)} ${row.turnFailed ? "failed" : ""}`;
+    if (row.tool) {
+      const key = `${helperPartitionOf(row)} ${row.tool.id}`;
+      steps.set(key, { ...steps.get(key), [side]: row });
+      continue;
+    }
+    // Of a shortened row nobody knows the rest.
+    const thought = row.channel === "reasoning" && row.body.trim();
+    if (row.bridgeTruncated || !(thought || words(row))) continue;
+    const key = `${helperPartitionOf(row)} ${row.channel ?? ""} ${row.turnFailed ? "failed" : ""}`;
     let lane = lanes.get(key);
     if (!lane) lanes.set(key, lane = { filed: [], seen: [] });
     lane[side].push(row);

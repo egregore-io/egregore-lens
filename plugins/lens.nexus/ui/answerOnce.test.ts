@@ -172,6 +172,13 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const more = row("more", "turn_fbe620f5", `${texts[0]} And one thing the proxy never saw.`);
   const part = row("part", "turn_fbe620f5", "look.");
   const twice = [row("one", "seen-turn-ef4e6ad7", "Done."), row("two", "seen-turn-ef4e6ad7", "Done.")];
+  const read = (id: string, turn: string, call: string, result = "ok") =>
+    row(id, turn, "", { tool: { id: call, name: "Read", status: "done", args: "", result } });
+  const fast = [ask("read it"), row("thought", "seen-turn-ef4e6ad7", "I look.", { channel: "reasoning" }), read("step", "seen-turn-ef4e6ad7", "call-1"),
+    row("red", "seen-turn-ef4e6ad7", "Red receipt")];
+  expect(recordedOnce([...fast, row("thought-2", "turn_8eb181bb", "I look.", { channel: "reasoning" }), read("step-2", "turn_8eb181bb", "call-1"),
+    read("another", "turn_8eb181bb", "call-2"), row("red-2", "turn_8eb181bb", "Red receipt")]).map((one) => one.key))
+    .toEqual([...fast.map((one) => one.key), "another"]);
   const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
   const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
   const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];

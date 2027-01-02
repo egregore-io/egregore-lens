@@ -44,7 +44,7 @@ export function ProjectsHomeItemSurface({ pane, contract }: ExtensionSurfaceRend
 
   return <div className="lens-projects-home-inspector">
     <div ref={node} className="lens-projects-home-item-seat" />
-    <Button size="sm" variant="ghost" onClick={() => navigation.to(projectsDashboardViewRef(null))}>
+    <Button className="lens-projects-home-item-open" size="sm" variant="ghost" onClick={() => navigation.to(projectsDashboardViewRef(null))}>
       Open {PROJECTS_CENTER_TITLE}
     </Button>
   </div>;

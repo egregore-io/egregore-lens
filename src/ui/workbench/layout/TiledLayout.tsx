@@ -12,7 +12,7 @@ import {
   WholeScreenRightTarget,
 } from "@/ui/workbench/wholeScreen";
 import {
-  appHeaderStyleVars,
+  LENS_CONTRACT_HEADER_INSET_VAR,
   buildChromeContract,
   regionChromeForWorkbenchChrome,
   type RailContract,
@@ -760,7 +760,8 @@ export function TiledLayout({
       className="lens-tiled-root"
       data-shared-bar={sharedBar ? "" : undefined}
       data-header-mode={chrome.header.mode}
-      style={appHeaderStyleVars(chrome) as CSSProperties}
+      // The widths of the rails are for the header, which has its own. Here everything below would be styled anew with each change.
+      style={{ [LENS_CONTRACT_HEADER_INSET_VAR]: chrome.header.insetBlockStart } as CSSProperties}
     >
       {renderLeftRail ? (
         <>

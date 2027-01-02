@@ -241,8 +241,7 @@ function renderSessionHost(
   width: number,
   options: { contract?: ChatContract; inFlight?: boolean } = {},
 ) {
-  hostWidth = width;
-  return render(
+  const view = render(
     <SurfaceFrame
       frameKey={`session-host-${placement}`}
       placement={placement}
@@ -256,6 +255,8 @@ function renderSessionHost(
       )}
     </SurfaceFrame>,
   );
+  resizeHostTo(width);
+  return view;
 }
 
 /** The owner opened sess-1's Brief as the rail's inspector tab. */

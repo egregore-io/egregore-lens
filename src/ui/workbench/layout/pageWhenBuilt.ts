@@ -15,7 +15,8 @@ export function usePageWhenBuilt(
   { atOnce, canStandIn }: { atOnce: boolean; canStandIn?: (prev: SurfaceInstance) => boolean },
 ): SurfaceInstance | null {
   const id = wanted?.id ?? null;
-  const built = useDeferredValue(id);
+  // A page that is shown at once waits for nothing: nothing is drawn a second time for it.
+  const built = useDeferredValue(atOnce ? null : id);
   const stands = useRef(wanted);
   const [hurried, setHurried] = useState<string | null>(null);
   const before = stands.current;

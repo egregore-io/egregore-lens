@@ -87,7 +87,7 @@
     & :is(p, ul, ol, pre, table, blockquote) { margin-block: 0.625rem 0; }
     & ol { padding-inline-start: 1.25rem; list-style: decimal; }
     & ul > li { position: relative; padding-inline-start: 1.125rem; &::before { content: ""; position: absolute; inset-inline-start: 0.125rem; inset-block-start: 0.75em; width: 0.4375rem; height: 1.5px; background: var(--lens-text-faint); } }
-    & li > :first-child, & > :first-child > :first-child { margin-block-start: 0; }
+    & li > :first-child, & > :first-child > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, pre, blockquote, table):first-child { margin-block-start: 0; }
     &[data-folded] { max-height: 32rem; overflow: hidden; mask-image: linear-gradient(to bottom, black 75%, transparent); }
   }
   .nx-shelf-choose .lens-page-find { margin: 0 0 0.5rem; }

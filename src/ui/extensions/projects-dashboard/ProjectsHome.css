@@ -48,7 +48,7 @@
   }
   .ph-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .lens-projects-home-inspector { padding: var(--lens-space-4) var(--lens-space-3); min-width: 0; overflow: auto; }
-  .lens-projects-home-item-seat:not(:empty) + button { display: none; }
+  .lens-projects-home-item-seat:not(:empty) + .lens-projects-home-item-open { display: none; }
   @container projects-dashboard (max-width: 780px) {
     .lens-projects-home .ph-header { display: grid; grid-template-columns: 1fr auto; gap: .8em; padding: 1.2em 0 .8em; }
     .ph-heading { font-size: 28px; }

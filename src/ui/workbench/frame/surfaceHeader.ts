@@ -163,10 +163,8 @@ type Publication = { token: number; decl: SurfaceHeaderDeclaration };
 const publications = new Map<string, Publication[]>();
 const listeners = new Set<() => void>();
 let nextToken = 0;
-let version = 0;
 
 function notify(): void {
-  version += 1;
   for (const listener of [...listeners]) listener();
 }
 
@@ -209,12 +207,12 @@ function subscribe(listener: () => void): () => void {
   return () => void listeners.delete(listener);
 }
 
-/** The declaration published under `key`, live. */
+/** The declaration published under `key`, live. Another pane that changes its header draws nothing here. */
 export function useSurfaceHeaderDeclaration(
   key: string | null | undefined,
 ): SurfaceHeaderDeclaration | null {
-  useSyncExternalStore(subscribe, () => version, () => version);
-  return readSurfaceHeader(key);
+  const read = () => readSurfaceHeader(key);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** Whether the surface asked for two sizes. Renders again only when that answer

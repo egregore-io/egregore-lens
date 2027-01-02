@@ -16,6 +16,7 @@ import {
   type SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import {
+  publishSurfaceHeader,
   resetSurfaceHeadersForTest,
   useSurfaceHeader,
   useSurfaceHeaderDeclaration,
@@ -503,5 +504,47 @@ describe("TiledLayout keep-warm integration (Rules 4, 7 & 8)", () => {
       await Promise.resolve();
     });
     expect(hiddenBrowserPanel.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("draws a chat once when its tab is opened", async () => {
+    const ids = createIdFactory();
+    const chat = (title: string): SurfaceOpenInput => ({ kind: "chat", title, sessionId: title });
+    let state = openTab(createDefaultLayout(ids), chat("One"), ids, { target: "current" }).state;
+    state = openTab(state, chat("Two"), ids, { target: "current" }).state;
+    const drawn: string[] = [];
+    const Chat = ({ title }: { title: string }) => { drawn.push(title); return <p>{title} is open</p>; };
+    let layout: ReturnType<typeof useLayoutPort>;
+    const Host = () => {
+      layout = useLayoutPort();
+      return <TiledLayout port={layout} renderSurface={(surface) => <Chat title={surface.title} />} />;
+    };
+    render(
+      <LensRuntimeProvider runtime={createTestRuntime()}>
+        <WorkbenchEngineProvider><LayoutStoreProvider ephemeral initialLayout={state}><Host /></LayoutStoreProvider></WorkbenchEngineProvider>
+      </LensRuntimeProvider>,
+    );
+    const one = Object.values(layout!.state.surfaces).find((surface) => surface.title === "One")!;
+    drawn.length = 0;
+    await act(async () => layout.focusSurface(one.id));
+    expect(screen.getByText("One is open")).toBeTruthy();
+    expect(drawn).toEqual(["One"]);
+  });
+
+  it("draws nothing of a pane when another one changes its header", () => {
+    let drawn = 0;
+    const Reader = () => { drawn += 1; return <p>{useSurfaceHeaderDeclaration("one")?.identity?.title}</p>; };
+    render(<Reader />);
+    const publish = (key: string, title: string) => {
+      let header!: ReturnType<typeof publishSurfaceHeader>;
+      act(() => { header = publishSurfaceHeader(key, { identity: { title } }); });
+      return header;
+    };
+    const one = publish("one", "Harbour");
+    const two = publish("two", "Pier");
+    const before = drawn;
+    act(() => two.update({ identity: { title: "Lamp" } }));
+    expect(drawn).toBe(before);
+    act(() => one.update({ identity: { title: "Crane" } }));
+    expect(screen.getByText("Crane")).toBeTruthy();
   });
 });

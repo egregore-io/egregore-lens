@@ -60,6 +60,7 @@ describe("Workspace dock", () => {
       () => new DOMRect(0, 0, width, 50),
     );
     render(<Harness />);
+    act(() => measures.forEach(measure => measure()));
     expect(bar().getAllByRole("button")).toHaveLength(4);
     const first = bar().getByRole("button", { name: "Workspace" });
     first.focus();

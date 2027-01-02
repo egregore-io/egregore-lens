@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 
 /**
  * The one "fold by my own width" measurement: maps an element's own width to
@@ -37,22 +38,15 @@ export function useWidthFoldLevel<L extends number>(
       measure();
       return undefined;
     }
-    // Only force a synchronous layout read on mount when we do not already have
-    // a phone-viewport initial estimate; ResizeObserver delivers the exact box
-    // width asynchronously without forcing synchronous layout on tap/resize.
-    const isPhone =
-      typeof document !== "undefined" &&
-      document.documentElement.hasAttribute("data-lens-phone");
-    if (!isPhone) {
-      measure();
-    }
+    // The observer tells the width as soon as the page has its places, before anything is painted.
+    // Asking for it here would lay out the page once more, each time a pane changes its chat.
+    let drawn = false;
     const observer = new ResizeObserver((entries) => {
-      const entry = entries?.[0];
-      if (entry && entry.contentRect && typeof entry.contentRect.width === "number") {
-        applyWidth(entry.contentRect.width);
-      } else {
-        measure();
-      }
+      const width = entries?.[0]?.contentRect?.width;
+      const apply = () => typeof width === "number" ? applyWidth(width) : measure();
+      if (drawn) apply();
+      else flushSync(apply);
+      drawn = true;
     });
     observer.observe(element);
     return () => observer.disconnect();

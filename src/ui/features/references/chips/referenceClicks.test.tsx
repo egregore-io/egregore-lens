@@ -233,6 +233,7 @@ describe("a click never opens a split", () => {
 
       // Close the first modal before returning keyboard focus to the covered chat.
       act(() => ticketOpen.closeTicketPopup({ restoreFocus: false }));
+      fireEvent.pointerMove(document.body);
       act(() => chip("ticket").focus());
       await screen.findByRole("dialog", { name: "T-242 preview" }, { timeout: 2000 });
       expect(calls.layout).toEqual([]);

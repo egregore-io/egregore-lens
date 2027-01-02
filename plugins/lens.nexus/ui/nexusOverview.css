@@ -118,7 +118,7 @@
   text-align: start;
   cursor: pointer;
 }
-.nx-census button + button {
+.nx-census button:not(:first-of-type) {
   border-inline-start: 1px solid var(--lens-border-strong);
 }
 .nx-census span {

@@ -371,7 +371,7 @@ function WorkbenchShellFrame({
   const leftRailLocked = isLeftRailToggleLocked(slotLocks, layout.state);
   const navigation = useNavigation();
   const activeChatSessionId = useActiveChatSessionId();
-  const [lastChat, setLastChat] = useState<LastChatTarget | null>(null);
+  const [rememberedChat, rememberChat] = useState<LastChatTarget | null>(null);
   const activeSurface = surfaceForDisplay(layout.state.surfaces[layout.state.activeSurfaceId]);
   const activeContribution = activeSurface
     ? resolvePaneContribution(surfaceToPane(activeSurface, true))
@@ -409,24 +409,19 @@ function WorkbenchShellFrame({
       }),
     [activeContribution, activeProfileName, activeSurface, activeChatSessionId, sessionTitle],
   );
+  // Remembered while drawing: afterwards it would draw the whole window a second time.
+  const lastChat = capturedChat && !sameLastChatTarget(rememberedChat, capturedChat) ? capturedChat : rememberedChat;
+  if (lastChat !== rememberedChat) rememberChat(lastChat);
   const resolvedLastChat = useMemo(
     () =>
       lastChat ??
-      capturedChat ??
       (egregoreChatEnabled ? fallbackLastChatTarget({
         activeChatSessionId: activeChatSessionId ?? null,
         activeSessionTitle: sessionTitle,
         activeProfileName,
       }) : null),
-    [activeProfileName, capturedChat, activeChatSessionId, lastChat, sessionTitle],
+    [activeProfileName, activeChatSessionId, lastChat, sessionTitle],
   );
-
-  useEffect(() => {
-    if (!capturedChat) return;
-    setLastChat((current) =>
-      sameLastChatTarget(current, capturedChat) ? current : capturedChat,
-    );
-  }, [capturedChat]);
 
   // Bring the workbench-view contract to life: activation/deactivation
   // events (settings and future full-workspace views) are handled here,

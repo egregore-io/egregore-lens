@@ -27,7 +27,7 @@
       & h3 { margin: 0 0 var(--lens-space-2); font-size: var(--lens-text-base); }
       & p { margin: 0; line-height: 1.55; }
       & p + p { margin-top: var(--lens-space-2); color: var(--lens-text-muted); }
-      & p + button { margin-top: var(--lens-space-3); }
+      & section > button { margin-top: var(--lens-space-3); }
     }
   }
   .lens-page-history pre, .lens-nerve-approval pre {white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--lens-font-mono);font-size:var(--lens-text-xs)}

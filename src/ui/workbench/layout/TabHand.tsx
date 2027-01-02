@@ -84,10 +84,11 @@ export function TabHand({ ids, active, onSelect, children }: {
     const was = before.current;
     before.current = { laid, width: hand.width, ids };
     const element = own.current;
-    // More cards than the strip has room for: it goes to the one in front.
-    if (element && was.laid !== laid && element.parentElement && element.parentElement.scrollWidth > element.parentElement.clientWidth) {
-      element.querySelector('[data-side="front"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    }
+    // More cards than the strip has room for: it goes to the one in front, once the page has its places anyway.
+    const strip = element?.parentElement;
+    if (strip && was.laid !== laid) requestAnimationFrame(() => {
+      if (strip.scrollWidth > strip.clientWidth) own.current?.querySelector('[data-side="front"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    });
     // A tab that is carried measures where the others stand, so then they stand there at once.
     if (was.laid === laid || isPaneTabDragActive() || !canMove(element)) return;
     const moved = was.width - hand.width;

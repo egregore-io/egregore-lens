@@ -27,6 +27,7 @@ import {
 } from "react";
 import { usePhonePreview } from "@/lib/phoneHistory";
 import { lensRuntimeVisit } from "@/runtime";
+import { isJustUncovered } from "@/stores/workbench/overlays/overlayStore";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/design/primitives";
 import { ThemeScope } from "@/ui/design/ThemeScope";
 import { PhoneSheet } from "@/ui/design/primitives/PhoneSheet";
@@ -496,6 +497,8 @@ export function ReferencePeek({
     return card !== null && !card.contains(content.current);
   };
   const beginVisit = (event: SyntheticEvent<HTMLElement>) => {
+    // The ticket that was opened here has just closed: its preview would only stand in the way, and hold everything up.
+    if (isJustUncovered()) return event.preventDefault();
     warmPeekCards();
     if (!anotherPinned(event.currentTarget)) setTrigger(event.currentTarget);
   };

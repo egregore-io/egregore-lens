@@ -114,7 +114,7 @@ html[data-lens-phone] {
     display: grid; place-items: center; width: 44px; height: 44px;
     flex: none; padding: 0; border: 0; background: transparent; color: var(--lens-text-secondary); font: inherit;
   }
-  & .lens-phone-sheet-head > button + button { margin-inline-start: -12px; }
+  & .lens-phone-sheet-head > button:not(:first-of-type) { margin-inline-start: -12px; }
   & .lens-phone-sheet :is(.lens-phone-sheet-primary,.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
     display: flex; width: 100%; align-items: center; justify-content: center; gap: 12px;
     min-height: 50px; flex: none; margin-top: 12px; font-size: 1rem; font-weight: 560;

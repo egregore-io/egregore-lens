@@ -54,7 +54,7 @@ function OneProject({ project, needs }: Project) {
   return <div className="ds-view ds-projects" data-one="">
     <Scroll label={`About ${project.name}`}>
       <div className="ds-one">
-        <section aria-label="The project">
+        <section className="ds-one-project" aria-label="The project">
           <Back />
           <Cover of={project.cover} />
           <h1><Menu /></h1>

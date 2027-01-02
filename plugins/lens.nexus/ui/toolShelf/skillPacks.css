@@ -81,7 +81,7 @@
 
   .nx-pack-facts {
     margin: 0;
-    & > div + div { margin-block-start: 1.1875rem; }
+    & > div:not(:first-child) { margin-block-start: 1.1875rem; }
     & dt { font-size: 0.8125rem; color: var(--lens-text-faint); }
     & dd { display: flex; gap: 0 0.5625rem; flex-wrap: wrap; margin: 0.1875rem 0 0; color: var(--lens-text-primary); overflow-wrap: anywhere; & > span { flex: 1; min-width: 0; } & small { display: block; flex-basis: 100%; font-size: var(--lens-text-note); color: var(--lens-text-muted); } }
     & dd[data-warns]::before { content: ""; flex: none; width: 0.5rem; height: 0.5rem; margin-block-start: 0.4375rem; border-radius: var(--lens-radius-pill); background: var(--lens-warning); }
@@ -143,7 +143,7 @@
   @container lens-set-page (max-width: 47rem) {
     .nx-pack-art { display: none; }
     .nx-pack-two { grid-template-columns: minmax(0, 1fr); }
-    .nx-pack-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.25rem; margin-block-start: 1.75rem; & > div + div { margin: 0; } }
+    .nx-pack-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.25rem; margin-block-start: 1.75rem; & > div:not(:first-child) { margin: 0; } }
     .nx-pack-files { grid-template-columns: minmax(0, 1fr); grid-template-rows: 12.5rem minmax(0, 1fr); height: 80vh; }
     .nx-pack-tree { border-inline-end: 0; border-block-end: 1px solid var(--set-line); }
   }

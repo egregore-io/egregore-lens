@@ -231,7 +231,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly report: ResizeObserverCallback) {}
+      // A browser tells the size once, right after it was asked to watch.
+      observe(target: Element) {
+        queueMicrotask(() => act(() => this.report(
+          [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)));
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -488,6 +493,7 @@ describeDesigns("a native chat tab with the real useEgregoreSessionChatPane", (d
       );
     try {
       render(<ChatTab sessionId={TARGET.id} />);
+      await act(async () => undefined);
       if (design === "framed") {
         // The project stays in view at every width; the rest is in the plus menu.
         expect(screen.getByTestId("composer-project-picker")).toBeTruthy();

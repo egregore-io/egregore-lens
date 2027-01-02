@@ -89,7 +89,7 @@ export const ReaderListItem: NonNullable<AssistantMarkdownComponents>["li"] = fu
   const text = node && lists?.checks.size ? plain(node) : "";
   const id = [lists?.block, node?.position?.start.offset, text].join(":");
   if (session && lists && text && lists.checks.has(checkKey(text))) {
-    return <li {...props} className="nr-check">
+    return <li {...props} className="nr-check" data-checked={session.selections[id] ? "" : undefined}>
       <input aria-label={text} title="Check for this reading session" type="checkbox"
         checked={!!session.selections[id]} onChange={e => session.set(id, e.currentTarget.checked ? "yes" : "")} />
       <span><CommitText>{children}</CommitText></span>

@@ -17,7 +17,12 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly report: ResizeObserverCallback) {}
+      // A browser tells the size once, right after it was asked to watch.
+      observe(target: Element) {
+        queueMicrotask(() => act(() => this.report(
+          [{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)));
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -79,7 +84,7 @@ describe("ComposerInput runtimeMode indicator", () => {
 
   // story 2: the slim variant retired; a narrow composer folds the
   // runtime mode into More instead of dropping it.
-  it("a narrow composer keeps the runtime mode, folded into More", () => {
+  it("a narrow composer keeps the runtime mode, folded into More", async () => {
     const rect = vi
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(
@@ -87,6 +92,7 @@ describe("ComposerInput runtimeMode indicator", () => {
       );
     try {
       const view = mount("headed");
+      await act(async () => undefined);
       expect(view.container.querySelector(".lens-composer-chrome [data-runtime-mode]")).toBeNull();
       fireEvent.pointerDown(screen.getByRole("button", { name: "More session controls" }), {
         button: 0,

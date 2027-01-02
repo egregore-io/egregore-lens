@@ -96,7 +96,7 @@
 :root[data-surface="matte"]:not([data-lens-phone]) .lens-app-shell[data-window-by-theme="deep-sea"] .lens-tiled-root.lens-tiled-root :is(.lens-tiled-content-row > .lens-tiled-main, .lens-tile-maximized-layer)::before { box-shadow: inset 0 0 0 1px var(--ds-edge); }
 
 /* The sign of one thing, such as the stage of a ticket, instead of the icon of its kind. The list of further tabs has the same. */
-:root[data-window-by-theme="deep-sea"]:not([data-lens-phone]) .lens-tab-sign:not(:empty) { display: block; & > svg { display: block; inline-size: 16px; block-size: 16px; } & ~ :is(svg, .lens-tab-glyph):not(.lens-pane-tab-avatar) { display: none; } }
+:root[data-window-by-theme="deep-sea"]:not([data-lens-phone]) .lens-tab-sign:not(:empty) { display: block; & > svg { display: block; inline-size: 16px; block-size: 16px; } & ~ :is(.lens-surface-frame-mark-icon, .lens-tab-glyph) { display: none; } }
 
 /* The places float at the bottom: a chain of keys with the one that is open lit, search, and the key for something new.
    They hang in the rail, but find their place in the window. */

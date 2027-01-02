@@ -57,6 +57,14 @@
   filter: brightness(0.94);
 }
 
+:is(button, a).lens-refchip:active:not(:disabled) {
+  filter: brightness(1.18);
+}
+
+:root[data-theme="light"] :is(button, a).lens-refchip:active:not(:disabled) {
+  filter: brightness(0.88);
+}
+
 .lens-refchip:focus-visible {
   outline: 2px solid var(--lens-border-focus);
   outline-offset: 1px;

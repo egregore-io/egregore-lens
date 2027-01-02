@@ -317,8 +317,15 @@
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     color: var(--lens-text-primary);
     box-shadow:
-      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      0 20px 48px color-mix(in srgb, var(--lens-shade) 54%, transparent),
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent);
+  }
+
+  :where(:root[data-theme="light"]) :is(.lens-menu-content, .lens-popover-content, .lens-hovercard-content) {
+    box-shadow:
+      0 16px 36px color-mix(in srgb, var(--lens-shade) 18%, transparent),
+      0 4px 12px color-mix(in srgb, var(--lens-shade) 8%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
   }
 
   /* Menus and small cards grow out of the corner where their button is. Closing hardly
@@ -373,7 +380,7 @@
 
   .lens-hovercard-content {
     width: max-content;
-    max-width: 22rem;
+    max-width: min(22rem, calc(100vw - 1rem));
     padding: 0;
   }
 

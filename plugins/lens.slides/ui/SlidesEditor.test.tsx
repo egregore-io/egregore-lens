@@ -1745,4 +1745,75 @@ describe("Worker hold controls — stage failure retention & export completeness
       window.lensElectron = prevElectron;
     }
   });
+
+  it("focuses popover menus, navigates with arrows, blocks slide switching while open, and restores focus on Escape", async () => {
+    const backend = createFakeSlidesBackend();
+    const props = makeBaseProps();
+    render(<SlidesEditor {...props} invoke={backend.invoke} />);
+    await screen.findByTestId("slides-canvas");
+
+    const zoomTrigger = screen.getByRole("button", { name: "Stage zoom options" });
+    fireEvent.click(zoomTrigger);
+    const zoomMenu = screen.getByTestId("slides-zoom-overflow");
+    const zoomItems = within(zoomMenu).getAllByRole("menuitemradio");
+    expect(document.activeElement).toBe(zoomItems[0]);
+
+    fireEvent.keyDown(zoomMenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(zoomItems[1]);
+    fireEvent.keyDown(zoomMenu, { key: "End" });
+    expect(document.activeElement).toBe(zoomItems[zoomItems.length - 1]);
+    fireEvent.keyDown(zoomMenu, { key: "Home" });
+    expect(document.activeElement).toBe(zoomItems[0]);
+
+    // ArrowRight while popover is open must not switch slides in the background.
+    fireEvent.keyDown(document, { key: "ArrowRight" });
+    expect(screen.getByTestId("slides-nav-count").textContent).toBe("1 / 2");
+
+    const parentEscape = vi.fn();
+    document.addEventListener("keydown", parentEscape);
+    try {
+      fireEvent.keyDown(zoomMenu, { key: "Escape" });
+    } finally {
+      document.removeEventListener("keydown", parentEscape);
+    }
+    expect(screen.queryByTestId("slides-zoom-overflow")).toBeNull();
+    expect(document.activeElement).toBe(zoomTrigger);
+    expect(parentEscape).not.toHaveBeenCalled();
+  });
+
+  it("exits inline text editing on Escape, restores element focus, and keeps tools open", async () => {
+    const backend = createFakeSlidesBackend();
+    const deck = makeDeckFile("/tmp/project/inline-esc.pptx");
+    const binarySession: BinaryEditSession = {
+      grantId: "g-inline-esc",
+      stagedPath: "/tmp/staged/inline-esc.pptx",
+      sha256: "abc123",
+      sizeBytes: deck.size_bytes,
+    };
+    const props = makeBaseProps({ file: deck, mode: "edit", binarySession });
+    render(<SlidesEditor {...props} invoke={backend.invoke} />);
+    await screen.findByTestId("slides-canvas");
+
+    const toolsTrigger = screen.getByRole("button", { name: "Slide controls" });
+    fireEvent.click(toolsTrigger);
+    const root = screen.getByTestId("slides-editor");
+    expect(root.getAttribute("data-tools-visible")).toBe("true");
+
+    const overflowTrigger = screen.getByRole("button", { name: "More formatting options" });
+    fireEvent.click(overflowTrigger);
+    const toolbarMenu = screen.getByTestId("slides-toolbar-overflow");
+    const menuItems = within(toolbarMenu).getAllByRole("menuitem");
+    expect(document.activeElement).toBe(menuItems[0]);
+    fireEvent.keyDown(toolbarMenu, { key: "Escape" });
+    expect(screen.queryByTestId("slides-toolbar-overflow")).toBeNull();
+    expect(document.activeElement).toBe(overflowTrigger);
+
+    const titleEl = screen.getByRole("button", { name: /title/i });
+    fireEvent.click(titleEl);
+    const editor = await screen.findByTestId("slides-inline-text-editor");
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(screen.queryByTestId("slides-inline-text-editor")).toBeNull();
+    expect(document.activeElement).toBe(titleEl);
+    expect(root.getAttribute("data-tools-visible")).toBe("true");
+  });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   AlertTriangle,
   ChevronLeft,
@@ -230,6 +230,9 @@ export function SlidesEditor({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const notesInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const toolbarMoreBtnRef = useRef<HTMLButtonElement>(null);
+  const zoomMoreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const userToggledFilmstripRef = useRef<boolean>(initialCached !== null);
 
   const mountedRef = useRef(true);
@@ -1816,6 +1819,71 @@ export function SlidesEditor({
     [clearPendingTimers, dispatchOps, isEditMode, safeSlideIndex, slideCount],
   );
 
+  const closePopover = useCallback((restoreFocus = false) => {
+    const targetBtn =
+      openPopover === "toolbar"
+        ? toolbarMoreBtnRef.current
+        : openPopover === "zoom"
+          ? zoomMoreBtnRef.current
+          : null;
+    setOpenPopover(null);
+    if (restoreFocus) {
+      targetBtn?.focus();
+    }
+  }, [openPopover]);
+
+  const handleMenuKeyDown = useCallback(
+    (ev: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePopover(true);
+        return;
+      }
+      if (ev.key === "Tab") {
+        setOpenPopover(null);
+        return;
+      }
+      const items = Array.from(
+        ev.currentTarget.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), .sl-swatch:not(:disabled)',
+        ),
+      );
+      if (items.length === 0) return;
+      const active = document.activeElement as HTMLButtonElement | null;
+      const idx = active ? items.indexOf(active) : -1;
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[(idx + 1 + items.length) % items.length]?.focus();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[(idx - 1 + items.length) % items.length]?.focus();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[0]?.focus();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[items.length - 1]?.focus();
+      }
+    },
+    [closePopover],
+  );
+
+  // Move focus into the zoom popover menu when opened.
+  useEffect(() => {
+    if (openPopover !== "zoom") return;
+    const menu = zoomMenuRef.current;
+    if (!menu) return;
+    const preferred =
+      menu.querySelector<HTMLButtonElement>('[aria-checked="true"]:not(:disabled)') ??
+      menu.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled), [role="menuitem"]:not(:disabled)');
+    preferred?.focus();
+  }, [openPopover]);
+
   // Close popovers on outside click.
   useEffect(() => {
     if (!openPopover) return;
@@ -1828,9 +1896,12 @@ export function SlidesEditor({
   // (including when #notes-input is focused!), and ArrowLeft / ArrowRight outside inputs.
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && openPopover !== null) {
-        ev.preventDefault();
-        setOpenPopover(null);
+      if (openPopover !== null) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closePopover(true);
+        }
         return;
       }
 
@@ -1886,7 +1957,7 @@ export function SlidesEditor({
 
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [handleRedo, handleSelectSlide, handleUndo, openPopover]);
+  }, [closePopover, handleRedo, handleSelectSlide, handleUndo, openPopover]);
 
   // Live filmstrip title update while user is typing in the active slide's title element.
   const liveTitleOverride = useMemo(() => {
@@ -2015,6 +2086,7 @@ export function SlidesEditor({
       data-tools-visible={toolsOpen || toolsHovered || openPopover !== null}
       data-tools-pinned={toolsPinned}
       onKeyDown={(event) => {
+        if (event.defaultPrevented) return;
         if (event.key === "Escape" && !openPopover) {
           setToolsOpen(false);
           setToolsHovered(false);
@@ -2135,6 +2207,8 @@ export function SlidesEditor({
           canRedo={canRedoNow && !failedStageUnknown}
           busy={effectiveBusy || failedStageUnknown}
           overflowOpen={openPopover === "toolbar"}
+          overflowTriggerRef={toolbarMoreBtnRef}
+          onMenuKeyDown={handleMenuKeyDown}
           onToggleOverflow={() =>
             setOpenPopover((prev) => (prev === "toolbar" ? null : "toolbar"))
           }
@@ -2248,6 +2322,7 @@ export function SlidesEditor({
 
               <div className="sl-zoom-more-wrap">
                 <button
+                  ref={zoomMoreBtnRef}
                   type="button"
                   className="sl-tb-btn"
                   aria-label="Stage zoom options"
@@ -2263,11 +2338,13 @@ export function SlidesEditor({
                 </button>
                 {openPopover === "zoom" ? (
                   <div
+                    ref={zoomMenuRef}
                     className="sl-pop sl-pop--up"
                     role="menu"
                     aria-label="Stage zoom"
                     data-testid="slides-zoom-overflow"
                     onClick={(ev) => ev.stopPropagation()}
+                    onKeyDown={handleMenuKeyDown}
                   >
                     <span className="sl-pop-lbl">Stage Zoom</span>
                     {ZOOM_OPTIONS.map((opt) => (
@@ -2279,7 +2356,7 @@ export function SlidesEditor({
                         className={zoom === opt.value ? "sl-pop-item is-active" : "sl-pop-item"}
                         onClick={() => {
                           setZoom(opt.value);
-                          setOpenPopover(null);
+                          closePopover(true);
                         }}
                       >
                         <span>{opt.label}</span>

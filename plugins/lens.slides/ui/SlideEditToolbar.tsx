@@ -1,3 +1,4 @@
+import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import {
   Pin,
   PinOff,
@@ -30,6 +31,8 @@ export type SlideEditToolbarProps = {
   canRedo: boolean;
   busy: boolean;
   overflowOpen: boolean;
+  overflowTriggerRef?: RefObject<HTMLButtonElement>;
+  onMenuKeyDown?: (ev: ReactKeyboardEvent<HTMLDivElement>) => void;
   onToggleOverflow: () => void;
   onCloseOverflow: () => void;
   onUndo: () => void;
@@ -55,6 +58,8 @@ export function SlideEditToolbar({
   canRedo,
   busy,
   overflowOpen,
+  overflowTriggerRef,
+  onMenuKeyDown,
   onToggleOverflow,
   onCloseOverflow,
   onUndo,
@@ -65,6 +70,18 @@ export function SlideEditToolbar({
   onStyleChange,
   onDeleteElement,
 }: SlideEditToolbarProps) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const menu = menuRef.current;
+    if (!menu) return;
+    const first = menu.querySelector<HTMLButtonElement>(
+      '[role="menuitem"]:not(:disabled), .sl-swatch:not(:disabled)',
+    );
+    first?.focus();
+  }, [overflowOpen]);
+
   const textEditable = isTextEditableElement(selectedElement);
   const currentFontSize =
     textEditable && typeof selectedElement?.fontSizePt === "number"
@@ -265,6 +282,7 @@ export function SlideEditToolbar({
 
       <div className="sl-tb-more-wrap">
         <button
+          ref={overflowTriggerRef}
           type="button"
           className="sl-tb-btn"
           aria-label="More formatting options"
@@ -280,11 +298,13 @@ export function SlideEditToolbar({
         </button>
         {overflowOpen ? (
           <div
+            ref={menuRef}
             className="sl-pop"
             role="menu"
             aria-label="More formatting options"
             data-testid="slides-toolbar-overflow"
             onClick={(ev) => ev.stopPropagation()}
+            onKeyDown={onMenuKeyDown}
           >
             <button
               type="button"

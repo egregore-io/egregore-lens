@@ -145,6 +145,12 @@
   border-color: var(--lens-border-strong);
 }
 
+.sl-ro-action:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+  border-color: var(--lens-border-strong);
+}
+
 .sl-ro-action--primary {
   background: var(--lens-text-primary);
   color: var(--lens-bg-primary);
@@ -226,6 +232,11 @@
   color: var(--lens-text-primary);
 }
 
+.sl-tb-btn:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .sl-tb-btn[aria-pressed="true"] {
   background: var(--sl-active-fill);
   color: var(--lens-text-primary);
@@ -286,6 +297,10 @@
   transform: scale(1.14);
 }
 
+.sl-swatch:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
 .sl-swatch:disabled {
   opacity: 0.35;
   cursor: not-allowed;
@@ -330,7 +345,11 @@
   top: calc(100% + 5px);
   right: 0;
   z-index: var(--lens-z-popover);
-  min-width: 184px;
+  min-width: min(184px, calc(100cqi - 16px));
+  max-width: min(260px, calc(100cqi - 16px));
+  max-height: min(320px, calc(100vh - 32px));
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 5px;
   border-radius: var(--lens-radius-lg);
   border: var(--lens-border-width) solid var(--lens-border-default);
@@ -371,6 +390,17 @@
 .sl-pop-item:hover:not(:disabled) {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
+}
+
+.sl-pop-item:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
+.sl-pop-item > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sl-pop-item:disabled {
@@ -474,6 +504,11 @@
 
 .sl-film-add:hover:not(:disabled) {
   background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.sl-film-add:active:not(:disabled) {
+  background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
 
@@ -613,6 +648,11 @@
 
 .sl-thumb-op:hover:not(:disabled) {
   background: var(--lens-surface-panel);
+  color: var(--lens-text-primary);
+}
+
+.sl-thumb-op:active:not(:disabled) {
+  background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
 
@@ -1022,6 +1062,11 @@
   color: var(--lens-text-primary);
 }
 
+.sl-zoom-seg button:active:not(:disabled) {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .sl-zoom-seg button[aria-pressed="true"] {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
@@ -1128,6 +1173,11 @@
 
 .sl-tools-trigger:is(:hover, [aria-expanded="true"]) {
   background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.sl-tools-trigger:active {
+  background: var(--lens-bg-active);
   color: var(--lens-text-primary);
 }
 

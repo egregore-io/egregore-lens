@@ -422,6 +422,16 @@ export function SlideStage({
                         fontSize: el.fontSizePt ? `${Math.max(11, Math.min(36, el.fontSizePt * htmlScale))}px` : undefined,
                       }}
                       onClick={(ev) => ev.stopPropagation()}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Escape") {
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          const parentEl = ev.currentTarget.closest<HTMLElement>(".sl-el");
+                          setEditingDataPath(null);
+                          onInlineTextBlur();
+                          parentEl?.focus();
+                        }
+                      }}
                       onChange={(ev) => onInlineTextChange(el.dataPath, ev.target.value)}
                       onBlur={() => {
                         setEditingDataPath(null);

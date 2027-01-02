@@ -1,6 +1,7 @@
 // Headless chat reader over the Nexus Lens bridge live stream.
 // Gated per-agent (default off) and active only for headless sessions when the
 // connected bridge advertises `live_wal` with `liveStatus === "connected"`.
+import { FOUND_IN_FILE, LONG_ENOUGH, broughtByNexus, wraps } from "./answerOnce";
 import { emitNexusPluginLog } from "./chatStreamLog";
 import type { NexusConversationRow } from "./chatContract";
 import {
@@ -534,14 +535,14 @@ const MAX_BRIDGE_SEEN_BOOTS = 16;
 const SAME_TURN_MS = 10_000;
 
 type TurnContents = {
-  answer: readonly string[]; asked: string; calls: ReadonlySet<string>; messages: ReadonlySet<string>; shortened: boolean;
+  answer: readonly string[]; asked: readonly { text: string; id: string }[]; calls: ReadonlySet<string>; messages: ReadonlySet<string>; shortened: boolean;
 };
 
 const plainWords = (text: string) => text.replace(/\s+/g, " ").trim();
 
 function turnContents(turns: readonly RenderedTurn[]): TurnContents {
   const answer: string[] = [];
-  const asked: string[] = [];
+  const asked: { text: string; id: string }[] = [];
   const calls = new Set<string>();
   const messages = new Set<string>();
   let shortened = false;
@@ -550,7 +551,7 @@ function turnContents(turns: readonly RenderedTurn[]): TurnContents {
     if (segment.kind === "hole" || segment.systemLine) continue;
     if (segment.tool) calls.add(segment.tool.id);
     else if (segment.role === "user") {
-      asked.push(segment.text);
+      asked.push({ text: segment.text.replace(/\r\n?/g, "\n").trim(), id: segment.clientMessageId ?? "" });
       if (segment.clientMessageId) messages.add(segment.clientMessageId);
     } else if (segment.role === "assistant" && !segment.channel && segment.text) {
       if (goesOn) answer[answer.length - 1] += segment.text;
@@ -561,19 +562,23 @@ function turnContents(turns: readonly RenderedTurn[]): TurnContents {
     }
     goesOn = false;
   }
-  return { answer, asked: plainWords(asked.join(" ")), calls, messages, shortened };
+  return { answer, asked, calls, messages, shortened };
 }
-
-/** The IDs Nexus gives a message it finds in the program's own file. They tell nothing about which one was sent. */
-const FOUND_IN_FILE = /^(?:claude|codex|agy)_user[:_]/;
-const LONG_ENOUGH = 80;
 
 /** Whether a saved turn is the held one, with every word and step of it. */
 function holds(saved: TurnContents, held: TurnContents, sameTime: boolean): boolean {
-  const sent = (contents: TurnContents) => [...contents.messages].filter((id) => !FOUND_IN_FILE.test(id));
-  const heldSent = sent(held);
-  const savedSent = sent(saved);
-  if (heldSent.length && savedSent.length && !heldSent.some((id) => savedSent.includes(id))) return false;
+  // Every message of the held turn has to be there, also one sent while it ran.
+  const taken = saved.asked.map(() => new Set<string>());
+  const sentId = (id: string) => id && !FOUND_IN_FILE.test(id) ? id : "";
+  const isThere = ({ text, id }: TurnContents["asked"][number]) => saved.asked.some((other, at) => {
+    if (id && other.id === id) return true;
+    if (!text || (sentId(id) && sentId(other.id)) || taken[at]!.has(text)) return false;
+    const brought = new Set(broughtByNexus(other.text));
+    if (!wraps(other.text, text) && !broughtByNexus(text).some((one) => brought.has(one))) return false;
+    taken[at]!.add(text);
+    return true;
+  });
+  if (!held.asked.every(isThere)) return false;
   if ([...held.calls].some((id) => !saved.calls.has(id))) return false;
   // Steps may stand between the parts of an answer on one side only.
   const forms = (contents: TurnContents) => ["", " "].map((gap) => plainWords(contents.answer.join(gap)));
@@ -589,12 +594,7 @@ function holds(saved: TurnContents, held: TurnContents, sameTime: boolean): bool
         (text.length >= LONG_ENOUGH && savedForms.some((other) => other.includes(text))));
   }
   if (!sameTime) return false;
-  if (!answered) return held.asked !== "" && held.asked === saved.asked;
-  // The proxy sees the question with what the program wrapped around it, and a Nexus message written in another way.
-  const brought = (asked: string) => [...asked.matchAll(/<nexus (?:[^<>]*? )?id="([^"]+)"/g)].map((found) => found[1]);
-  const known = new Set(brought(saved.asked));
-  if (held.asked && saved.asked && !held.asked.includes(saved.asked) && !saved.asked.includes(held.asked) &&
-      !brought(held.asked).some((id) => known.has(id))) return false;
+  if (!answered) return held.asked.length > 0;
   return whole;
 }
 

@@ -10536,6 +10536,7 @@ it.each([
   ["one saved answer for two held ones", [["Reply only peach", "peach"]], [[1000, "", "peach"], [1050, "", "peach"]], ["peach", "peach"]],
   ["the same question sent twice", [["Next", "yes", "one"]], [[1000, "Next", "yes", "two"]], ["yes", "yes"]],
   ["the beginning of its answer", [["Next", "first", "one"]], [[1000, "Next", "first and last", "one"]], ["first", "first and last"]],
+  ["a short question inside another one", [["Go ahead", "yes"]], [[1000, "Go", "yes"]], ["yes", "yes"]],
   ["the same message and answer", [["Next", "yes", "one"]], [[1000, "Next", "yes", "one"]], ["yes"]],
   ["the same answer", [["Reply only peach", "peach"]], [[1000, "Reply only peach", "peach"]], ["peach"]],
 ] as [string, [string, string | null, string?][], [number, string, string, string?][], string[]][])("keeps a held turn until the record has it: %s", (_name, saved, held, answers) => {
@@ -10565,4 +10566,25 @@ it.each([
     if (order === "before") record();
     expect([order, ...reader.rows().filter((row) => !row.mine && !row.systemLine).map((row) => row.body)]).toEqual([order, ...answers]);
   }
+});
+
+it("keeps a held turn with a message sent while it ran that the record does not have", () => {
+  const piece = (pieceSeq: number, pieceKind: string, text: string, clientMessageId?: string) => ({
+    event: "live.piece", bootId: "boot_mid", liveSeq: pieceSeq, agentId: "a_mid", sessionId: "s_mid", step: 1, occurredAt: 1000 + pieceSeq,
+    data: { pieceKind, turnId: "turn_mid", pieceSeq, payload: { text, clientMessageId } },
+  });
+  const frames = [piece(1, "user_input", "Next", "one"), piece(2, "user_input", "Also save it", "two"), piece(3, "text", "yes"), piece(4, "turn_end", "")];
+  const message = (at: number, text: string, clientMessageId?: string) => ({
+    id: `m-${at}`, ordinal: at, role: clientMessageId ? "user" : "assistant", createdAt: 1000 + at, clientMessageId,
+    blocks: [{ blockId: `b-${at}`, type: "text", pieceSeq: at, text, finished: true, createdAt: 1000 + at }],
+  });
+  const held = { turnId: "turn_mid", startedAt: 1000, frames };
+  const isRecorded = (...messages: ReturnType<typeof message>[]) => {
+    const reader = new BridgeChatReader("a_mid", "s_mid");
+    reader.noteRecordedTurns([{ turnId: "seen-turn-mid", complete: true, startedAt: 1000, finalizedAt: 1100, messages }] as unknown as
+      Parameters<BridgeChatReader["noteRecordedTurns"]>[0]);
+    return reader.isRecorded(held);
+  };
+  expect(isRecorded(message(1, "Next", "one"), message(2, "yes"))).toBe(false);
+  expect(isRecorded(message(1, "Next", "one"), message(2, "Also save it", "two"), message(3, "yes"))).toBe(true);
 });

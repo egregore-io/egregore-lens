@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { answersOnce } from "./answerOnce";
+import { answersOnce, inputsOnce, recordedOnce } from "./answerOnce";
 import type { NexusConversationRow } from "./chatContract";
 import { LiveTextPreviews } from "./liveTextPreview";
 import type { PluginContext } from "./plugin-api";
@@ -152,4 +152,84 @@ it("draws an answer once in its turn and again after the next question", () => {
   expect(answersOnce(rows).map(({ key, liveTurnEnded }) => [key, liveTurnEnded === true])).toEqual([
     ["q1", false], ["saved", true], ["tool", false], ["q2", false], ["other", false], ["saved-again", false],
   ]);
+});
+
+it("draws an answer once when the proxy and the program's file both recorded it", () => {
+  const row = (key: string, turn: string, body: string, props: Partial<NexusConversationRow> = {}) => ({
+    key, author: "planner", authorKind: "claude", sessionId: "s_1", mine: false, when: 1, body, rowSource: "pact", bridgeTurnId: turn, ...props,
+  }) as NexusConversationRow;
+  const ask = (key: string) => row(key, "seen-turn-c4c63ada", "Go on", { mine: true });
+  const tool = row("tool", "seen-turn-c4c63ada", "", { tool: { id: "t", name: "Read", args: "{}", status: "done", result: "x" } });
+  // The sizes of a real chat: three texts of the proxy, one joined text in the file.
+  const texts = [["First I look. ", 201], ["Then I read it. ", 194], ["And this is what came out. ", 798]].map(([words, size]) =>
+    String(words).repeat(70).slice(0, Number(size)));
+  const proxy = texts.map((text, index) => row(`seen-${index}`, "seen-turn-c4c63ada", text));
+  const joined = row("file", "turn_fbe620f5", texts.join("\n\n"));
+  const short = [row("seen-short", "seen-turn-ef4e6ad7", "peach"), row("file-short", "turn_8eb181bb", "peach\n")];
+  expect(recordedOnce([ask("q1"), proxy[0]!, tool, proxy[1]!, proxy[2]!, joined, ask("q2"), ...short]).map(({ key }) => key))
+    .toEqual(["q1", "seen-0", "tool", "seen-1", "seen-2", "q2", "seen-short"]);
+
+  const more = row("more", "turn_fbe620f5", `${texts[0]} And one thing the proxy never saw.`);
+  const part = row("part", "turn_fbe620f5", "look.");
+  const twice = [row("one", "seen-turn-ef4e6ad7", "Done."), row("two", "seen-turn-ef4e6ad7", "Done.")];
+  const read = (id: string, turn: string, call: string, result = "ok") =>
+    row(id, turn, "", { tool: { id: call, name: "Read", status: "done", args: "", result } });
+  const fast = [ask("read it"), row("thought", "seen-turn-ef4e6ad7", "I look.", { channel: "reasoning" }), read("step", "seen-turn-ef4e6ad7", "call-1"),
+    row("red", "seen-turn-ef4e6ad7", "Red receipt")];
+  expect(recordedOnce([...fast, row("thought-2", "turn_8eb181bb", "I look.", { channel: "reasoning" }), read("step-2", "turn_8eb181bb", "call-1"),
+    read("another", "turn_8eb181bb", "call-2"), row("red-2", "turn_8eb181bb", "Red receipt")]).map((one) => one.key))
+    .toEqual([...fast.map((one) => one.key), "another"]);
+  // Both copies bring the question, the proxy's with the wrapping of the program. The same question and answer a minute later stay.
+  const asked = (key: string, turn: string, body: string, when: number) => row(key, turn, body, { mine: true, when });
+  const pair = (at: number, when: number) => [
+    asked(`sent-${at}`, `turn_${at}`, "Ready?", when), row(`reply-${at}`, `turn_${at}`, "Yes.", { when: when + 12_000 }),
+    asked(`wrapped-${at}`, `seen-turn-${at}`, "<request> Ready? </request>", when + 10_000), row(`seen-reply-${at}`, `seen-turn-${at}`, "Yes.", { when: when + 12_000 }),
+  ];
+  expect(recordedOnce([...pair(1, 1_000), ...pair(2, 61_000)]).map((one) => one.key))
+    .toEqual(["sent-1", "wrapped-1", "seen-reply-1", "sent-2", "wrapped-2", "seen-reply-2"]);
+  // The file brings its copies late, one after the other: each still belongs to its own message.
+  const late = (["a", "b"] as const).flatMap((name, at) => [["seen-turn-", 1_000 + at * 8_000], ["turn_", 16_000 + at * 8_000]].map(([side, when]) => [
+    row(`${side}${name}-q`, `${side}${name}`, `Go ${name}`, { mine: true, when: Number(when), clientMessageId: `lens:nexus:x:${name}` }),
+    row(`${side}${name}`, `${side}${name}`, "Yes.", { when: Number(when) + 1_000 }),
+  ])).sort((a, b) => a[0]!.when - b[0]!.when).flat();
+  expect(recordedOnce(inputsOnce(late), late).map((one) => one.key)).toEqual(["seen-turn-a-q", "seen-turn-a", "seen-turn-b-q", "seen-turn-b"]);
+  const [sent, reply] = pair(3, 1_000);
+  const other = [sent!, reply!, asked("else", "seen-turn-4", "Done?", 11_000), row("else-reply", "seen-turn-4", "Yes.", { when: 12_000 })];
+  const brought = (key: string, turn: string, when: number, head: string) =>
+    row(key, turn, `<nexus-batch${head}><nexus id="m_1" from="reviewer">Look</nexus></nexus-batch>`, { mine: true, when });
+  expect(recordedOnce([brought("batch", "turn_6", 1_000, ' n="1"'), row("ok", "turn_6", "Fine.", { when: 9_000 }),
+    brought("batch-2", "seen-turn-6", 8_000, ""), row("seen-ok", "seen-turn-6", "Fine.", { when: 9_000 })]).map((one) => one.key))
+    .toEqual(["batch", "batch-2", "seen-ok"]);
+  // Two short questions sent one after the other, each recorded on one side only.
+  const twoSends = (second: string, ids: readonly (string | undefined)[]) => [
+    row("go", "seen-turn-5", "Go", { mine: true, when: 1_000, clientMessageId: ids[0] }), row("yes", "seen-turn-5", "Yes.", { when: 2_000 }),
+    row("go-2", "turn_5", second, { mine: true, when: 9_000, clientMessageId: ids[1] }), row("yes-2", "turn_5", "Yes.", { when: 10_000 }),
+  ];
+  const sends = [["Go", ["lens:nexus:x:a", "lens:nexus:x:b"]], ["Go ahead", ["lens:nexus:x:a", "lens:nexus:x:b"]], ["Go ahead", []], ["G", []]] as const;
+  const filedTwice = [row("three", "turn_8eb181bb", "Done."), row("four", "turn_8eb181bb", "Done.")];
+  const otherWords = [row("nowhere", "seen-turn-ef4e6ad7", "nowhere"), row("now-here", "turn_8eb181bb", "now here")];
+  const shortened = [proxy[2]!, row("shortened", "turn_fbe620f5", texts[2]!, { bridgeTruncated: true })];
+  const approved = `approved for distribution ${"to everybody here ".repeat(6)}`;
+  const opposite = [row("no", "seen-turn-ef4e6ad7", `un${approved}`), row("yes", "turn_8eb181bb", approved)];
+  const code = ["if done:\n    write()\nclose()", "if done:\n    write()\n    close()"].map((end) => `${approved}\n${end}`);
+  const indented = [row("outside", "seen-turn-ef4e6ad7", code[0]!), row("inside", "turn_8eb181bb", code[1]!)];
+  const branched = [row("if", "seen-turn-ef4e6ad7", "if ready:\n    send()"), row("after", "seen-turn-ef4e6ad7", "close()"),
+    row("within", "turn_8eb181bb", "if ready:\n    send()\n    close()")];
+  for (const rows of [[proxy[0]!, more, part], twice, filedTwice, [short[0]!, ask("q"), short[1]!], otherWords, shortened, opposite, indented, branched, other, ...sends.map(([second, ids]) => twoSends(second, ids))]) {
+    expect(recordedOnce(rows)).toBe(rows);
+  }
+  expect(recordedOnce([...twice, ...filedTwice])).toEqual(twice);
+});
+
+it("draws a sent message once when the program's file brings it again under its own ID", () => {
+  const input = (key: string, clientMessageId: string, when: number, more: Partial<NexusConversationRow> = {}) => ({
+    key, author: "operator", authorKind: "operator", sessionId: "s_1", mine: true, when, body: "Look at this", clientMessageId, rowSource: "pact", ...more,
+  }) as NexusConversationRow;
+  const answer = input("answer", "", 11_000, { mine: false, body: "Done." });
+  const keys = (rows: NexusConversationRow[]) => inputsOnce(rows).map((one) => one.key);
+  const outgoing = input("outgoing", "lens:nexus:planner:a", 1_000, { rowSource: undefined, outgoingStatus: "sent" });
+  expect(keys([outgoing, answer, input("file", "agy_user:1", 16_000, { rowSource: "live" })])).toEqual(["outgoing", "answer"]);
+  // Sent twice and found twice: two. Typed in the program itself, once more or much later: it stays.
+  expect(keys([input("one", "lens:nexus:planner:a", 1_000), input("file", "claude_user:1", 2_000), input("two", "lens:nexus:planner:b", 20_000),
+    input("file-2", "claude_user:2", 21_000), input("typed", "claude_user:3", 22_000), input("later", "claude_user:4", 90_000)])).toEqual(["one", "two", "typed", "later"]);
 });

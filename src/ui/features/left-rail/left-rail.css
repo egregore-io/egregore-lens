@@ -117,7 +117,6 @@
   box-shadow: inset 0 0 0 1px var(--lr-line);
   container: rail-tabs / inline-size;
   isolation: isolate;
-  transition: grid-template-columns var(--lens-duration-slow) var(--lens-easing-standard);
 
   &::before {
     content: "";
@@ -128,7 +127,7 @@
     border-radius: var(--lens-radius-row);
     background: var(--lr-ground);
     box-shadow: inset 0 0 0 1px var(--lens-border-default);
-    transition: transform var(--lens-duration-slow) var(--lens-easing-standard), width var(--lens-duration-slow) var(--lens-easing-standard);
+    transition: transform var(--lens-duration-slow) var(--lens-easing-standard);
   }
   &[data-tab]::before { transform: translateX(100%); }
   &[data-alone] { grid-template-columns: 1fr 0fr; }

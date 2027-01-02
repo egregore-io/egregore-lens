@@ -822,26 +822,26 @@
        ],
        "rows": [
         [
-         "Requests at the same time",
-         "64"
+         "Simultaneous model requests",
+         "The proxy sets no fixed number."
         ],
         [
-         "A request",
-         "16 MiB"
+         "Request body",
+         "On a new route, the proxy refuses the first request if its body exceeds 64 MiB. Once Nexus confirms the route, the proxy sets no size limit."
         ],
         [
-         "An answer",
-         "128 MiB"
+         "Answer",
+         "The proxy streams the answer without a total size limit. A hook can hold up to 4 MiB at a time."
         ],
         [
-         "From the first to the last byte",
-         "5 minutes"
+         "Time",
+         "The proxy allows 15 seconds to read the request headers. It sets no deadline for the whole exchange."
         ]
        ]
       },
       {
        "kind": "text",
-       "words": "They are there so that one broken program cannot take the proxy away from the others."
+       "words": "If a hook asks for a retry, the proxy can replay a request body of up to 16 MiB. Larger requests on confirmed routes pass through without a retry. Providers may set their own limits."
       }
      ]
     },

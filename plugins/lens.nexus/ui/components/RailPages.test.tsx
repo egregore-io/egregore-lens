@@ -114,7 +114,7 @@ describe("Filter agents page", () => {
     fireEvent.click(within(page.container).getByRole("button", { name: /^kal/ }));
     expect(ui.openAgentSession).toHaveBeenCalledWith("kal", { agentId: "a_kal", sessionId: "s_kal" });
     fireEvent.click(within(page.container).getByRole("button", { name: /Return to rail/ }));
-    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", {}, { title: "Nexus" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus-agents", {}, { title: "Agents" });
   });
 
   it("the rail's filter button opens the page", () => {

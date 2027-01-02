@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Storage } from "@egregore/nexus-sdk/objects";
 import { createStorageService } from "./index";
 
 it("separates the UI cache database from ordinary cache, treats absent plugin stores as zero and retries when Nexus is offline", async () => {
@@ -56,7 +57,21 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     expect(first.entries.find(e=>e.kind==="recording")?.bytes).toBeNull();
     expect(JSON.stringify(first)).not.toContain(root);
 
-    const online = vi.fn(async () => ({ entries: [], incomplete: true }));
+    let incomplete = true;
+    const online = vi.fn(async () => {
+      const answer = await Storage.list({
+        daemonBootId: "boot",
+        capabilities: [],
+        observe: () => () => {},
+        signal: new AbortController().signal,
+        current: () => true,
+        transport: {
+          write: async () => new TextEncoder().encode(JSON.stringify({ measuredAt: 1, incomplete, entries: [] })),
+        },
+      });
+      if (answer.state !== "done") throw new Error("Storage unavailable");
+      return answer.value;
+    });
     const retried = await service.read(online, false);
     expect(online).toHaveBeenCalledTimes(1);
     expect(retried.incomplete).toBe(true);
@@ -65,5 +80,15 @@ it("separates the UI cache database from ordinary cache, treats absent plugin st
     const fresh = await service.read(online,true);
     expect(fresh.entries.find(e=>e.key==="lens:attachments")?.bytes).toBe(7);
     expect(online).toHaveBeenCalledTimes(2);
+
+    const outage = await service.read(offline, true);
+    expect(outage.entries.find(e => e.kind === "recording")?.bytes).toBeNull();
+    incomplete = false;
+    await writeFile(file, "recovered");
+    const recovered = await service.read(online, false);
+    expect(online).toHaveBeenCalledTimes(3);
+    expect(recovered).not.toBe(fresh);
+    expect(recovered.incomplete).toBe(false);
+    expect(recovered.entries.find(e => e.key === "lens:attachments")?.bytes).toBe(9);
   } finally { await rm(root, { recursive:true, force:true }); }
 });

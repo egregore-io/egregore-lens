@@ -214,7 +214,7 @@ export function createStorageService(roots: Roots) {
       if (!refresh && last) return Promise.resolve(last);
       return running ??= measure(roots, nexus)
         .then(({ snapshot, cacheable }) => {
-          if (cacheable) last = snapshot;
+          last = cacheable ? snapshot : undefined;
           return snapshot;
         })
         .finally(() => { running = undefined; });

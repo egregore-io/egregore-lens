@@ -435,7 +435,13 @@ export function FileViewer({
   );
   const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
   const matchedSeatedEditor = useFileEditorForPath(displayedFile?.path);
-  const seatedEditor = versionPreview ? null : matchedSeatedEditor;
+  // Disabling a file type stops new opens. Keep a staged edit until its owner finishes.
+  const [editingSeat, setEditingSeat] = useState<{
+    path: string;
+    editor: NonNullable<typeof matchedSeatedEditor>;
+  } | null>(null);
+  const seatedEditor = versionPreview ? null
+    : editingSeat && editingSeat.path === displayedFile?.path ? editingSeat.editor : matchedSeatedEditor;
   const isBinarySeated = Boolean(seatedEditor?.binaryCapable);
   const seatKey = `${displayedFile?.path ?? ""}\0${seatedEditor?.id ?? ""}`;
   const seatKeyRef = useRef(seatKey);
@@ -552,6 +558,16 @@ export function FileViewer({
   const activeOpening = activeEditor.opening;
   const activeSavePending = activeEditor.savePending;
   const activeValidating = isBinarySeated && binaryEditing.validating;
+  const retainSeat = isBinarySeated && (
+    activeEditing || activeDirty || activeOpening || activeSavePending || activeValidating || activeEditor.confirmingSave
+  );
+  useLayoutEffect(() => {
+    if (!retainSeat || !seatedEditor || !displayedFile) {
+      if (editingSeat) setEditingSeat(null);
+    } else if (editingSeat?.path !== displayedFile.path || editingSeat.editor !== seatedEditor) {
+      setEditingSeat({ path: displayedFile.path, editor: seatedEditor });
+    }
+  }, [retainSeat, seatedEditor, displayedFile, editingSeat]);
   const [ticking, setTicking] = useState(false);
   const activeConfirmingSave = activeEditor.confirmingSave;
   const browsingBlocked = Boolean(

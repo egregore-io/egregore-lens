@@ -221,6 +221,7 @@ export type LensNexusSupervisorStatus = {
 declare global {
   interface Window {
     lensElectron?: {
+      readonly reviewedUI?: import("@/runtime/reviewedUI").ReviewedBridge;
       readonly initialAppLoad?: boolean;
       /** Only there when the shared discussions are on. */
       readonly discussions?: {

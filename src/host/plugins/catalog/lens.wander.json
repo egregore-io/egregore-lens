@@ -1,0 +1,18 @@
+{
+  "id":"lens.wander",
+  "name":"Wander",
+  "versions":[{
+    "version":"0.1.0",
+    "variant":"universal",
+    "format":1,
+    "mode":"reviewed-ui",
+    "entry":"ui/index.mjs",
+    "archive":"lens.wander-0.1.0.tgz",
+    "size":1831320,
+    "sha256":"d1d13612f625eaf8b57ade39b28ee344663be7d80cede52218ffa548c86442cd",
+    "minimumLens":"0.1.21",
+    "beforeLens":"0.2.0",
+    "kernel":">=1 <2",
+    "rights":[]
+  }]
+}

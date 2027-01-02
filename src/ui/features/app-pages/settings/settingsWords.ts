@@ -157,13 +157,13 @@ const PAGES: Readonly<Record<string, PageWords>> = {
     },
   },
   "plugin:lens.video:settings": {
-    title: "Video", say: "Cutting, captions, and what agents can do with a clip.", drawing: "script",
+    title: "Dwell", say: "Cutting, captions, and what agents can do with a clip.", drawing: "script",
     more: [
       { id: "video-loop", section: "video", label: "Repeat the part you select", keywords: ["loop new selections"] },
       { id: "video-captions", section: "video", label: "Captions are made with", keywords: ["speech captions model", "whisper"] },
       { id: "video-skills", section: "video", label: "What agents know about video", keywords: ["curated video skills"] },
       { id: "video-conversation", section: "video", label: "Choose a conversation", keywords: ["agent", "nexus"] },
-      { id: "video-access", section: "video", label: "What Video may do", keywords: ["review access", "permissions"] },
+      { id: "video-access", section: "video", label: "What Dwell may do", keywords: ["review access", "permissions"] },
     ],
   },
 };

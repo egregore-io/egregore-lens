@@ -145,3 +145,16 @@ html[data-lens-phone] .lens-plugin-pages {
   & .lens-plugin-asks { margin: 6px 0 14px; padding: 16px 20px; border-radius: var(--phone-sheet-round); background: var(--phone-part-light), var(--phone-part); box-shadow: inset 0 0 0 1px var(--lens-border-default); & > h2 { font-size: 1.25rem; } }
   & .lens-phone-row-lead { width: 22px; & :is(svg, img, span) { width: 20px; height: 20px; } }
 }
+
+.lens-package-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-2);
+  min-width: 0;
+}
+.lens-package-controls [role="alert"] {
+  flex-basis: 100%;
+  color: var(--lens-danger);
+  overflow-wrap: anywhere;
+}

@@ -2,6 +2,7 @@ import { GitBranch, Presentation } from "lucide-react";
 import type { LineDrawingName } from "@/ui/design/primitives/display/LineDrawing";
 
 type Words = Readonly<{
+  displayName?: string;
   say: string;
   drawing: LineDrawingName;
   /** For one without a logo of its own. */
@@ -14,7 +15,13 @@ type Words = Readonly<{
 
 /** Every plugin that comes with Lens, in the order of the page. Another one speaks through its own manifest. */
 const PLUGINS: Readonly<Record<string, Words>> = {
+  "lens.wander": {
+    say: "Build and change 3D models.", drawing: "active",
+    does: ["Shape a model by hand or in Sculta code.", "Open OBJ and STL files and export your work."],
+    may: ["Keep your models on this computer.", "Read 3D files you open or drop into Wander.", "Run in the Lens window with the same access as built-in plugins."],
+  },
   "lens.projects": {
+    displayName: "Project Management",
     say: "All your work, sorted by project.", drawing: "todo",
     does: ["Keeps the pages, folders, tickets and agents of a project in one place.", "Shows what needs you, and what is going on."],
     may: ["Read and change the projects you make in Lens.", "Read the folders you add to a project.", "Show the agents that work in a project."],
@@ -43,12 +50,13 @@ const PLUGINS: Readonly<Record<string, Words>> = {
     may: ["Start and stop agents on this computer.", "Send and receive messages, and open their terminals.", "Keep chats and what you allowed on this computer.", "Open tickets on the Action Board."],
   },
   "lens.video": {
+    displayName: "Dwell",
     say: "Cut clips and review what an agent suggests.", drawing: "script",
     does: ["Cuts, captions and exports a clip.", "Lets an agent suggest a change to the part you select."],
     may: ["Keep films and settings on this computer."],
     asks: {
-      title: "May Video work with your agents?", say: "It wants to send an agent your instruction for a clip, and show you how far it is.",
-      without: "You decide. Video works without it, only without agents.",
+      title: "May Dwell work with your agents?", say: "It wants to send an agent your instruction for a clip, and show you how far it is.",
+      without: "You decide. Dwell works without it, only without agents.",
       things: {
         open: ["Open your chats", "So you can pick an agent to talk to. It can’t write to anyone."],
         editors: ["See which agents can edit", "Only the ones running on this computer."],

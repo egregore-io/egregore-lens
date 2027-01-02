@@ -33,7 +33,7 @@ import {
 } from "@/plugin/registerManifestPlugins";
 import { bundledManifestSource, loadManifests } from "@/plugin/loadManifests";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
-import { unregisterExtension } from "@/stores/extensions/extensionHost";
+import { setRegisteredExtensionDisabled, unregisterExtension } from "@/stores/extensions/extensionHost";
 import { SlidesEditor } from "../../../../plugins/lens.slides/ui/SlidesEditor";
 import { clearSlidesViewStateCacheForTest } from "../../../../plugins/lens.slides/ui/viewStateCache";
 import type { SlidesInspectResult } from "../../../../plugins/lens.slides/ui/types";
@@ -56,6 +56,7 @@ afterEach(async () => {
   resetFileEditorsForTest();
   resetSurfaceHeadersForTest();
   __resetPluginActivations();
+  setRegisteredExtensionDisabled("lens.slides", false);
   await unregisterExtension("lens.slides");
   delete window.lensElectron;
   vi.useRealTimers();
@@ -262,7 +263,17 @@ describe("FileViewer seating of lens.slides", () => {
       expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 3"),
     );
 
+    act(() => setRegisteredExtensionDisabled("lens.slides", true));
+    expect(getFileEditorForPath("another.pptx")).toBeNull();
+    expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 3");
+    expect(onDiscard).not.toHaveBeenCalled();
+
     fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(screen.queryByTestId("slides-editor")).toBeNull());
+    expect(getFileEditorForPath(file.path)).toBeNull();
+    expect(screen.getByText(/Presentation preview/i)).toBeTruthy();
+    act(() => setRegisteredExtensionDisabled("lens.slides", false));
+    await screen.findByTestId("slides-canvas");
     await waitFor(() =>
       expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 2"),
     );

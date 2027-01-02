@@ -66,6 +66,14 @@ ipcRenderer.on("lens:discussions-capabilities", (_event, caps) => {
 });
 
 contextBridge.exposeInMainWorld("lensElectron", {
+  reviewedUI: {
+    request: (action, id, arg) => ipcRenderer.invoke("lens:reviewed-ui", action, id, arg),
+    watch(listener) {
+      const send = (_, id) => listener(id);
+      ipcRenderer.on("lens:reviewed-changed", send);
+      return () => ipcRenderer.removeListener("lens:reviewed-changed", send);
+    },
+  },
   retireNexus: () => ipcRenderer.send("lens:nexus-retire"),
   connectNexus: () => ipcRenderer.invoke("lens:nexus-connect"),
   openNexus: (generation, bytes) => ipcRenderer.invoke("lens:nexus", generation, bytes),

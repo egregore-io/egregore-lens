@@ -103,7 +103,10 @@ export type {
   SeatedFileEditorValidationResult,
 } from "@/ui/features/explorer/fileEditorRegistry";
 
-export type { LensPlugin } from "./plugin";
+export type {
+  LensPlugin, ManagedPlugin, PluginActivity, PluginDisposer, PluginFactory,
+  PluginHealth, PluginLibraries, PluginLifecycle, PluginLifetime, PluginStopReason,
+} from "./plugin";
 
 export type {
   PaletteItem,

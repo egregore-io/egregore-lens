@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setRegisteredExtensionDisabled } from "@/stores/extensions/extensionHost";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { WaitingAgentRequest } from "@/ports/attention";
 import { registerWaitingAgentSource } from "@/stores/attention";
@@ -260,6 +261,20 @@ describe("ProjectsRail Workspace and collapsed spine", () => {
 
     expect(container.querySelector('[data-rail-footer-seat="true"]')).toBeNull();
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("removes Projects from Places while disabled and restores it without remounting", () => {
+    render(<ProjectsRail />);
+    fireEvent.click(screen.getByLabelText("Collapse rail"));
+    const projects = () => within(screen.getByLabelText("Places")).queryByLabelText("Projects");
+    expect(projects()).toBeTruthy();
+    try {
+      act(() => setRegisteredExtensionDisabled("lens.projects", true));
+      expect(projects()).toBeNull();
+    } finally {
+      act(() => setRegisteredExtensionDisabled("lens.projects", false));
+    }
+    expect(projects()).toBeTruthy();
   });
 
   it("collapses to the folded rail and expands back to the merged rail without closing the left region", () => {

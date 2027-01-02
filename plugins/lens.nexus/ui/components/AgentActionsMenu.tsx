@@ -86,6 +86,7 @@ export function AgentActionsMenu({
               variant={compact ? "ghost" : "outline"}
               size={compact ? "icon-sm" : "default"}
               disabled={offline}
+              aria-haspopup="menu"
               aria-label={`Actions for ${member.name}`}
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect();

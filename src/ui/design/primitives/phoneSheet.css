@@ -18,7 +18,7 @@ html[data-lens-phone] {
     max-height: calc(var(--mobile-height, 100dvh) - env(safe-area-inset-top) - 16px);
     overflow: auto; overscroll-behavior: contain;
     padding: 12px 16px max(20px, env(safe-area-inset-bottom));
-    box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent);
+    box-shadow: 0 0 0 100vmax var(--lens-dialog-behind);
     border: 0; border-radius: var(--phone-sheet-round) var(--phone-sheet-round) 0 0; background: var(--lens-dialog-ground);
   }
   & [data-phone-context-menu] .lens-menu-item {
@@ -112,19 +112,26 @@ html[data-lens-phone] {
   }
   & .lens-phone-sheet-head button {
     display: grid; place-items: center; width: 44px; height: 44px;
-    flex: none; padding: 0; border: 0; background: transparent; color: var(--lens-text-secondary); font: inherit;
+    flex: none; padding: 0; border: 0; border-radius: var(--lens-radius-lg); background: transparent; color: var(--lens-text-secondary); font: inherit; cursor: pointer;
   }
+  & .lens-phone-sheet-head button:hover:not(:disabled) { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
+  & .lens-phone-sheet-head button:active:not(:disabled) { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  & .lens-phone-sheet-head button:focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: -2px; }
   & .lens-phone-sheet-head > button:not(:first-of-type) { margin-inline-start: -12px; }
   & .lens-phone-sheet :is(.lens-phone-sheet-primary,.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
     display: flex; width: 100%; align-items: center; justify-content: center; gap: 12px;
     min-height: 50px; flex: none; margin-top: 12px; font-size: 1rem; font-weight: 560;
     background: var(--phone-key-face); color: var(--phone-key-ink);
-    border: 0; border-radius: var(--lens-radius-full);
+    border: 0; border-radius: var(--lens-radius-full); cursor: pointer;
   }
+  & .lens-phone-sheet .lens-phone-sheet-primary:active:not(:disabled) { opacity: 0.88; }
   & .lens-phone-sheet :is(.lens-phone-sheet-cancel,.lens-phone-sheet-action) {
     color: var(--lens-text-primary); background: transparent;
     box-shadow: inset 0 0 0 1px var(--lens-border-default); font-weight: 520;
   }
+  & .lens-phone-sheet :is(.lens-phone-sheet-cancel,.lens-phone-sheet-action):hover:not(:disabled) { background: var(--lens-bg-hover); }
+  & .lens-phone-sheet :is(.lens-phone-sheet-cancel,.lens-phone-sheet-action):active:not(:disabled) { background: var(--lens-bg-active); }
+  & .lens-phone-sheet :is(.lens-phone-sheet-primary,.lens-phone-sheet-cancel,.lens-phone-sheet-action):focus-visible { outline: 2px solid var(--lens-border-focus); outline-offset: 2px; }
   & .lens-phone-sheet .lens-phone-sheet-action {
     justify-content: flex-start; min-height: var(--phone-sheet-row); margin-top: 0;
     border-radius: 0; box-shadow: none;

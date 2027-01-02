@@ -2315,7 +2315,7 @@ html:not([data-lens-phone]) .nx-session-chat .lens-chat-user-actions:not(.lens-c
   overflow: hidden;
   opacity: 0;
   cursor: pointer;
-  transition: width 120ms ease, opacity 120ms ease;
+  transition: opacity 120ms ease;
 }
 .nx-sess-row:hover .nx-row-kebab,
 .nx-sess-row:focus-within .nx-row-kebab,

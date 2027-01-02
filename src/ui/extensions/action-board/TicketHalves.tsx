@@ -1,3 +1,4 @@
+import { afterMovement } from "@/ui/design/motion/moving";
 import { FromLine } from "@/ui/design/motion/FromLine";
 import { useSideInRail, WindowSide } from "@/ui/workbench/wholeScreen";
 import { useShownHere } from "@/ui/workbench/frame/shownHere";
@@ -140,8 +141,8 @@ export function TicketHalves(props: TicketHalvesProps) {
   const quiet = asked !== item.id ? null : spoken ? false : happened.rows.some((row) => row !== made) ? true : happened.loading ? null : false;
   useLayoutEffect(() => {
     if (chosen !== null || quiet === null) return;
-    // It only fades in where the hint was seen before.
-    setView({ id: item.id, side: quiet ? "updates" : "comments", arrives: performance.now() - opened.current.at > COMING_SEEN_MS });
+    // Many rows take long to build: the window they stand in arrives first. They only fade in where the hint was seen before.
+    return afterMovement(() => setView({ id: item.id, side: quiet ? "updates" : "comments", arrives: performance.now() - opened.current.at > COMING_SEEN_MS }));
   }, [chosen, quiet, item.id]);
   useLayoutEffect(() => {
     if (comments.initialThreadRef || comments.threadOpenRequest) setView({ id: item.id, side: "comments" });

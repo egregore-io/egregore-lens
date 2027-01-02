@@ -10,6 +10,7 @@ import {
   createFakeActionItemsBackend, domainActionItemsRuntime, domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { wearShipped } from "@/ui/theme-views/wearForTests";
+import { beginMovement } from "@/ui/workbench/routing/panelDragSignals";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { refreshActionBoardItems } from "./actionBoardStore";
 import { ActionBoardTicketDetail } from "./ActionBoardSurface";
@@ -111,6 +112,15 @@ it("shows neither part before it knows which one, and never jumps from one to th
   watch.disconnect();
   expect([...seen]).toEqual(["Updates"]);
   expect(screen.queryByRole("status", { name: "Loading what happened" })).toBeNull();
+});
+
+it("builds what happened once its window has arrived", async () => {
+  const arrived = beginMovement();
+  await show({ listUpdates: (async () => ({ updates: [{ id: "u", itemId: pier.id, kind: "note", body: "Two planks done", findings: [], author: "worker", source: "cli", auto: false, createdAt: Date.now() }] })) as never });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(screen.queryByText("Two planks done")).toBeNull();
+  await act(async () => { arrived(); });
+  expect(await screen.findByText("Two planks done")).toBeTruthy();
 });
 
 it("a part that cannot be read ends the wait and offers to try again", async () => {

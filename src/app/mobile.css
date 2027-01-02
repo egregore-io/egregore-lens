@@ -260,8 +260,9 @@ html[data-lens-phone] {
     }
     & > .lens-chat-shell-history { flex: 1 1 0; min-height: 0; height: auto; overflow: hidden; }
     & .lens-copilot__messages { padding-bottom: 10px; }
-    & > .lens-chat-panel-header:not(:empty) { margin-top: var(--phone-top); }
-    & > .lens-chat-panel-header:not(:empty) ~ .lens-chat-shell-history [data-phone-scroll] { padding-top: 10px; }
+    /* Only a notice keeps the top free. Its place is there without one too, with an empty box inside. */
+    & > .lens-chat-panel-header:not(:empty, :has(> :empty:only-child)) { margin-top: var(--phone-top); }
+    & > .lens-chat-panel-header:not(:empty, :has(> :empty:only-child)) ~ .lens-chat-shell-history [data-phone-scroll] { padding-top: 10px; }
     & > :is(.lens-chat-shell-occlusion-top,.lens-chat-shell-occlusion-bottom) { display: none; }
   }
   & .lens-chat-shell-bottom-chrome-inner { padding: 0; }

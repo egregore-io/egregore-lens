@@ -1742,13 +1742,8 @@ export function JobsPageDeco({
       );
     }
 
-    if (state.status === "unavailable") {
-      return (
-        <aside className="nx-jb-sd" aria-label="Job details unavailable">
-          <p className="nx-jb-sm">{state.error ?? "Jobs could not be read right now."}</p>
-        </aside>
-      );
-    }
+    // The list says that it could not be read and offers to try again.
+    if (state.status === "unavailable") return null;
 
     const detail = model.selectedDetail;
     if (!detail) {

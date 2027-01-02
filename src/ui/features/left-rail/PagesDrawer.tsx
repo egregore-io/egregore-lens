@@ -233,7 +233,7 @@ function AllPages({ inside, outside, query, setQuery, uses, rests, row, slot, nu
           </div>
         </div>
       ) : null}
-      {others.length && !words ? <h3 className="lens-lr-heading"><span>Not in your rail</span><span>opened, 30 days</span></h3> : null}
+      {others.length && !words ? <h3 className="lens-lr-heading"><span>Not in your rail</span><span data-for="count">opened, 30 days</span></h3> : null}
       {others.map((page) => line(page, false))}
       {own.length && !words ? <h3 className="lens-lr-heading"><span>In your rail</span><span>{inside.length} of {MOST_PAGES}</span></h3> : null}
       {own.map((page) => line(page, true))}

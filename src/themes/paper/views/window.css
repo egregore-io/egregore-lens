@@ -67,7 +67,7 @@
   & .lens-tab-card { border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: inset 0 1px 0 var(--pp-cut), inset 0 0 0 1px var(--pp-edge), 0 0 8px -1px var(--pp-far); }
   & .lens-tab-card:hover { background: var(--pp-under); }
   & .lens-tab-card[data-on] { background: var(--pp-page); box-shadow: inset 0 1px 0 var(--pp-cut), inset 1px 0 0 var(--pp-edge), inset -1px 0 0 var(--pp-edge), 0 0 8px -1px var(--pp-far); }
-  & .lens-pane-tabs .lens-pane-tabs-more { block-size: 30px; margin-inline-start: 4px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); & svg { display: none; } }
+  & .lens-pane-tabs .lens-pane-tabs-more { block-size: 30px; margin-inline-start: 4px; border: 0; border-radius: 10px 16px 0 0; background: var(--lens-surface-selected); box-shadow: 0 -2px 6px -2px var(--pp-far), inset 0 1px 0 var(--pp-cut); & svg { display: none; } @container (max-width: 220px) { & svg { display: block; } } }
 
   /* What stands in the header over the right page, and over the dividers. */
   & .lens-app-header {
@@ -142,8 +142,9 @@
     & > .lens-lr-new { grid-row: 1; margin-block-start: 1rem; margin-inline: .75rem 3.5rem; }
     & .lens-lr-search { grid-area: 1 / 1; align-self: end; justify-self: end; margin-inline-end: 1.25rem; }
     & > :is(.lens-lr-two, .lens-lr-where, .lens-lr-stack) { grid-row: 2; margin-inline: .875rem 1.125rem; }
-    & > .lens-lr-deck { grid-row: 4; margin-inline: 6px .625rem; }
-    & .lens-lr-lift { grid-area: 5 / 1; margin-inline: 6px .625rem; & > .lens-lr-panel { background: none; } }
+    & > .lens-lr-deck { grid-row: 4; margin: 0 .625rem 14px 6px; }
+    /* While it moves it lies over the list, so it has the sheet's own ground and width. */
+    & .lens-lr-lift { grid-area: 5 / 1 / 6 / 2; inset-block-end: 0; margin-inline: 6px .625rem; & > .lens-lr-panel { background: var(--pp-under); } &[data-stands] > .lens-lr-panel { background: none; } }
     & .lens-lr-foot > :not(.lens-lr-settings) { grid-area: 6 / 1; margin: 0 1.125rem 1.25rem .875rem; }
     &::before { content: ""; position: absolute; inset: 8px calc(var(--pp-index) + 8px) 14px 6px; z-index: -1; border-radius: 4px 4px 12px 4px; background: var(--pp-under); box-shadow: 0 0 0 1px var(--pp-edge), 0 10px 16px -9px var(--pp-near); }
     & .lens-lr-pull, & .lens-lr-lift[data-drawn="names"] { display: none; }

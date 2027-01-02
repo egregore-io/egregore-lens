@@ -44,6 +44,7 @@
   .lens-look-layer { min-width: 0; & > b { display: block; margin-block-end: 0.5rem; font-size: 0.875rem; font-weight: 500; color: var(--lens-text-secondary); } }
   /* Whatever the picture has behind them. */
   .lens-look-dock .lens-look-layer > b { inline-size: fit-content; margin-inline-start: -0.5rem; padding: 0.0625rem 0.5rem; border-radius: var(--lens-radius-full); background: color-mix(in srgb, var(--lens-bg-primary) 72%, transparent); }
+  .lens-look-dock .lens-look-tile { text-shadow: 0 0 2px var(--lens-bg-primary), 0 0 4px var(--lens-bg-primary), 0 0 8px var(--lens-bg-primary); }
   .lens-look-set { display: contents; }
 
   .lens-look-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1.64fr)) repeat(2, minmax(0, 1fr)); gap: 0.625rem; max-width: 44.875rem; }
@@ -147,7 +148,15 @@
     :root[data-lens-pictures] .lens-look[data-side="light"] {
       & .lens-look-ground::after { background: var(--lens-picture-foot), linear-gradient(90deg, color-mix(in srgb, var(--lens-surface-raised) 40%, transparent), transparent 44%); }
       & :is(.lens-look-layer > b, .lens-look-tile) { color: var(--lens-picture-ink); }
+      & .lens-look-dock .lens-look-tile { text-shadow: none; }
+      /* Dark under a light ink, light under a dark one. */
+      & .lens-look-layer > b { background: oklch(from var(--lens-picture-ink) calc(1 - l) 0 h / 0.46); }
     }
+  }
+  /* A panel lies over these choices. They leave instead of showing cut in half beside it. */
+  @container look-page (min-width: 65rem) and (max-width: 110rem) {
+    .lens-look-dock :is(.lens-look-rest, .lens-look-tools) { transition: opacity var(--lens-duration-fast); }
+    .lens-look-dock[data-covered] :is(.lens-look-rest, .lens-look-tools):not(:focus-within) { opacity: 0; pointer-events: none; }
   }
   /* The preview takes room beside the page or over it: the name makes some. */
   @container lens-look (min-width: 62.5rem) {

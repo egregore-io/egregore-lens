@@ -61,7 +61,7 @@
   &.lens-app-shell .lens-pane-tabs .lens-pane-tab.lens-pane-tab:not([data-active="true"]) {
     --ds-n: 1;
     position: absolute; inset: calc((2 - var(--ds-n)) * var(--ds-step) - var(--ds-behind)) calc(var(--ds-n) * 6% + 4rem) auto calc(var(--ds-n) * 6% + 5.25rem); block-size: var(--ds-step); inline-size: auto; max-inline-size: none; padding: 0 2.25rem; border-radius: 15px 15px 0 0; background: linear-gradient(var(--ds-3) 55%, color-mix(in srgb, var(--ds-3) 60%, transparent)); box-shadow: inset 0 1px 0 var(--ds-line); color: var(--lens-text-muted);
-    &:has(~ .lens-pane-tab:not([data-active="true"])) { --ds-n: 2; background: linear-gradient(var(--ds-4) 55%, color-mix(in srgb, var(--ds-4) 60%, transparent)); }
+    &:has(~ .lens-pane-tab:not([data-active="true"])) { --ds-n: 2; /* Its name ends before "more", which lies on its right end. */ padding-inline: clamp(.75rem, 100% - 32rem, 2.25rem) clamp(2.25rem, 40rem - 100%, 4.75rem); background: linear-gradient(var(--ds-4) 55%, color-mix(in srgb, var(--ds-4) 60%, transparent)); }
     &:hover { color: var(--lens-text-primary); }
     &:focus-visible { outline-offset: -3px; }
     & > .lens-header-pane-tab-label { justify-content: center; inline-size: 100%; }

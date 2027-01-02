@@ -45,3 +45,14 @@ it("does not show the menu again when a tab that left with its menu open comes b
   fireEvent.contextMenu(screen.getByRole("tab", { name: "browser" }));
   expect(await screen.findByRole("menu")).toBeTruthy();
 });
+
+it("opens the menu of a tab that a theme draws outside the strip", async () => {
+  render(<Strip ids={["files", "browser"]} />);
+  const tab = screen.getByRole("tab", { name: "browser" });
+  tab.parentElement!.getBoundingClientRect = () => new DOMRect(0, 40, 300, 30);
+  tab.getBoundingClientRect = () => new DOMRect(40, 0, 200, 20);
+  Object.assign(document, { elementFromPoint: () => tab });
+  fireEvent.contextMenu(tab, { clientX: 54, clientY: 10 });
+  delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+  expect(await screen.findByRole("menu")).toBeTruthy();
+});

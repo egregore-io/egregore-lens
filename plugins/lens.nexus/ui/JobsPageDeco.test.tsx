@@ -135,6 +135,8 @@ describe("JobsPageDeco", () => {
     // Failed state offers Try again
     await screen.findByTestId("jobs-list-error");
     expect(screen.getByText("Could not read jobs")).toBeTruthy();
+    expect(screen.getAllByText("Could not refresh jobs from this machine.")).toHaveLength(1);
+    expect(screen.queryByLabelText("Job details unavailable")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 

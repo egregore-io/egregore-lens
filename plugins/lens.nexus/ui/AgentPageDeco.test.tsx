@@ -561,16 +561,20 @@ describe("AgentPageDeco", () => {
     cleanupUis.add(ui);
     render(<AgentPageDeco ui={ui} member={member} />);
 
-    const runRow = screen.getByRole("button", { name: /How it runs/i });
+    const runRow = screen.getByRole("button", { name: /Runs on/i });
     fireEvent.click(runRow);
-    expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    });
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("agent-detail-run")).toBeNull();
     expect(document.activeElement).toBe(runRow);
 
     fireEvent.click(runRow);
-    expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-detail-run")).toBeTruthy();
+    });
     const accountLine = screen.getByText("Account").closest(".nx-ap-line");
     fireEvent.click(accountLine!.querySelector("button")!);
     await waitFor(() => {

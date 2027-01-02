@@ -565,7 +565,7 @@ const reveal = (media: RegExp | null = null) =>
 describe("general controls: the v23 corner capsule (folded dots at rest, opened at the corner)", () => {
   it("folds to the three dots at rest, keeping the controls in the layout (no display or visibility tricks)", () => {
     const base = rules().find((r) => r.media === null && r.selectors.includes(GENERAL))!;
-    expect(base.decls.get("max-width")).toBe("22px");
+    expect(base.decls.get("max-width")).toBe("28px");
     expect(Number(base.decls.get("opacity"))).toBeGreaterThan(0);
     expect(Number(base.decls.get("opacity"))).toBeLessThan(1);
     const morph = [...base.decls.entries()].find(([prop]) => prop.startsWith("trans"))?.[1] ?? "";

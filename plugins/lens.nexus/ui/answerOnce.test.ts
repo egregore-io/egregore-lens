@@ -194,6 +194,13 @@ it("draws an answer once when the proxy and the program's file both recorded it"
   const paste = '<pasted_content id="x1">\n> Yesterday\n\nWhy?\n</pasted_content id="x1">';
   expect(recordedOnce(quoting(paste)).map((one) => one.key)).toEqual(["quote", "because"]);
   expect(recordedOnce(quoting(`${paste}\nAnd when?`))).toHaveLength(3);
+  const ownSends = [
+    { ...asked("next", "turn_8", "Next", 1_000), clientMessageId: "lens:nexus:x:1" }, { ...asked("second", "turn_8", "> Yesterday\n\nWhy?", 2_000), clientMessageId: "lens:nexus:x:2" },
+    { ...asked("next-2", "seen-turn-8", "Next", 1_500), clientMessageId: "lens:nexus:x:1" }, { ...asked("third", "seen-turn-8", paste, 3_000), clientMessageId: "lens:nexus:x:3" },
+  ];
+  for (const rows of [ownSends, [...ownSends].reverse()]) {
+    expect(recordedOnce(inputsOnce(rows), rows).map((one) => one.clientMessageId).sort()).toEqual(["lens:nexus:x:1", "lens:nexus:x:2", "lens:nexus:x:3"]);
+  }
   // The file brings its copies late, one after the other: each still belongs to its own message.
   const late = (["a", "b"] as const).flatMap((name, at) => [["seen-turn-", 1_000 + at * 8_000], ["turn_", 16_000 + at * 8_000]].map(([side, when]) => [
     row(`${side}${name}-q`, `${side}${name}`, `Go ${name}`, { mine: true, when: Number(when), clientMessageId: `lens:nexus:x:${name}` }),

@@ -256,18 +256,23 @@ export function recordedOnce<Row extends NexusConversationRow>(rows: readonly Ro
   const pairs = sameTurns(all);
   // A question the proxy saw in the paste envelope of the program, and that stands there without it as well.
   const plainQuestion = (row: Row) => unwrapPastedContent(row.body.includes("\r") ? row.body.replace(/\r\n?/g, "\n") : row.body).trim();
-  const questions = new Map<string, string[]>();
+  const sendId = (row: Row) => row.clientMessageId && !FOUND_IN_FILE.test(row.clientMessageId) ? row.clientMessageId : "";
+  const questions = new Map<string, { text: string; id: string }[]>();
   for (const row of rows) {
     if (!row.mine || !saved(row) || row.bridgeTruncated || sideOf(row) !== "filed" || !pairs.has(row.bridgeTurnId!)) continue;
-    questions.set(row.bridgeTurnId!, [...questions.get(row.bridgeTurnId!) ?? [], plainQuestion(row)]);
+    questions.set(row.bridgeTurnId!, [...questions.get(row.bridgeTurnId!) ?? [], { text: plainQuestion(row), id: sendId(row) }]);
   }
   let stretch = 0;
   for (const row of rows) {
     if (row.mine) {
       stretch += 1;
       const filed = saved(row) && !row.bridgeTruncated && sideOf(row) === "seen" ? questions.get(pairs.get(row.bridgeTurnId!) ?? "") : undefined;
-      const at = filed?.length ? filed.indexOf(plainQuestion(row)) : -1;
-      if (at >= 0 && row.body.trim()) {
+      const text = filed?.length ? plainQuestion(row) : "";
+      const id = sendId(row);
+      const same = filed?.findIndex((one) => one.text === text && one.id === id) ?? -1;
+      // Two messages that were sent are two, also with the same words.
+      const at = same >= 0 ? same : filed?.findIndex((one) => one.text === text && !(one.id && id)) ?? -1;
+      if (at >= 0 && text) {
         filed!.splice(at, 1);
         copies.add(row);
       }

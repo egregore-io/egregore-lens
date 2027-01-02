@@ -270,10 +270,11 @@
     position: fixed;
     right: var(--lens-space-4);
     bottom: 64px;
-    z-index: var(--lens-z-toast, 70);
+    z-index: var(--lens-z-toast, 210);
     display: flex;
     flex-direction: column;
     gap: var(--lens-space-2);
+    max-width: calc(100vw - 2 * var(--lens-space-4));
     pointer-events: none;
   }
 
@@ -281,8 +282,8 @@
     display: flex;
     align-items: flex-start;
     gap: var(--lens-space-3);
-    min-width: 240px;
-    max-width: 440px;
+    min-width: min(240px, 100%);
+    max-width: min(440px, 100%);
     border: var(--lens-border-width) solid var(--lens-ring, var(--lens-border-subtle));
     border-radius: var(--lens-box-corner, var(--lens-radius-lg));
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));

@@ -33,6 +33,8 @@ export function ContextMenuPortal(
 export function ContextMenuContent({
   className,
   children,
+  collisionPadding = 8,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof ContextMenuPrimitive.Content>) {
   const phone = usePhoneLayout();
@@ -41,7 +43,12 @@ export function ContextMenuContent({
       <ContextMenuPrimitive.Content
         {...useThemeScopeProps()}
         className={cn("lens-menu-content", className)}
+        collisionPadding={collisionPadding}
         data-phone-context-menu={phone ? "" : undefined}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
         {...props}
       >
         {children}
@@ -181,14 +188,23 @@ export function ContextMenuSubTrigger({
 
 export function ContextMenuSubContent({
   className,
+  collisionPadding = 8,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   return (
-    <ContextMenuPrimitive.SubContent
-      {...useThemeScopeProps()}
-      className={cn("lens-menu-content", className)}
-      {...props}
-    />
+    <ContextMenuPrimitive.Portal>
+      <ContextMenuPrimitive.SubContent
+        {...useThemeScopeProps()}
+        className={cn("lens-menu-content", className)}
+        collisionPadding={collisionPadding}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
+        {...props}
+      />
+    </ContextMenuPrimitive.Portal>
   );
 }
 

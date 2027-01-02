@@ -271,4 +271,17 @@ describe("design token registry", () => {
       expect(light, `${name} in light`).toContain(`${name}:`);
     }
   });
+
+  it("stacks floating windows, modals, popovers, toasts, and tooltips in ascending z-index order", () => {
+    const tokens = readRepoFile("src/ui/design/foundations/tokens.css");
+    const zOf = (name: string) => {
+      const match = tokens.match(new RegExp(`${name}:\\s*(\\d+)\\s*;`));
+      expect(match, `missing ${name}`).not.toBeNull();
+      return Number(match![1]);
+    };
+    expect(zOf("--lens-z-floating")).toBeLessThan(zOf("--lens-z-modal"));
+    expect(zOf("--lens-z-modal")).toBeLessThan(zOf("--lens-z-popover"));
+    expect(zOf("--lens-z-popover")).toBeLessThan(zOf("--lens-z-toast"));
+    expect(zOf("--lens-z-toast")).toBeLessThan(zOf("--lens-z-tooltip"));
+  });
 });

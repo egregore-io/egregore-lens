@@ -147,8 +147,8 @@
     --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54); /* Its edge. */
     --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9); /* The handle while it is held. */
     --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62); /* Its edge. */
-    --lens-z-tooltip: 60; /* A tip. */
-    --lens-z-toast: 70; /* A notice. */
+    --lens-z-tooltip: 220; /* A tip. Stays above dialogs, menus, and notices. */
+    --lens-z-toast: 210; /* A notice. Stays above dialogs and menus. */
     --lens-z-floating: 90; /* A floating window. It stays under every dialog and menu. */
     --lens-z-modal: 190; /* A dialog. */
     --lens-z-popover: 200; /* A menu, also one inside a dialog. */

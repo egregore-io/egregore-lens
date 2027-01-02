@@ -25,6 +25,8 @@ export function DropdownMenuTrigger(
 export function DropdownMenuContent({
   className,
   sideOffset = 4,
+  collisionPadding = 8,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   return (
@@ -32,8 +34,13 @@ export function DropdownMenuContent({
       <DropdownMenuPrimitive.Content
         {...useThemeScopeProps()}
         className={cn("lens-menu-content", className)}
+        collisionPadding={collisionPadding}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -176,14 +183,23 @@ export function DropdownMenuSubTrigger({
 
 export function DropdownMenuSubContent({
   className,
+  collisionPadding = 8,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
   return (
-    <DropdownMenuPrimitive.SubContent
-      {...useThemeScopeProps()}
-      className={cn("lens-menu-content", className)}
-      data-slot="dropdown-menu-sub-content"
-      {...props}
-    />
+    <DropdownMenuPrimitive.Portal>
+      <DropdownMenuPrimitive.SubContent
+        {...useThemeScopeProps()}
+        className={cn("lens-menu-content", className)}
+        collisionPadding={collisionPadding}
+        data-slot="dropdown-menu-sub-content"
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
+        {...props}
+      />
+    </DropdownMenuPrimitive.Portal>
   );
 }

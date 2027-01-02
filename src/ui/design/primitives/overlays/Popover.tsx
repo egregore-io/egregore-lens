@@ -34,6 +34,8 @@ export function PopoverContent({
   align = "center",
   className,
   sideOffset = 4,
+  collisionPadding = 8,
+  onEscapeKeyDown,
   ...props
 }: ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
@@ -42,7 +44,12 @@ export function PopoverContent({
         {...useThemeScopeProps()}
         align={align}
         className={cn("lens-popover-content", className)}
+        collisionPadding={collisionPadding}
         sideOffset={sideOffset}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          event.stopPropagation();
+        }}
         {...props}
       />
     </PopoverPrimitive.Portal>
